@@ -10,8 +10,8 @@ use eframe::egui::{
 use crate::assets::GameAssets;
 use crate::bot::BotController;
 use crate::model::{
-    BotDifficulty, GameMode, MatchConfig, PlayerAction, PlayerId, SimSnapshot, TowerKind, UnitKind,
-    MAX_PLAYERS,
+    wave_armor_bonus, wave_hp_multiplier, BotDifficulty, GameMode, MatchConfig, PlayerAction,
+    PlayerId, SimSnapshot, TowerKind, UnitKind, MAX_PLAYERS,
 };
 use crate::neon_ui::{
     draw_animated_neon_backdrop, draw_corner_brackets, draw_perimeter_comet, draw_radar_scanner,
@@ -1037,21 +1037,36 @@ impl BastionApp {
                                             );
                                             ui.add_space(6.0);
 
-                                            let img_w = (left_w - 40.0).min(640.0);
-                                            let img_h = (img_w * 0.42).min(245.0);
-                                            egui::Frame::none()
-                                                .stroke(Stroke::new(1.5_f32, NEON_CYAN))
-                                                .rounding(8.0)
+                                            let card_inner_w = (left_w - 38.0).max(320.0);
+                                            let img_w = card_inner_w;
+                                            let img_h = (img_w * (520.0 / 1170.0)).round();
+                                            let img_frame = egui::Frame::none()
+                                                .fill(Color32::from_rgb(8, 12, 24))
+                                                .stroke(Stroke::new(1.8_f32, NEON_CYAN))
+                                                .rounding(10.0)
                                                 .show(ui, |ui| {
                                                     ui.add(
                                                         egui::Image::new(&self.assets.menu_banner)
                                                             .fit_to_exact_size(Vec2::new(img_w, img_h))
-                                                            .rounding(8.0),
+                                                            .rounding(9.0),
                                                     );
                                                 });
+                                            let b_rect = img_frame.response.rect;
+                                            draw_perimeter_comet(
+                                                ui.painter(),
+                                                b_rect,
+                                                (t * 0.16) % 1.0,
+                                                NEON_CYAN,
+                                            );
+                                            draw_corner_brackets(
+                                                ui.painter(),
+                                                b_rect,
+                                                14.0,
+                                                NEON_MAGENTA,
+                                            );
 
                                             ui.add_space(12.0);
-                                            let btn_w = (left_w - 40.0).max(300.0);
+                                            let btn_w = card_inner_w;
 
                                             if neon_button(
                                                 ui,
@@ -1109,7 +1124,7 @@ impl BastionApp {
                                     |ui| {
                                         neon_card(ui, t, NEON_PURPLE, false, 18.0, |ui| {
                                             ui.set_min_width(right_w - 36.0);
-                                            ui.set_min_height(438.0);
+                                            ui.set_min_height(492.0);
                                             ui.label(
                                                 RichText::new("ИГРА #2  •  МОДУЛЬ РАСШИРЕНИЯ")
                                                     .size(12.0)
@@ -2538,10 +2553,12 @@ impl BastionApp {
                             );
                             ui.add_space(4.0);
                             let card_w = ((left_w - 18.0) / 4.0).floor().max(76.0);
+                            let owned_count = snap.towers.iter().filter(|t| t.owner == local_player).count();
+                            let cur_w = snap.wave.max(1);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 5.0;
                                 for kind in TowerKind::ALL {
-                                    let cost = kind.build_cost();
+                                    let cost = kind.dynamic_build_cost(owned_count, cur_w);
                                     let selected = self.selected_build == Some(kind) || self.dragging_build == Some(kind);
                                     let can_afford = my_gold >= cost;
                                     let tcol = pal.tower_colors[kind.index()];
@@ -2665,9 +2682,11 @@ impl BastionApp {
                                             ui.add_space(6.0);
                                             ui.vertical(|ui| {
                                                 let stars = match t.level {
-                                                    1 => "★☆☆",
-                                                    2 => "★★☆",
-                                                    _ => "★★★",
+                                                    1 => "★☆☆☆☆",
+                                                    2 => "★★☆☆☆",
+                                                    3 => "★★★☆☆",
+                                                    4 => "★★★★☆",
+                                                    _ => "★★★★★",
                                                 };
                                                 ui.label(
                                                     RichText::new(format!(
@@ -2712,7 +2731,7 @@ impl BastionApp {
                                                         }
                                                     } else {
                                                         ui.label(
-                                                            RichText::new("МАКС. УР.")
+                                                            RichText::new("МАКС. УР. 5")
                                                                 .size(11.5)
                                                                 .strong()
                                                                 .color(pal.gold_color),
@@ -2804,14 +2823,28 @@ impl BastionApp {
                                         });
                                         ui.add_space(4.0);
 
-                                        // Preview next wave units
+                                        // Preview next wave units & math scaling
                                         let next_w = snap.wave + 1;
+                                        let next_hp_mult = wave_hp_multiplier(
+                                            next_w,
+                                            snap.mode == GameMode::RaceSurvival,
+                                        );
+                                        let next_armor = wave_armor_bonus(next_w);
                                         ui.horizontal(|ui| {
                                             ui.label(
-                                                RichText::new(format!("Волна #{}:", next_w))
-                                                    .size(12.0)
-                                                    .strong()
-                                                    .color(Color32::from_rgb(226, 232, 240)),
+                                                RichText::new(format!(
+                                                    "Волна #{} (HP x{:.2} • +{} брон.):",
+                                                    next_w,
+                                                    next_hp_mult,
+                                                    next_armor.round() as i32
+                                                ))
+                                                .size(11.5)
+                                                .strong()
+                                                .color(if next_w % 10 == 0 {
+                                                    NEON_AMBER
+                                                } else {
+                                                    Color32::from_rgb(226, 232, 240)
+                                                }),
                                             );
                                             let preview_kinds = if next_w % 5 == 0 {
                                                 vec![UnitKind::Soldier, UnitKind::Tank, UnitKind::Boss]
@@ -2958,11 +2991,12 @@ impl BastionApp {
                                 });
                                 ui.add_space(4.0);
                                 let card_w = ((right_w - 22.0) / 5.0).floor().max(68.0);
+                                let cur_w = snap.wave.max(1);
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 4.0;
                                     for kind in UnitKind::ALL {
-                                        let cost = kind.send_cost();
-                                        let inc = kind.income_bonus();
+                                        let cost = kind.dynamic_send_cost(cur_w);
+                                        let inc = kind.dynamic_income_bonus(cur_w);
                                         let can_afford = my_gold >= cost;
                                         let st = kind.base_stats();
                                         let card_resp = egui::Frame::none()
@@ -3488,12 +3522,12 @@ impl BastionApp {
                     }
                 });
                 ui.add_space(8.0);
-                ui.label(RichText::new("Горячие клавиши и управление:").strong().size(14.5));
-                ui.label("• Перетащите карточку башни мышкой на карту (или [1]–[4] + ЛКМ).");
-                ui.label("• Нельзя строить на дороге, другой башне или чужой территории.");
+                ui.label(RichText::new("Горячие клавиши и баланс экономики:").strong().size(14.5));
+                ui.label("• Перетащите карточку башни мышкой на карту (или [1]–[4] + ЛКМ). Башни улучшаются до Ур. 5.");
+                ui.label("• Чем больше башен на поле, тем дороже следующая (+9% за каждую башню) — развивайте улучшения!");
+                ui.label("• Волны растут математически: каждые 10 волн резкий скачок, после 50-й и 80-й волны рост ускоряется + броня.");
                 ui.label("• [Q] [W] [E] [R] [F] — отправка юнитов  |  [Tab] — смена линии (Встречный штурм)");
-                ui.label("• [U] — улучшить, [T] — приоритет цели, [X] — продать (70%)");
-                ui.label("• [P] или [Esc] — Пауза  |  [Space] — досрочная волна (Выживание)");
+                ui.label("• [U] — улучшить, [T] — приоритет цели, [X] — продать (70%)  |  [P] / [Esc] — Пауза");
             });
         self.show_help = open;
     }

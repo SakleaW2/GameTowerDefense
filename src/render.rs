@@ -511,7 +511,9 @@ pub fn draw_battlefield(
         let tile = xf.arena_tile(h_owner);
         let center = xf.world_to_screen(h_owner, wx, wy);
         let footprint_r = TOWER_RADIUS * tile;
-        let affordable = input.local_gold >= build_kind.build_cost();
+        let owned_count = sim.towers.iter().filter(|t| t.owner == xf.local_player).count();
+        let req_cost = build_kind.dynamic_build_cost(owned_count, sim.wave.max(1));
+        let affordable = input.local_gold >= req_cost;
         let placement_res = if h_owner != xf.local_player {
             Err("Территория соперника!")
         } else {
@@ -678,9 +680,11 @@ fn draw_dual_board(
         },
     );
 
-    // Continuous natural terrain (NO square grid!)
+    // Continuous realistic terrain & atmospheric shading clipped cleanly inside arena
+    let clipped = painter.with_clip_rect(board_rect);
+    draw_board_atmosphere(&clipped, board_rect, sim.theme);
     draw_continuous_terrain(
-        painter,
+        &clipped,
         xf,
         sim.mode,
         arena,
@@ -691,13 +695,13 @@ fn draw_dual_board(
         sim.elapsed,
     );
 
-    // Road polyline
+    // Multi-pass realistic road polyline
     let wps = dual_waypoints(arena);
-    draw_road_polyline(painter, xf, arena, &wps, sim.theme, pal, sim.elapsed);
+    draw_road_polyline(&clipped, xf, arena, &wps, sim.theme, pal, sim.elapsed);
 
     // Animated Spawn Vortex Portal
     let spawn = xf.world_to_screen(arena, wps[0].0, wps[0].1);
-    draw_spawn_portal(painter, spawn, tile * 0.34, sim.elapsed);
+    draw_spawn_portal(&clipped, spawn, tile * 0.36, sim.elapsed);
 
     // Detailed Citadel Sprite
     let base = wps.last().copied().unwrap_or((8.5, 8.6));
@@ -710,6 +714,7 @@ fn draw_dual_board(
         p_state.hp,
         p_state.max_hp,
         assets.citadel(sim.theme),
+        ui_time,
     );
 
     // Animated neon arena border
@@ -882,8 +887,10 @@ fn draw_tug_board(
         Color32::from_rgba_unmultiplied(pal.p2_accent.r(), pal.p2_accent.g(), pal.p2_accent.b(), 24),
     );
 
+    let clipped = painter.with_clip_rect(board_rect);
+    draw_board_atmosphere(&clipped, board_rect, sim.theme);
     draw_continuous_terrain(
-        painter,
+        &clipped,
         xf,
         sim.mode,
         PlayerId::P1,
@@ -896,7 +903,7 @@ fn draw_tug_board(
 
     for lane in 0..=1u8 {
         let wps = tug_waypoints(lane, PlayerId::P2);
-        draw_road_polyline(painter, xf, PlayerId::P1, &wps, sim.theme, pal, sim.elapsed);
+        draw_road_polyline(&clipped, xf, PlayerId::P1, &wps, sim.theme, pal, sim.elapsed);
     }
 
     let mid_x = origin.x + 9.0 * tile;
@@ -923,8 +930,26 @@ fn draw_tug_board(
     let c1_pos = xf.world_to_screen(PlayerId::P1, 0.5, 5.0);
     let c2_pos = xf.world_to_screen(PlayerId::P1, 17.5, 5.0);
     let cit_tex = assets.citadel(sim.theme);
-    draw_citadel(painter, c1_pos, tile * 1.15, pal.p1_accent, p1_hp.0, p1_hp.1, cit_tex);
-    draw_citadel(painter, c2_pos, tile * 1.15, pal.p2_accent, p2_hp.0, p2_hp.1, cit_tex);
+    draw_citadel(
+        painter,
+        c1_pos,
+        tile * 1.15,
+        pal.p1_accent,
+        p1_hp.0,
+        p1_hp.1,
+        cit_tex,
+        ui_time,
+    );
+    draw_citadel(
+        painter,
+        c2_pos,
+        tile * 1.15,
+        pal.p2_accent,
+        p2_hp.0,
+        p2_hp.1,
+        cit_tex,
+        ui_time,
+    );
 
     let accent = if local_player.tug_side() == 0 {
         pal.p1_accent
@@ -945,6 +970,56 @@ fn draw_tug_board(
     draw_corner_brackets(painter, board_rect, 16.0, accent);
 }
 
+fn draw_board_atmosphere(painter: &Painter, rect: Rect, theme: VisualTheme) {
+    // Top-left directional warm/cool sunlight sheen
+    let light_col = match theme {
+        VisualTheme::Fantasy => Color32::from_rgba_unmultiplied(210, 245, 160, 14),
+        VisualTheme::SciFi => Color32::from_rgba_unmultiplied(56, 189, 248, 16),
+        VisualTheme::Military => Color32::from_rgba_unmultiplied(226, 212, 168, 14),
+    };
+    painter.circle_filled(
+        Pos2::new(rect.left() + rect.width() * 0.18, rect.top() + rect.height() * 0.18),
+        rect.width() * 0.48,
+        light_col,
+    );
+
+    // Subtle soft ambient occlusion inner vignette at edges for depth
+    let shadow_col = Color32::from_rgba_unmultiplied(0, 0, 0, 48);
+    painter.rect_stroke(rect.shrink(3.0), 4.0, Stroke::new(8.0_f32, shadow_col));
+
+    // Biome background structural layer (offset architectural plating for SciFi / meadow ridges)
+    if theme == VisualTheme::SciFi {
+        let seam = Color32::from_rgba_unmultiplied(56, 189, 248, 18);
+        let seam_dark = Color32::from_rgba_unmultiplied(4, 10, 22, 65);
+        let step_x = rect.width() / 4.0;
+        let step_y = rect.height() / 3.0;
+        for row in 0..3 {
+            let y = rect.top() + row as f32 * step_y;
+            if row > 0 {
+                painter.line_segment(
+                    [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
+                    Stroke::new(1.5_f32, seam_dark),
+                );
+                painter.line_segment(
+                    [Pos2::new(rect.left(), y + 1.5), Pos2::new(rect.right(), y + 1.5)],
+                    Stroke::new(0.8_f32, seam),
+                );
+            }
+            // Staggered brick-like alloy bulkhead seams
+            let shift = if row % 2 == 1 { step_x * 0.5 } else { 0.0 };
+            for col in 1..5 {
+                let x = rect.left() + col as f32 * step_x - shift;
+                if x > rect.left() + 8.0 && x < rect.right() - 8.0 {
+                    painter.line_segment(
+                        [Pos2::new(x, y), Pos2::new(x, y + step_y)],
+                        Stroke::new(1.2_f32, seam_dark),
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_continuous_terrain(
     painter: &Painter,
@@ -954,105 +1029,229 @@ fn draw_continuous_terrain(
     width_units: f32,
     height_units: f32,
     theme: VisualTheme,
-    pal: &ThemePalette,
+    _pal: &ThemePalette,
     elapsed: f32,
 ) {
     let tile = xf.arena_tile(arena);
-    let count = (width_units * 3.2) as i32;
+    let count = (width_units * 4.2) as i32;
     for i in 0..count {
         let seed1 = (i.wrapping_mul(2654435761_u32 as i32)).wrapping_add(1013904223);
         let seed2 = (i.wrapping_mul(1597334677)).wrapping_add(3812015801_u32 as i32);
         let u1 = ((seed1.unsigned_abs() % 1000) as f32) / 1000.0;
         let u2 = ((seed2.unsigned_abs() % 1000) as f32) / 1000.0;
 
-        let wx = 0.55 + u1 * (width_units - 1.1);
-        let wy = 0.55 + u2 * (height_units - 1.1);
+        let wx = 0.45 + u1 * (width_units - 0.9);
+        let wy = 0.45 + u2 * (height_units - 0.9);
         let pos = xf.world_to_screen(arena, wx, wy);
 
-        if i % 3 == 0 {
-            let patch_r = tile * (0.65 + (i % 4) as f32 * 0.25);
+        // Soft organic elevation & soil patches anywhere on ground
+        if i % 2 == 0 {
+            let patch_r = tile * (0.55 + (i % 4) as f32 * 0.24);
             let patch_col = match theme {
-                VisualTheme::Fantasy => Color32::from_rgba_unmultiplied(46, 86, 42, 48),
-                VisualTheme::SciFi => Color32::from_rgba_unmultiplied(24, 38, 66, 52),
-                VisualTheme::Military => Color32::from_rgba_unmultiplied(64, 72, 54, 48),
+                VisualTheme::Fantasy => {
+                    if i % 4 == 0 {
+                        Color32::from_rgba_unmultiplied(46, 94, 42, 42)
+                    } else {
+                        Color32::from_rgba_unmultiplied(24, 52, 24, 40)
+                    }
+                }
+                VisualTheme::SciFi => Color32::from_rgba_unmultiplied(22, 38, 68, 44),
+                VisualTheme::Military => {
+                    if i % 4 == 0 {
+                        Color32::from_rgba_unmultiplied(74, 82, 60, 44)
+                    } else {
+                        Color32::from_rgba_unmultiplied(36, 40, 30, 42)
+                    }
+                }
             };
             painter.circle_filled(pos, patch_r, patch_col);
         }
 
-        if dist_to_roads(mode, arena, wx, wy) < ROAD_CLEARANCE + 0.12 {
+        if dist_to_roads(mode, arena, wx, wy) < ROAD_CLEARANCE + 0.14 {
             continue;
         }
         if mode == GameMode::TugOfWar && !(1.2..=16.8).contains(&wx) {
             continue;
         }
 
-        let prop_kind = i % 7;
+        let prop_kind = i % 9;
         match theme {
             VisualTheme::Fantasy => {
-                if prop_kind == 0 || prop_kind == 3 {
-                    let r = tile * 0.16;
+                if prop_kind == 0 || prop_kind == 3 || prop_kind == 6 {
+                    // Realistic multi-layered oak/pine tree with directional ground shadow
+                    let r = tile * (0.16 + ((i % 3) as f32) * 0.03);
                     painter.circle_filled(
-                        pos + Vec2::new(1.5, 1.5),
-                        r * 1.1,
-                        Color32::from_rgba_unmultiplied(0, 0, 0, 55),
+                        pos + Vec2::new(tile * 0.08, tile * 0.10),
+                        r * 1.15,
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 72),
                     );
-                    painter.circle_filled(pos, r, Color32::from_rgb(30, 82, 40));
+                    // Trunk base
                     painter.circle_filled(
-                        pos - Vec2::new(1.2, 1.2),
+                        pos + Vec2::new(0.0, r * 0.15),
+                        r * 0.36,
+                        Color32::from_rgb(74, 46, 26),
+                    );
+                    // Dark foliage base
+                    painter.circle_filled(pos, r, Color32::from_rgb(24, 72, 34));
+                    // Mid foliage lobes
+                    painter.circle_filled(
+                        pos + Vec2::new(-r * 0.28, -r * 0.18),
+                        r * 0.72,
+                        Color32::from_rgb(38, 102, 48),
+                    );
+                    painter.circle_filled(
+                        pos + Vec2::new(r * 0.26, -r * 0.08),
                         r * 0.65,
-                        Color32::from_rgb(56, 126, 62),
+                        Color32::from_rgb(34, 94, 44),
+                    );
+                    // Sunlit canopy highlight
+                    painter.circle_filled(
+                        pos + Vec2::new(-r * 0.25, -r * 0.30),
+                        r * 0.42,
+                        Color32::from_rgb(76, 152, 72),
                     );
                 } else if prop_kind == 2 {
-                    painter.circle_filled(pos, tile * 0.06, Color32::from_rgb(108, 114, 102));
+                    // Faceted mossy granite boulder with shadow + bevel
+                    let r = tile * 0.11;
                     painter.circle_filled(
-                        pos + Vec2::new(tile * 0.12, tile * 0.08),
-                        tile * 0.04,
-                        Color32::from_rgb(138, 144, 132),
+                        pos + Vec2::new(r * 0.45, r * 0.55),
+                        r * 1.05,
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 68),
+                    );
+                    painter.circle_filled(pos, r, Color32::from_rgb(86, 94, 88));
+                    painter.circle_filled(
+                        pos - Vec2::new(r * 0.24, r * 0.24),
+                        r * 0.64,
+                        Color32::from_rgb(130, 140, 132),
+                    );
+                    painter.circle_filled(
+                        pos + Vec2::new(r * 0.35, -r * 0.20),
+                        r * 0.38,
+                        Color32::from_rgb(66, 118, 56),
+                    );
+                } else if prop_kind == 4 && tile >= 16.0 {
+                    // Small shimmering pond glade
+                    let r = tile * 0.24;
+                    painter.circle_filled(pos, r * 1.12, Color32::from_rgb(68, 86, 52));
+                    painter.circle_filled(pos, r, Color32::from_rgb(24, 92, 128));
+                    let ripple = 0.5 + 0.5 * (elapsed * 2.2 + i as f32).sin();
+                    painter.circle_stroke(
+                        pos,
+                        r * (0.45 + 0.35 * ripple),
+                        Stroke::new(
+                            0.9_f32,
+                            Color32::from_rgba_unmultiplied(125, 211, 252, ((1.0 - ripple) * 90.0) as u8),
+                        ),
                     );
                 } else if prop_kind == 5 {
-                    let pulse = 1.0 + 0.16 * (elapsed * 6.0 + i as f32).sin();
+                    // Iron brazier casting warm flickering torch light
+                    let pulse = 1.0 + 0.18 * (elapsed * 6.5 + i as f32).sin();
                     painter.circle_filled(
                         pos,
-                        tile * 0.15 * pulse,
-                        Color32::from_rgba_unmultiplied(249, 115, 22, 42),
+                        tile * 0.26 * pulse,
+                        Color32::from_rgba_unmultiplied(249, 115, 22, 36),
                     );
-                    painter.circle_filled(pos, tile * 0.05, Color32::from_rgb(253, 224, 71));
+                    painter.circle_filled(pos, tile * 0.08, Color32::from_rgb(56, 48, 44));
+                    painter.circle_filled(pos, tile * 0.055 * pulse, Color32::from_rgb(253, 224, 71));
+                } else if prop_kind == 7 && tile >= 16.0 {
+                    // Tiny wildflower specks
+                    painter.circle_filled(pos, (tile * 0.03).max(1.0), Color32::from_rgb(250, 204, 21));
+                    painter.circle_filled(
+                        pos + Vec2::new(tile * 0.10, tile * 0.07),
+                        (tile * 0.028).max(1.0),
+                        Color32::from_rgb(244, 114, 182),
+                    );
                 }
             }
             VisualTheme::SciFi => {
                 if prop_kind == 1 || prop_kind == 4 {
-                    let s = tile * 0.24;
-                    let col = Color32::from_rgba_unmultiplied(56, 189, 248, 38);
-                    painter.line_segment([pos, pos + Vec2::new(s, 0.0)], Stroke::new(1.1_f32, col));
+                    // Glowing optical conduit trace + animated data packet
+                    let s = tile * 0.32;
+                    let col = Color32::from_rgba_unmultiplied(56, 189, 248, 48);
+                    let a = pos;
+                    let b = pos + Vec2::new(s, 0.0);
+                    let c = b + Vec2::new(0.0, s * 0.7);
+                    painter.line_segment([a, b], Stroke::new(1.2_f32, col));
+                    painter.line_segment([b, c], Stroke::new(1.2_f32, col));
+                    painter.circle_filled(c, (tile * 0.055).max(1.4), Color32::from_rgba_unmultiplied(34, 211, 238, 95));
+                    if tile >= 16.0 {
+                        let pkt_t = (elapsed * 0.8 + i as f32 * 0.27) % 1.0;
+                        let pkt_pos = if pkt_t < 0.6 {
+                            a.lerp(b, pkt_t / 0.6)
+                        } else {
+                            b.lerp(c, (pkt_t - 0.6) / 0.4)
+                        };
+                        painter.circle_filled(pkt_pos, (tile * 0.038).max(1.2), Color32::from_rgb(165, 243, 252));
+                    }
+                } else if prop_kind == 2 || prop_kind == 7 {
+                    // Steel exhaust vent grate with rivets
+                    let sz = Vec2::new(tile * 0.26, tile * 0.18);
+                    let vr = Rect::from_center_size(pos, sz);
+                    painter.rect_filled(vr, 2.0, Color32::from_rgb(12, 18, 30));
+                    painter.rect_stroke(vr, 2.0, Stroke::new(1.0_f32, Color32::from_rgb(51, 75, 108)));
+                    if tile >= 18.0 {
+                        for k in -1..=1 {
+                            let y = vr.center().y + k as f32 * (sz.y * 0.26);
+                            painter.line_segment(
+                                [Pos2::new(vr.left() + 2.0, y), Pos2::new(vr.right() - 2.0, y)],
+                                Stroke::new(1.0_f32, Color32::from_rgb(30, 44, 68)),
+                            );
+                        }
+                    }
+                } else if prop_kind == 5 {
+                    // Rotating holographic sensor node
+                    let r = tile * 0.15;
+                    painter.circle_filled(pos, r, Color32::from_rgba_unmultiplied(15, 23, 42, 180));
+                    painter.circle_stroke(pos, r, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(34, 211, 238, 90)));
+                    let ang = elapsed * 2.2 + i as f32;
                     painter.line_segment(
-                        [pos + Vec2::new(s, 0.0), pos + Vec2::new(s, s * 0.7)],
-                        Stroke::new(1.1_f32, col),
-                    );
-                    painter.circle_filled(
-                        pos + Vec2::new(s, s * 0.7),
-                        (tile * 0.05).max(1.2),
-                        Color32::from_rgba_unmultiplied(56, 189, 248, 68),
+                        [pos, pos + Vec2::new(ang.cos(), ang.sin()) * (r * 0.9)],
+                        Stroke::new(1.1_f32, Color32::from_rgb(56, 189, 248)),
                     );
                 }
             }
             VisualTheme::Military => {
-                if prop_kind == 1 || prop_kind == 5 {
-                    let r = Rect::from_center_size(pos, Vec2::new(tile * 0.22, tile * 0.10));
-                    painter.rect_filled(r, 2.0, Color32::from_rgba_unmultiplied(154, 138, 102, 72));
-                } else if prop_kind == 3 {
+                if prop_kind == 0 || prop_kind == 4 {
+                    // Artillery shell crater (dark center, scorched earth, raised lip highlight)
+                    let r = tile * (0.15 + (i % 2) as f32 * 0.05);
+                    painter.circle_filled(
+                        pos - Vec2::new(r * 0.15, r * 0.15),
+                        r * 1.15,
+                        Color32::from_rgba_unmultiplied(92, 86, 68, 70),
+                    );
+                    painter.circle_filled(pos, r, Color32::from_rgba_unmultiplied(36, 32, 24, 120));
+                    painter.circle_filled(
+                        pos + Vec2::new(r * 0.10, r * 0.10),
+                        r * 0.56,
+                        Color32::from_rgba_unmultiplied(16, 16, 14, 150),
+                    );
                     painter.circle_stroke(
                         pos,
-                        tile * 0.20,
-                        Stroke::new(
-                            0.9_f32,
-                            Color32::from_rgba_unmultiplied(
-                                pal.grid_line.r(),
-                                pal.grid_line.g(),
-                                pal.grid_line.b(),
-                                35,
-                            ),
-                        ),
+                        r * 0.92,
+                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(134, 126, 98, 75)),
                     );
+                } else if prop_kind == 1 || prop_kind == 5 {
+                    // Stacked sandbag barricade + drop shadow
+                    let sz = Vec2::new(tile * 0.28, tile * 0.11);
+                    let r = Rect::from_center_size(pos, sz);
+                    painter.rect_filled(
+                        r.translate(Vec2::new(tile * 0.04, tile * 0.05)),
+                        2.0,
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 75),
+                    );
+                    painter.rect_filled(r, 2.0, Color32::from_rgb(138, 122, 88));
+                    painter.rect_stroke(r, 2.0, Stroke::new(1.0_f32, Color32::from_rgb(92, 82, 58)));
+                } else if prop_kind == 2 {
+                    // Camo bunker pad with corner anchors
+                    let sz = Vec2::splat(tile * 0.24);
+                    let r = Rect::from_center_size(pos, sz);
+                    painter.rect_filled(
+                        r.translate(Vec2::new(tile * 0.04, tile * 0.04)),
+                        2.0,
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 65),
+                    );
+                    painter.rect_filled(r, 2.0, Color32::from_rgb(66, 78, 54));
+                    painter.rect_stroke(r, 2.0, Stroke::new(1.0_f32, Color32::from_rgb(104, 118, 86)));
                 }
             }
         }
@@ -1077,19 +1276,98 @@ fn draw_road_polyline(
         return;
     }
 
+    // Pass 1: Ambient embankment shadow around the road
     painter.add(Shape::line(
         pts.clone(),
-        Stroke::new(tile * 0.90, Color32::from_rgba_unmultiplied(0, 0, 0, 85)),
+        Stroke::new(tile * 1.04, Color32::from_rgba_unmultiplied(0, 0, 0, 95)),
     ));
+    // Pass 2: Outer shoulder / stone embankment / steel trim
     painter.add(Shape::line(
         pts.clone(),
-        Stroke::new(tile * 0.84, pal.road_outer),
+        Stroke::new(tile * 0.90, pal.road_outer),
     ));
+    // Pass 3: Subtle beveled curb highlight
     painter.add(Shape::line(
         pts.clone(),
-        Stroke::new(tile * 0.64, pal.road_inner),
+        Stroke::new(
+            tile * 0.78,
+            blend_tint(pal.road_outer, Color32::from_rgb(220, 230, 245), 0.14),
+        ),
+    ));
+    // Pass 4: Road deck core
+    painter.add(Shape::line(
+        pts.clone(),
+        Stroke::new(tile * 0.66, pal.road_inner),
     ));
 
+    // Pass 5: Biome realistic road surface details
+    if tile >= 14.0 {
+        for (seg_idx, w) in wps.windows(2).enumerate() {
+            let dx = w[1].0 - w[0].0;
+            let dy = w[1].1 - w[0].1;
+            let len = (dx * dx + dy * dy).sqrt();
+            if len < 0.25 {
+                continue;
+            }
+            let ang = dy.atan2(dx);
+            let dir = Vec2::new(ang.cos(), ang.sin());
+            let perp = Vec2::new(-dir.y, dir.x);
+
+            match theme {
+                VisualTheme::SciFi => {
+                    // Glowing dual cyber rail trims inside curb edges
+                    let p0 = xf.world_to_screen(arena, w[0].0, w[0].1);
+                    let p1 = xf.world_to_screen(arena, w[1].0, w[1].1);
+                    let rail_off = tile * 0.29;
+                    let rail_col = Color32::from_rgba_unmultiplied(34, 211, 238, 125);
+                    painter.line_segment(
+                        [p0 + perp * rail_off, p1 + perp * rail_off],
+                        Stroke::new(1.1_f32, rail_col),
+                    );
+                    painter.line_segment(
+                        [p0 - perp * rail_off, p1 - perp * rail_off],
+                        Stroke::new(1.1_f32, rail_col),
+                    );
+                }
+                VisualTheme::Military => {
+                    // Worn dark dual tank tread ruts along tarmac
+                    let p0 = xf.world_to_screen(arena, w[0].0, w[0].1);
+                    let p1 = xf.world_to_screen(arena, w[1].0, w[1].1);
+                    let rut_off = tile * 0.14;
+                    let rut_col = Color32::from_rgba_unmultiplied(28, 32, 34, 95);
+                    painter.line_segment(
+                        [p0 + perp * rut_off, p1 + perp * rut_off],
+                        Stroke::new((tile * 0.08).max(1.2), rut_col),
+                    );
+                    painter.line_segment(
+                        [p0 - perp * rut_off, p1 - perp * rut_off],
+                        Stroke::new((tile * 0.08).max(1.2), rut_col),
+                    );
+                }
+                VisualTheme::Fantasy => {
+                    // Flagstone / cobblestone joints across the dirt/stone road
+                    let seams = (len * 1.8).floor() as i32;
+                    let joint_col = Color32::from_rgba_unmultiplied(64, 48, 32, 95);
+                    for j in 1..seams {
+                        let t = j as f32 / seams as f32;
+                        let center = xf.world_to_screen(arena, w[0].0 + dx * t, w[0].1 + dy * t);
+                        let half_w = tile * 0.27;
+                        let jag = if (j + seg_idx as i32) % 2 == 0 {
+                            dir * (tile * 0.05)
+                        } else {
+                            -dir * (tile * 0.05)
+                        };
+                        painter.line_segment(
+                            [center - perp * half_w + jag, center + perp * half_w - jag],
+                            Stroke::new(1.0_f32, joint_col),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // Pass 6: Animated directional flow markers
     let phase = (elapsed * 1.4) % 1.0;
     for w in wps.windows(2) {
         let dx = w[1].0 - w[0].0;
@@ -1120,7 +1398,7 @@ fn draw_road_polyline(
                     painter.line_segment([a, b], Stroke::new(mark_w * 1.2, pal.road_marking));
                 }
                 VisualTheme::Fantasy => {
-                    painter.circle_filled(p, (tile * 0.06).max(1.2), pal.road_marking);
+                    painter.circle_filled(p, (tile * 0.055).max(1.2), pal.road_marking);
                 }
             }
         }
@@ -1129,20 +1407,29 @@ fn draw_road_polyline(
 
 fn draw_spawn_portal(painter: &Painter, center: Pos2, radius: f32, elapsed: f32) {
     let pulse = 1.0 + 0.12 * (elapsed * 4.5).sin();
+    // Outer ambient glow + dark vortex core
     painter.circle_filled(
         center,
-        radius * 1.25 * pulse,
-        Color32::from_rgba_unmultiplied(245, 158, 11, 55),
+        radius * 1.35 * pulse,
+        Color32::from_rgba_unmultiplied(245, 158, 11, 52),
     );
-    painter.circle_filled(center, radius * 0.85, Color32::from_rgb(180, 83, 9));
+    painter.circle_filled(center, radius * 0.92, Color32::from_rgb(28, 14, 18));
     painter.circle_stroke(
         center,
         radius * 0.95,
-        Stroke::new((radius * 0.18).clamp(1.2, 2.4), Color32::from_rgb(253, 224, 71)),
+        Stroke::new((radius * 0.16).clamp(1.2, 2.4), Color32::from_rgb(245, 158, 11)),
     );
-    painter.circle_filled(center, radius * 0.42, Color32::from_rgb(254, 240, 138));
+    // Rotating energy orbital sparks
+    for k in 0..3 {
+        let ang = elapsed * 2.8 + (k as f32) * (std::f32::consts::TAU / 3.0);
+        let orb = center + Vec2::new(ang.cos(), ang.sin()) * (radius * 0.70);
+        painter.circle_filled(orb, (radius * 0.14).max(1.8), Color32::from_rgb(253, 224, 71));
+    }
+    painter.circle_filled(center, radius * 0.44, Color32::from_rgb(251, 146, 60));
+    painter.circle_filled(center, radius * 0.22, Color32::from_rgb(254, 249, 195));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_citadel(
     painter: &Painter,
     center: Pos2,
@@ -1151,11 +1438,20 @@ fn draw_citadel(
     hp: i32,
     max_hp: i32,
     tex: &TextureHandle,
+    elapsed: f32,
 ) {
+    // Directional ground drop shadow
+    painter.circle_filled(
+        center + Vec2::new(size_px * 0.08, size_px * 0.11),
+        size_px * 0.50,
+        Color32::from_rgba_unmultiplied(0, 0, 0, 105),
+    );
+    // Bastion stone/metal foundation ring & shield pulse
+    let pulse = 0.65 + 0.35 * (elapsed * 3.0).sin();
     painter.circle_filled(
         center,
         size_px * 0.56,
-        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 45),
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), (42.0 * pulse) as u8),
     );
     draw_rotated_texture(painter, tex, center, Vec2::splat(size_px), 0.0, Color32::WHITE);
     painter.circle_stroke(
@@ -1209,17 +1505,34 @@ fn draw_tower(
     let center = xf.world_to_screen(tower.owner, tower.x, tower.y);
     let owner_col = tower.owner.color();
 
+    // Soft 3D ground drop shadow under pedestal
+    painter.circle_filled(
+        center + Vec2::new(tile * 0.07, tile * 0.10),
+        tile * 0.44,
+        Color32::from_rgba_unmultiplied(0, 0, 0, 95),
+    );
+
+    // Tiered level rings (Lv 2..5 visual progression!)
     if tower.level >= 2 {
-        let ring_col = if tower.level >= 3 {
-            Color32::from_rgba_unmultiplied(250, 204, 21, 180)
-        } else {
-            Color32::from_rgba_unmultiplied(186, 230, 253, 140)
+        let ring_col = match tower.level {
+            2 => Color32::from_rgba_unmultiplied(186, 230, 253, 150),
+            3 => Color32::from_rgba_unmultiplied(250, 204, 21, 185),
+            4 => Color32::from_rgba_unmultiplied(192, 132, 252, 210),
+            _ => Color32::from_rgba_unmultiplied(251, 191, 36, 235),
         };
-        painter.circle_stroke(center, tile * 0.45, Stroke::new(1.5_f32, ring_col));
+        painter.circle_stroke(center, tile * 0.46, Stroke::new(1.6_f32, ring_col));
+        if tower.level >= 4 {
+            let pulse = 0.8 + 0.2 * (elapsed * 4.0).sin();
+            painter.circle_filled(
+                center,
+                tile * 0.52 * pulse,
+                Color32::from_rgba_unmultiplied(ring_col.r(), ring_col.g(), ring_col.b(), 32),
+            );
+        }
     }
     if is_selected {
         let pulse = 1.0 + 0.06 * (elapsed * 6.0).sin();
-        painter.circle_stroke(center, tile * 0.50 * pulse, Stroke::new(2.2_f32, Color32::WHITE));
+        painter.circle_stroke(center, tile * 0.52 * pulse, Stroke::new(2.2_f32, Color32::WHITE));
     }
 
     let base_size = Vec2::splat(tile * 0.94);
@@ -1243,8 +1556,10 @@ fn draw_tower(
 
     let scale_lv = match tower.level {
         1 => 0.90,
-        2 => 0.96,
-        _ => 1.03,
+        2 => 0.95,
+        3 => 1.00,
+        4 => 1.04,
+        _ => 1.08,
     };
     let turret_angle = match (theme, tower.kind) {
         (VisualTheme::SciFi, TowerKind::Slow)
@@ -1274,13 +1589,18 @@ fn draw_tower(
         painter.circle_filled(tip, tile * 0.10, Color32::from_rgb(255, 252, 210));
     }
 
-    let pip_spacing = (tile * 0.17).clamp(4.0, 7.5);
-    let pip_r = (tile * 0.065).clamp(1.6, 2.8);
+    let pip_spacing = (tile * 0.14).clamp(3.2, 6.2);
+    let pip_r = (tile * 0.058).clamp(1.5, 2.5);
     for lv in 0..tower.level {
         let offset_x = (lv as f32 - (tower.level as f32 - 1.0) * 0.5) * pip_spacing;
         let pip = Pos2::new(center.x + offset_x, center.y + tile * 0.40);
         painter.circle_filled(pip, pip_r + 0.8, Color32::from_rgb(15, 23, 42));
-        painter.circle_filled(pip, pip_r, Color32::from_rgb(250, 204, 21));
+        let star_col = if tower.level >= 4 {
+            Color32::from_rgb(56, 189, 248)
+        } else {
+            Color32::from_rgb(250, 204, 21)
+        };
+        painter.circle_filled(pip, pip_r, if tower.level == 5 { Color32::from_rgb(251, 191, 36) } else { star_col });
     }
 }
 
@@ -1302,6 +1622,13 @@ fn draw_unit(
     };
     let (nx, ny, _) = sample_path(&pts, unit.path_dist + 0.18);
     let angle = (ny - unit.y).atan2(nx - unit.x);
+
+    // Soft directional ground shadow
+    painter.circle_filled(
+        pos + Vec2::new(r * 0.18, r * 0.30),
+        r * 0.95,
+        Color32::from_rgba_unmultiplied(0, 0, 0, 90),
+    );
 
     let u_col = pal.unit_colors[unit.kind.index()];
     painter.circle_filled(

@@ -170,6 +170,7 @@ pub struct ThemePalette {
     pub board_bg: Color32,
     pub tile_even: Color32,
     pub tile_odd: Color32,
+    #[allow(dead_code)]
     pub grid_line: Color32,
     pub road_outer: Color32,
     pub road_inner: Color32,

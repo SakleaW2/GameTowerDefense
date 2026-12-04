@@ -2,6 +2,7 @@ use crate::map::{
     check_free_placement, dual_waypoints, path_total_length, sample_path, tug_waypoints,
 };
 use crate::model::{
+    wave_armor_bonus, wave_hp_multiplier, wave_reward_multiplier, wave_speed_multiplier,
     EffectKind, EnemyUnit, FloatingKind, FloatingText, GameMode, MatchConfig, PlayerAction,
     PlayerId, PlayerState, Projectile, SimSnapshot, TargetPriority, Tower, TowerKind, UnitKind,
     VisualEffect, MAX_PLAYERS,
@@ -188,7 +189,8 @@ impl GameSim {
         kind: TowerKind,
     ) -> Result<(), &'static str> {
         check_free_placement(self.config.mode, actor, x, y, &self.towers)?;
-        let cost = kind.build_cost();
+        let owned = self.towers.iter().filter(|t| t.owner == actor).count();
+        let cost = kind.dynamic_build_cost(owned, self.wave);
         if self.players[actor.index()].gold < cost {
             return Err("Недостаточно золота");
         }
@@ -303,12 +305,13 @@ impl GameSim {
                 .ok_or("Нет активных соперников")?
         };
 
-        let cost = kind.send_cost();
+        let w = self.wave.max(1);
+        let cost = kind.dynamic_send_cost(w);
         if self.players[actor.index()].gold < cost {
             return Err("Недостаточно золота");
         }
         self.players[actor.index()].gold -= cost;
-        let income_gain = kind.income_bonus();
+        let income_gain = kind.dynamic_income_bonus(w);
         self.players[actor.index()].income += income_gain;
         self.players[actor.index()].units_sent += kind.spawn_count() as u32;
 
@@ -317,8 +320,8 @@ impl GameSim {
         } else {
             0
         };
-        let hp_scale = 1.0 + (self.wave.saturating_sub(1) as f32) * 0.12;
-        let reward_scale = 1.0 + (self.wave.saturating_sub(1) as f32) * 0.05;
+        let hp_scale = wave_hp_multiplier(w, false);
+        let reward_scale = wave_reward_multiplier(w);
 
         let count = kind.spawn_count();
         for i in 0..count {
@@ -454,7 +457,8 @@ impl GameSim {
             }
             GameMode::RaceSurvival => {
                 self.wave_timer = 19.0;
-                let wave_gold = 22 + (self.wave as i32) * 5;
+                let wave_gold = (22.0 * wave_reward_multiplier(self.wave)) as i32
+                    + (self.wave.min(30) as i32) * 3;
                 for p in &mut self.players {
                     if !p.eliminated {
                         p.gold += wave_gold;
@@ -464,7 +468,8 @@ impl GameSim {
             }
             GameMode::TugOfWar => {
                 self.wave_timer = 14.0;
-                let hp_scale = 1.0 + (self.wave.saturating_sub(1) as f32) * 0.14;
+                let hp_scale = wave_hp_multiplier(self.wave, false);
+                let reward_scale = wave_reward_multiplier(self.wave);
                 // Each side gets automatic support troops on both lanes
                 for &target_player in &[PlayerId::P2, PlayerId::P1] {
                     for lane in 0..=1u8 {
@@ -475,7 +480,7 @@ impl GameSim {
                             kind: UnitKind::Scout,
                             lane,
                             hp_scale,
-                            reward_scale: 1.0,
+                            reward_scale,
                         });
                         self.pending_spawns.push(PendingSpawn {
                             delay: 0.65,
@@ -484,7 +489,7 @@ impl GameSim {
                             kind: UnitKind::Soldier,
                             lane,
                             hp_scale,
-                            reward_scale: 1.0,
+                            reward_scale,
                         });
                         if self.wave % 3 == 0 {
                             self.pending_spawns.push(PendingSpawn {
@@ -494,7 +499,18 @@ impl GameSim {
                                 kind: UnitKind::Tank,
                                 lane,
                                 hp_scale,
-                                reward_scale: 1.0,
+                                reward_scale,
+                            });
+                        }
+                        if self.wave % 5 == 0 {
+                            self.pending_spawns.push(PendingSpawn {
+                                delay: 2.1,
+                                target_player,
+                                sent_by: None,
+                                kind: UnitKind::Boss,
+                                lane,
+                                hp_scale,
+                                reward_scale,
                             });
                         }
                     }
@@ -505,13 +521,18 @@ impl GameSim {
 
     fn queue_mirror_wave(&mut self, intense: bool) {
         let w = self.wave;
-        let hp_scale = 1.0 + (w.saturating_sub(1) as f32) * if intense { 0.24 } else { 0.19 };
-        let reward_scale = 1.0 + (w.saturating_sub(1) as f32) * 0.06;
+        let hp_scale = wave_hp_multiplier(w, intense);
+        let reward_scale = wave_reward_multiplier(w);
 
         let mut list: Vec<(UnitKind, f32)> = Vec::new();
-        let count = (4 + w as usize).min(14);
+        let count = (4 + (w as usize).min(20)).min(24);
+        let extra_bosses = if w % 10 == 0 {
+            1 + (w / 40) as usize
+        } else {
+            0
+        };
         for i in 0..count {
-            let kind = if w % 5 == 0 && i == count - 1 {
+            let kind = if (w % 5 == 0 && i == count - 1) || (extra_bosses > 0 && i + extra_bosses >= count) {
                 UnitKind::Boss
             } else if w >= 4 && i % 4 == 3 {
                 UnitKind::Tank
@@ -522,7 +543,7 @@ impl GameSim {
             } else {
                 UnitKind::Scout
             };
-            list.push((kind, i as f32 * 0.62));
+            list.push((kind, i as f32 * 0.56));
         }
 
         let alive_ids: Vec<PlayerId> = self
@@ -535,7 +556,7 @@ impl GameSim {
         for &(kind, delay) in &list {
             let sub_count = kind.spawn_count();
             for s in 0..sub_count {
-                let d = delay + s as f32 * 0.22;
+                let d = delay + s as f32 * 0.20;
                 for &player in &alive_ids {
                     self.pending_spawns.push(PendingSpawn {
                         delay: d,
@@ -563,6 +584,9 @@ impl GameSim {
             }
         }
         self.pending_spawns = remaining;
+
+        let armor_bonus = wave_armor_bonus(self.wave);
+        let speed_mult = wave_speed_multiplier(self.wave);
 
         for sp in ready {
             if self.config.mode != GameMode::TugOfWar
@@ -593,8 +617,8 @@ impl GameSim {
                 path_dist: 0.0,
                 hp: max_hp,
                 max_hp,
-                speed: st.speed,
-                armor: st.armor,
+                speed: st.speed * speed_mult,
+                armor: st.armor + armor_bonus,
                 kill_reward: reward.max(2),
                 base_damage: st.base_damage,
                 citadel_damage: st.citadel_damage,
@@ -1170,14 +1194,14 @@ mod tests {
             .apply_action(PlayerId::P1, PlayerAction::UpgradeTower { tower_id: tid })
             .is_ok());
         assert_eq!(sim.towers[0].level, 2);
-        assert_eq!(sim.players[0].gold, 165);
+        assert_eq!(sim.players[0].gold, 160);
 
         assert!(sim
             .apply_action(PlayerId::P1, PlayerAction::SellTower { tower_id: tid })
             .is_ok());
         assert_eq!(sim.towers.len(), 0);
-        // 70% of (60 + 75 = 135) = 94
-        assert_eq!(sim.players[0].gold, 165 + 94);
+        // 70% of (60 + 80 = 140) = 98
+        assert_eq!(sim.players[0].gold, 160 + 98);
     }
 
     #[test]
@@ -1380,5 +1404,41 @@ mod tests {
         cfg.player_names = (1..=4).map(|i| format!("P{}", i)).collect();
         let sim4 = GameSim::new(cfg);
         assert_eq!(sim4.players.len(), 4);
+    }
+
+    #[test]
+    fn test_wave_math_scaling_and_dynamic_economy() {
+        use crate::model::{wave_armor_bonus, wave_hp_multiplier};
+
+        let m1 = wave_hp_multiplier(1, false);
+        let m10 = wave_hp_multiplier(10, false);
+        let m50 = wave_hp_multiplier(50, false);
+        let m100 = wave_hp_multiplier(100, false);
+        assert!((m1 - 1.0).abs() < 0.001);
+        assert!(m10 > 1.45, "Wave 10 should jump significantly: {}", m10);
+        assert!(m50 > 12.0, "Wave 50 should reach >12x HP: {}", m50);
+        assert!(
+            m100 > 500.0,
+            "Wave 100 must not be trivial HP (got {:.1}x)",
+            m100
+        );
+
+        // Milestone 10th wave jumps faster than 9th wave
+        let jump_9 = wave_hp_multiplier(9, false) / wave_hp_multiplier(8, false);
+        let jump_10 = wave_hp_multiplier(10, false) / wave_hp_multiplier(9, false);
+        assert!(jump_10 > jump_9);
+
+        // Post-wave-50 growth per step exceeds early growth
+        let step_early = wave_hp_multiplier(5, false) / wave_hp_multiplier(4, false);
+        let step_late = wave_hp_multiplier(55, false) / wave_hp_multiplier(54, false);
+        assert!(step_late > step_early);
+        assert!(wave_armor_bonus(50) > 10.0);
+
+        // Tower cost rises as more towers are built & levels reach up to 5
+        let c0 = TowerKind::Rapid.dynamic_build_cost(0, 1);
+        let c10 = TowerKind::Rapid.dynamic_build_cost(10, 20);
+        assert!(c10 > c0);
+        assert!(TowerKind::Sniper.upgrade_cost(4).is_some());
+        assert!(TowerKind::Sniper.upgrade_cost(5).is_none());
     }
 }

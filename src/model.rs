@@ -140,6 +140,8 @@ impl TowerKind {
         }
     }
 
+    pub const MAX_LEVEL: u8 = 5;
+
     pub fn build_cost(self) -> i32 {
         match self {
             TowerKind::Rapid => 60,
@@ -149,8 +151,16 @@ impl TowerKind {
         }
     }
 
+    pub fn dynamic_build_cost(self, owned_towers: usize, wave: u32) -> i32 {
+        let base = self.build_cost() as f32;
+        let count_mult = 1.0 + (owned_towers as f32) * 0.09;
+        let wave_mult = 1.0 + ((wave.saturating_sub(1) as f32) * 0.01).min(0.45);
+        let raw = base * count_mult * wave_mult;
+        (((raw / 5.0).round() as i32) * 5).max(self.build_cost())
+    }
+
     pub fn stats(self, level: u8) -> TowerStats {
-        let lvl = level.clamp(1, 3);
+        let lvl = level.clamp(1, Self::MAX_LEVEL);
         match (self, lvl) {
             (TowerKind::Rapid, 1) => TowerStats {
                 range: 2.55,
@@ -164,16 +174,34 @@ impl TowerKind {
             (TowerKind::Rapid, 2) => TowerStats {
                 range: 2.75,
                 fire_interval: 0.34,
-                damage: 29.0,
+                damage: 30.0,
+                splash_radius: 0.0,
+                slow_factor: 0.0,
+                slow_duration: 0.0,
+                armor_pierce: false,
+            },
+            (TowerKind::Rapid, 3) => TowerStats {
+                range: 3.00,
+                fire_interval: 0.27,
+                damage: 54.0,
+                splash_radius: 0.0,
+                slow_factor: 0.0,
+                slow_duration: 0.0,
+                armor_pierce: false,
+            },
+            (TowerKind::Rapid, 4) => TowerStats {
+                range: 3.25,
+                fire_interval: 0.21,
+                damage: 98.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: false,
             },
             (TowerKind::Rapid, _) => TowerStats {
-                range: 3.00,
-                fire_interval: 0.26,
-                damage: 48.0,
+                range: 3.55,
+                fire_interval: 0.16,
+                damage: 185.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -192,17 +220,35 @@ impl TowerKind {
             (TowerKind::Splash, 2) => TowerStats {
                 range: 2.90,
                 fire_interval: 1.10,
-                damage: 62.0,
+                damage: 65.0,
                 splash_radius: 1.15,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: false,
             },
-            (TowerKind::Splash, _) => TowerStats {
+            (TowerKind::Splash, 3) => TowerStats {
                 range: 3.15,
                 fire_interval: 0.95,
-                damage: 105.0,
+                damage: 122.0,
                 splash_radius: 1.35,
+                slow_factor: 0.0,
+                slow_duration: 0.0,
+                armor_pierce: false,
+            },
+            (TowerKind::Splash, 4) => TowerStats {
+                range: 3.40,
+                fire_interval: 0.82,
+                damage: 225.0,
+                splash_radius: 1.55,
+                slow_factor: 0.0,
+                slow_duration: 0.0,
+                armor_pierce: false,
+            },
+            (TowerKind::Splash, _) => TowerStats {
+                range: 3.70,
+                fire_interval: 0.70,
+                damage: 420.0,
+                splash_radius: 1.78,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: false,
@@ -220,19 +266,37 @@ impl TowerKind {
             (TowerKind::Slow, 2) => TowerStats {
                 range: 2.70,
                 fire_interval: 0.80,
-                damage: 24.0,
+                damage: 26.0,
                 splash_radius: 1.05,
-                slow_factor: 0.48,
+                slow_factor: 0.46,
                 slow_duration: 2.7,
                 armor_pierce: true,
             },
-            (TowerKind::Slow, _) => TowerStats {
+            (TowerKind::Slow, 3) => TowerStats {
                 range: 2.95,
-                fire_interval: 0.72,
-                damage: 40.0,
+                fire_interval: 0.70,
+                damage: 48.0,
                 splash_radius: 1.25,
-                slow_factor: 0.60,
+                slow_factor: 0.56,
                 slow_duration: 3.2,
+                armor_pierce: true,
+            },
+            (TowerKind::Slow, 4) => TowerStats {
+                range: 3.20,
+                fire_interval: 0.62,
+                damage: 90.0,
+                splash_radius: 1.45,
+                slow_factor: 0.64,
+                slow_duration: 3.6,
+                armor_pierce: true,
+            },
+            (TowerKind::Slow, _) => TowerStats {
+                range: 3.50,
+                fire_interval: 0.54,
+                damage: 170.0,
+                splash_radius: 1.65,
+                slow_factor: 0.72,
+                slow_duration: 4.0,
                 armor_pierce: true,
             },
 
@@ -248,16 +312,34 @@ impl TowerKind {
             (TowerKind::Sniper, 2) => TowerStats {
                 range: 4.75,
                 fire_interval: 1.45,
-                damage: 140.0,
+                damage: 145.0,
+                splash_radius: 0.0,
+                slow_factor: 0.0,
+                slow_duration: 0.0,
+                armor_pierce: true,
+            },
+            (TowerKind::Sniper, 3) => TowerStats {
+                range: 5.20,
+                fire_interval: 1.20,
+                damage: 280.0,
+                splash_radius: 0.0,
+                slow_factor: 0.0,
+                slow_duration: 0.0,
+                armor_pierce: true,
+            },
+            (TowerKind::Sniper, 4) => TowerStats {
+                range: 5.65,
+                fire_interval: 0.98,
+                damage: 540.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: true,
             },
             (TowerKind::Sniper, _) => TowerStats {
-                range: 5.25,
-                fire_interval: 1.20,
-                damage: 245.0,
+                range: 6.20,
+                fire_interval: 0.78,
+                damage: 1050.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -268,17 +350,74 @@ impl TowerKind {
 
     pub fn upgrade_cost(self, current_level: u8) -> Option<i32> {
         match (self, current_level) {
-            (TowerKind::Rapid, 1) => Some(75),
-            (TowerKind::Rapid, 2) => Some(130),
-            (TowerKind::Splash, 1) => Some(115),
-            (TowerKind::Splash, 2) => Some(195),
-            (TowerKind::Slow, 1) => Some(95),
-            (TowerKind::Slow, 2) => Some(160),
-            (TowerKind::Sniper, 1) => Some(150),
-            (TowerKind::Sniper, 2) => Some(245),
+            (TowerKind::Rapid, 1) => Some(80),
+            (TowerKind::Rapid, 2) => Some(150),
+            (TowerKind::Rapid, 3) => Some(290),
+            (TowerKind::Rapid, 4) => Some(560),
+            (TowerKind::Splash, 1) => Some(120),
+            (TowerKind::Splash, 2) => Some(220),
+            (TowerKind::Splash, 3) => Some(410),
+            (TowerKind::Splash, 4) => Some(780),
+            (TowerKind::Slow, 1) => Some(100),
+            (TowerKind::Slow, 2) => Some(180),
+            (TowerKind::Slow, 3) => Some(330),
+            (TowerKind::Slow, 4) => Some(620),
+            (TowerKind::Sniper, 1) => Some(160),
+            (TowerKind::Sniper, 2) => Some(280),
+            (TowerKind::Sniper, 3) => Some(520),
+            (TowerKind::Sniper, 4) => Some(980),
             _ => None,
         }
     }
+}
+
+/// Progressive compound wave HP scaling (waves 1..100+):
+/// - Waves 2..20: +4% / wave, +10% every 10th wave
+/// - Waves 21..50: +5% / wave, +12% every 10th wave
+/// - Waves 51..80: +6.5% / wave, +16% every 10th wave
+/// - Waves 81+: +8% / wave, +20% every 10th wave
+pub fn wave_hp_multiplier(wave: u32, intense: bool) -> f32 {
+    let mut m = 1.0_f64;
+    for k in 2..=wave {
+        if k <= 20 {
+            m *= 1.04;
+            if k % 10 == 0 {
+                m *= 1.10;
+            }
+        } else if k <= 50 {
+            m *= 1.05;
+            if k % 10 == 0 {
+                m *= 1.12;
+            }
+        } else if k <= 80 {
+            m *= 1.065;
+            if k % 10 == 0 {
+                m *= 1.16;
+            }
+        } else {
+            m *= 1.08;
+            if k % 10 == 0 {
+                m *= 1.20;
+            }
+        }
+    }
+    if intense && wave > 1 {
+        m *= 1.12;
+    }
+    m as f32
+}
+
+pub fn wave_armor_bonus(wave: u32) -> f32 {
+    ((wave.saturating_sub(5) as f32) * 0.45).min(45.0)
+}
+
+pub fn wave_speed_multiplier(wave: u32) -> f32 {
+    1.0 + ((wave.saturating_sub(1) as f32) * 0.0045).min(0.40)
+}
+
+/// Diminishing kill gold scaling (caps at 2.15x base bounty) so income & strategic upgrades matter.
+pub fn wave_reward_multiplier(wave: u32) -> f32 {
+    1.0 + ((wave.saturating_sub(1) as f32) * 0.025).min(1.15)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -358,21 +497,32 @@ impl UnitKind {
     pub fn send_cost(self) -> i32 {
         match self {
             UnitKind::Scout => 35,
-            UnitKind::Soldier => 55,
-            UnitKind::Tank => 95,
-            UnitKind::Swarm => 80,
-            UnitKind::Boss => 220,
+            UnitKind::Soldier => 60,
+            UnitKind::Tank => 105,
+            UnitKind::Swarm => 85,
+            UnitKind::Boss => 240,
         }
+    }
+
+    pub fn dynamic_send_cost(self, wave: u32) -> i32 {
+        let mult = 1.0 + ((wave.saturating_sub(1) as f32) * 0.02).min(1.20);
+        let raw = (self.send_cost() as f32) * mult;
+        (((raw / 5.0).round() as i32) * 5).max(self.send_cost())
     }
 
     pub fn income_bonus(self) -> i32 {
         match self {
             UnitKind::Scout => 4,
             UnitKind::Soldier => 7,
-            UnitKind::Tank => 12,
+            UnitKind::Tank => 13,
             UnitKind::Swarm => 10,
-            UnitKind::Boss => 28,
+            UnitKind::Boss => 30,
         }
+    }
+
+    pub fn dynamic_income_bonus(self, wave: u32) -> i32 {
+        let mult = 1.0 + ((wave.saturating_sub(1) as f32) * 0.012).min(0.65);
+        ((self.income_bonus() as f32) * mult).round() as i32
     }
 
     pub fn spawn_count(self) -> usize {
