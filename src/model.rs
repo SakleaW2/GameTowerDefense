@@ -79,13 +79,15 @@ pub enum BotDifficulty {
     Easy,
     Medium,
     Hard,
+    Expert,
 }
 
 impl BotDifficulty {
-    pub const ALL: [BotDifficulty; 3] = [
+    pub const ALL: [BotDifficulty; 4] = [
         BotDifficulty::Easy,
         BotDifficulty::Medium,
         BotDifficulty::Hard,
+        BotDifficulty::Expert,
     ];
 
     pub fn display_name(self) -> &'static str {
@@ -93,6 +95,7 @@ impl BotDifficulty {
             BotDifficulty::Easy => "Лёгкий",
             BotDifficulty::Medium => "Средний",
             BotDifficulty::Hard => "Сложный",
+            BotDifficulty::Expert => "Эксперт",
         }
     }
 }
@@ -715,6 +718,71 @@ pub enum FloatingKind {
     Info,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AbilityKind {
+    OrbitalStrike,
+    CryoStorm,
+    TowerOverdrive,
+}
+
+impl AbilityKind {
+    pub const ALL: [AbilityKind; 3] = [
+        AbilityKind::OrbitalStrike,
+        AbilityKind::CryoStorm,
+        AbilityKind::TowerOverdrive,
+    ];
+
+    pub fn index(self) -> usize {
+        match self {
+            AbilityKind::OrbitalStrike => 0,
+            AbilityKind::CryoStorm => 1,
+            AbilityKind::TowerOverdrive => 2,
+        }
+    }
+
+    pub fn hotkey(self) -> &'static str {
+        match self {
+            AbilityKind::OrbitalStrike => "Z",
+            AbilityKind::CryoStorm => "C",
+            AbilityKind::TowerOverdrive => "V",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            AbilityKind::OrbitalStrike => "Орбит. удар",
+            AbilityKind::CryoStorm => "Крио-импульс",
+            AbilityKind::TowerOverdrive => "Форсаж",
+        }
+    }
+
+    pub fn short_desc(self) -> &'static str {
+        match self {
+            AbilityKind::OrbitalStrike => "Мощный бронебойный взрыв по скоплению врагов на вашей арене",
+            AbilityKind::CryoStorm => "Замедляет всех врагов на арене на 68% на 4.5с + урон",
+            AbilityKind::TowerOverdrive => "Удваивает скорость атаки всех ваших башен на 6.5с",
+        }
+    }
+
+    pub fn cost(self, wave: u32) -> i32 {
+        let base = match self {
+            AbilityKind::OrbitalStrike => 85,
+            AbilityKind::CryoStorm => 75,
+            AbilityKind::TowerOverdrive => 95,
+        };
+        let mult = 1.0 + ((wave.saturating_sub(1) as f32) * 0.02).min(0.85);
+        (((base as f32 * mult) / 5.0).round() as i32) * 5
+    }
+
+    pub fn cooldown(self) -> f32 {
+        match self {
+            AbilityKind::OrbitalStrike => 22.0,
+            AbilityKind::CryoStorm => 26.0,
+            AbilityKind::TowerOverdrive => 30.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlayerState {
     pub id: PlayerId,
@@ -728,6 +796,8 @@ pub struct PlayerState {
     pub units_sent: u32,
     pub enemies_killed: u32,
     pub total_damage_dealt: i64,
+    pub ability_cd: [f32; 3],
+    pub overdrive_timer: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -773,6 +843,7 @@ pub enum PlayerAction {
         target: Option<PlayerId>,
         lane: u8,
     },
+    UseAbility(AbilityKind),
     CallNextWave,
 }
 

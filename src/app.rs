@@ -10,8 +10,8 @@ use eframe::egui::{
 use crate::assets::GameAssets;
 use crate::bot::BotController;
 use crate::model::{
-    wave_armor_bonus, wave_hp_multiplier, BotDifficulty, GameMode, MatchConfig, PlayerAction,
-    PlayerId, SimSnapshot, TowerKind, UnitKind, MAX_PLAYERS,
+    wave_armor_bonus, wave_hp_multiplier, AbilityKind, BotDifficulty, GameMode, MatchConfig,
+    PlayerAction, PlayerId, SimSnapshot, TowerKind, UnitKind, MAX_PLAYERS,
 };
 use crate::neon_ui::{
     draw_animated_neon_backdrop, draw_corner_brackets, draw_perimeter_comet, draw_radar_scanner,
@@ -188,7 +188,8 @@ impl BastionApp {
             starting_gold: self.draft_starting_gold,
             starting_hp: 20,
         };
-        let sim = GameSim::new(cfg);
+        let mut sim = GameSim::new(cfg);
+        sim.allow_early_wave = true;
         let bots = (1..count)
             .map(|i| BotController::new(PlayerId(i as u8), self.draft_difficulty))
             .collect();
@@ -347,7 +348,9 @@ impl BastionApp {
             starting_gold: lobby.starting_gold,
             starting_hp: lobby.starting_hp,
         };
-        let sim = GameSim::new(cfg);
+        let mut sim = GameSim::new(cfg);
+        sim.allow_early_wave =
+            lobby.mode == GameMode::RaceSurvival || lobby.players.iter().filter(|p| !p.is_bot).count() <= 1;
         let snap = sim.snapshot();
 
         let mut client_to_player = HashMap::new();
@@ -1261,47 +1264,75 @@ impl BastionApp {
                             ui.add_space(12.0);
                             neon_card(ui, t, NEON_CYAN, false, 14.0, |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new("Игроков в бою (2–10):").size(14.5).strong(),
-                                    );
-                                    for n in 2..=MAX_PLAYERS {
-                                        ui.selectable_value(
-                                            &mut self.draft_player_count,
-                                            n,
-                                            format!("{}", n),
-                                        );
-                                    }
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "(Вы + {} ИИ)",
-                                            self.draft_player_count.saturating_sub(1)
+                                    ui.label(RichText::new("Игроков:").size(14.5).strong());
+                                    egui::ComboBox::from_id_source("solo_player_cnt")
+                                        .selected_text(format!(
+                                            "{} ({})",
+                                            self.draft_player_count,
+                                            if self.draft_player_count == 2 {
+                                                "1 на 1".to_string()
+                                            } else {
+                                                format!("Вы + {} ИИ", self.draft_player_count - 1)
+                                            }
                                         ))
-                                        .size(12.5)
-                                        .color(Color32::from_rgb(148, 163, 184)),
-                                    );
-                                });
-                                ui.add_space(6.0);
-                                ui.horizontal(|ui| {
+                                        .width(165.0)
+                                        .show_ui(ui, |ui| {
+                                            for n in 2..=MAX_PLAYERS {
+                                                let desc = if n == 2 {
+                                                    "2 игрока (1 на 1)".to_string()
+                                                } else {
+                                                    format!("{} игроков (Вы + {} ИИ)", n, n - 1)
+                                                };
+                                                ui.selectable_value(
+                                                    &mut self.draft_player_count,
+                                                    n,
+                                                    desc,
+                                                );
+                                            }
+                                        });
+
+                                    ui.add_space(18.0);
                                     ui.label(RichText::new("Сложность ИИ:").size(14.5).strong());
-                                    for diff in BotDifficulty::ALL {
-                                        ui.selectable_value(
-                                            &mut self.draft_difficulty,
-                                            diff,
-                                            diff.display_name(),
-                                        );
-                                    }
-                                    ui.add_space(28.0);
-                                    ui.label(RichText::new("Стартовое золото:").size(14.5).strong());
-                                    ui.selectable_value(
-                                        &mut self.draft_starting_gold,
-                                        220,
-                                        "220 (Стандарт)",
-                                    );
-                                    ui.selectable_value(
-                                        &mut self.draft_starting_gold,
-                                        360,
-                                        "360 (Быстрый старт)",
-                                    );
+                                    egui::ComboBox::from_id_source("solo_bot_diff")
+                                        .selected_text(self.draft_difficulty.display_name())
+                                        .width(135.0)
+                                        .show_ui(ui, |ui| {
+                                            for diff in BotDifficulty::ALL {
+                                                ui.selectable_value(
+                                                    &mut self.draft_difficulty,
+                                                    diff,
+                                                    diff.display_name(),
+                                                );
+                                            }
+                                        });
+
+                                    ui.add_space(18.0);
+                                    ui.label(RichText::new("Золото:").size(14.5).strong());
+                                    let gold_lbl = match self.draft_starting_gold {
+                                        360 => "360 (Быстрый старт)",
+                                        600 => "600 (Поздняя игра)",
+                                        _ => "220 (Стандарт)",
+                                    };
+                                    egui::ComboBox::from_id_source("solo_start_gold")
+                                        .selected_text(gold_lbl)
+                                        .width(165.0)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(
+                                                &mut self.draft_starting_gold,
+                                                220,
+                                                "220 (Стандарт)",
+                                            );
+                                            ui.selectable_value(
+                                                &mut self.draft_starting_gold,
+                                                360,
+                                                "360 (Быстрый старт)",
+                                            );
+                                            ui.selectable_value(
+                                                &mut self.draft_starting_gold,
+                                                600,
+                                                "600 (Поздняя игра)",
+                                            );
+                                        });
                                 });
                             });
 
@@ -1698,13 +1729,18 @@ impl BastionApp {
                                             {
                                                 add_bot_clicked = true;
                                             }
-                                            for diff in BotDifficulty::ALL.iter().rev() {
-                                                ui.selectable_value(
-                                                    &mut self.draft_difficulty,
-                                                    *diff,
-                                                    diff.display_name(),
-                                                );
-                                            }
+                                            egui::ComboBox::from_id_source("host_bot_diff")
+                                                .selected_text(self.draft_difficulty.display_name())
+                                                .width(105.0)
+                                                .show_ui(ui, |ui| {
+                                                    for diff in BotDifficulty::ALL {
+                                                        ui.selectable_value(
+                                                            &mut self.draft_difficulty,
+                                                            diff,
+                                                            diff.display_name(),
+                                                        );
+                                                    }
+                                                });
                                         });
                                     });
                                     ui.separator();
@@ -2298,8 +2334,17 @@ impl BastionApp {
                             lane: self.selected_lane,
                         });
                     }
-                } else if i.key_pressed(Key::Space) {
+                }
+                if (is_solo || snap.mode == GameMode::RaceSurvival) && i.key_pressed(Key::Space) {
                     pending_actions.push(PlayerAction::CallNextWave);
+                }
+
+                if i.key_pressed(Key::Z) {
+                    pending_actions.push(PlayerAction::UseAbility(AbilityKind::OrbitalStrike));
+                } else if i.key_pressed(Key::C) {
+                    pending_actions.push(PlayerAction::UseAbility(AbilityKind::CryoStorm));
+                } else if i.key_pressed(Key::V) {
+                    pending_actions.push(PlayerAction::UseAbility(AbilityKind::TowerOverdrive));
                 }
 
                 if let Some(tid) = self.selected_tower_id {
@@ -2327,16 +2372,13 @@ impl BastionApp {
         let mut host_to_lobby = false;
         let mut toggle_speed = false;
 
-        // TOP HUD BAR (Living Neon Player Cards, Timers, & Controls)
+        // TOP HUD BAR (Clean High-Contrast Tactical Header)
         egui::TopBottomPanel::top("hud_top")
             .frame(
                 egui::Frame::none()
-                    .fill(Color32::from_rgb(8, 13, 25))
-                    .stroke(Stroke::new(
-                        1.4_f32,
-                        Color32::from_rgba_unmultiplied(NEON_CYAN.r(), NEON_CYAN.g(), NEON_CYAN.b(), 145),
-                    ))
-                    .inner_margin(egui::Margin::symmetric(12.0, 7.0)),
+                    .fill(Color32::from_rgb(9, 14, 26))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(38, 56, 86)))
+                    .inner_margin(egui::Margin::symmetric(12.0, 6.0)),
             )
             .show(ctx, |ui| {
                 let me = &snap.players[local_player.index()];
@@ -2347,9 +2389,9 @@ impl BastionApp {
                 let alive_count = snap.players.iter().filter(|p| !p.eliminated).count();
 
                 let total_w = ui.available_width();
-                let card_w = (total_w * 0.23).clamp(225.0, 275.0);
-                let btns_w = if is_solo { 215.0 } else { 175.0 };
-                let mid_w = (total_w - card_w * 2.0 - btns_w - 28.0).max(240.0);
+                let card_w = (total_w * 0.21).clamp(210.0, 255.0);
+                let btns_w = if is_solo { 286.0 } else { 232.0 };
+                let mid_w = (total_w - card_w * 2.0 - btns_w - 28.0).max(250.0);
 
                 ui.horizontal(|ui| {
                     // 1. Local Player Card
@@ -2369,39 +2411,88 @@ impl BastionApp {
                         },
                     );
 
-                    // 2. Center Match & Timers Neon Card
+                    // 2. Center Wave, Timers & Early Call UX
                     ui.allocate_ui_with_layout(
                         Vec2::new(mid_w, 46.0),
                         Layout::centered_and_justified(egui::Direction::TopDown),
                         |ui| {
-                            let pulse = 0.65 + 0.35 * (t_ui * 2.5).sin();
+                            let is_boss_wave = snap.wave > 0 && snap.wave % 5 == 0;
+                            let border_col = if me.overdrive_timer > 0.0 {
+                                NEON_CYAN
+                            } else if is_boss_wave {
+                                NEON_AMBER
+                            } else {
+                                Color32::from_rgb(48, 72, 108)
+                            };
                             egui::Frame::none()
-                                .fill(Color32::from_rgba_unmultiplied(13, 20, 38, 240))
-                                .stroke(Stroke::new(
-                                    1.2_f32,
-                                    Color32::from_rgba_unmultiplied(
-                                        NEON_CYAN.r(),
-                                        NEON_CYAN.g(),
-                                        NEON_CYAN.b(),
-                                        (120.0 + 70.0 * pulse) as u8,
-                                    ),
-                                ))
-                                .rounding(8.0)
+                                .fill(Color32::from_rgb(14, 21, 38))
+                                .stroke(Stroke::new(1.1_f32, border_col))
+                                .rounding(7.0)
                                 .inner_margin(egui::Margin::symmetric(10.0, 4.0))
                                 .show(ui, |ui| {
                                     ui.vertical_centered(|ui| {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "ВОЛНА {}  •  {}  •  Живых: {}/{}",
-                                                snap.wave,
-                                                snap.mode.display_name(),
-                                                alive_count,
-                                                snap.players.len()
-                                            ))
-                                            .size(12.0)
-                                            .strong()
-                                            .color(Color32::from_rgb(241, 245, 249)),
-                                        );
+                                        ui.horizontal(|ui| {
+                                            let wave_tag = if snap.wave > 0 && snap.wave % 10 == 0 {
+                                                format!("ВОЛНА {} 🔥x10", snap.wave)
+                                            } else if is_boss_wave {
+                                                format!("ВОЛНА {} ⚠ БОСС", snap.wave)
+                                            } else {
+                                                format!("ВОЛНА {}", snap.wave)
+                                            };
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{}  •  Живых: {}/{}",
+                                                    wave_tag,
+                                                    alive_count,
+                                                    snap.players.len()
+                                                ))
+                                                .size(12.0)
+                                                .strong()
+                                                .color(if is_boss_wave {
+                                                    NEON_AMBER
+                                                } else {
+                                                    Color32::from_rgb(241, 245, 249)
+                                                }),
+                                            );
+                                            if me.overdrive_timer > 0.0 {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "⚡ ФОРСАЖ {:.1}с",
+                                                        me.overdrive_timer
+                                                    ))
+                                                    .size(11.5)
+                                                    .strong()
+                                                    .color(NEON_CYAN),
+                                                );
+                                            }
+                                            if (is_solo || snap.mode == GameMode::RaceSurvival)
+                                                && snap.wave_timer > 1.8
+                                                && !is_paused
+                                            {
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    RichText::new("⏩ Волна")
+                                                                        .size(10.5)
+                                                                        .strong(),
+                                                                )
+                                                                .fill(Color32::from_rgb(24, 78, 128)),
+                                                            )
+                                                            .on_hover_text(
+                                                                "Вызвать следующую волну досрочно (+золото) [Space]",
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            pending_actions
+                                                                .push(PlayerAction::CallNextWave);
+                                                        }
+                                                    },
+                                                );
+                                            }
+                                        });
                                         ui.horizontal(|ui| {
                                             let wave_period = match snap.mode {
                                                 GameMode::TugOfWar => 14.0,
@@ -2431,7 +2522,7 @@ impl BastionApp {
                         },
                     );
 
-                    // 3. Target / Opponent Card (Left-to-Right layout -> NEVER wraps!)
+                    // 3. Target / Opponent Card (clickable to cycle targets when >2 players)
                     ui.allocate_ui_with_layout(
                         Vec2::new(card_w, 46.0),
                         Layout::left_to_right(Align::Center),
@@ -2450,60 +2541,83 @@ impl BastionApp {
                         },
                     );
 
-                    // 4. Right Neon Control Buttons
+                    // 4. Clean High-Contrast Right Control Buttons
                     ui.allocate_ui_with_layout(
                         Vec2::new(btns_w, 46.0),
                         Layout::right_to_left(Align::Center),
                         |ui| {
-                            if neon_button(
-                                ui,
-                                t_ui,
-                                "Выход",
-                                NEON_MAGENTA,
-                                Vec2::new(58.0, 30.0),
-                                true,
-                            )
-                            .clicked()
+                            if ui
+                                .add_sized(
+                                    Vec2::new(66.0, 32.0),
+                                    egui::Button::new(RichText::new("Выход").size(12.0).strong())
+                                        .fill(Color32::from_rgb(76, 28, 42))
+                                        .stroke(Stroke::new(1.0_f32, NEON_MAGENTA)),
+                                )
+                                .clicked()
                             {
                                 exit_to_menu = true;
                             }
-                            if neon_button(
-                                ui,
-                                t_ui,
-                                if is_paused { "▶" } else { "⏸" },
-                                if is_paused { NEON_GREEN } else { NEON_CYAN },
-                                Vec2::new(34.0, 30.0),
-                                true,
-                            )
-                            .on_hover_text("Пауза / Продолжить [P или Esc]")
-                            .clicked()
+                            if ui
+                                .add_sized(
+                                    Vec2::new(72.0, 32.0),
+                                    egui::Button::new(
+                                        RichText::new(if is_paused { "▶ Игр." } else { "⏸ Пауза" })
+                                            .size(12.0)
+                                            .strong(),
+                                    )
+                                    .fill(if is_paused {
+                                        Color32::from_rgb(20, 108, 62)
+                                    } else {
+                                        Color32::from_rgb(24, 36, 60)
+                                    })
+                                    .stroke(Stroke::new(
+                                        1.0_f32,
+                                        if is_paused { NEON_GREEN } else { NEON_CYAN },
+                                    )),
+                                )
+                                .on_hover_text("Пауза / Продолжить [P или Esc]")
+                                .clicked()
                             {
                                 toggle_pause = true;
                             }
-                            if neon_button(
-                                ui,
-                                t_ui,
-                                "? Справка",
-                                NEON_BLUE,
-                                Vec2::new(72.0, 30.0),
-                                true,
-                            )
-                            .on_hover_text("Башни, юниты и горячие клавиши")
-                            .clicked()
+                            if ui
+                                .add_sized(
+                                    Vec2::new(72.0, 32.0),
+                                    egui::Button::new(
+                                        RichText::new("? Помощь").size(11.5).strong(),
+                                    )
+                                    .fill(Color32::from_rgb(20, 44, 74))
+                                    .stroke(Stroke::new(1.0_f32, NEON_BLUE)),
+                                )
+                                .on_hover_text("Башни, юниты, навыки и клавиши")
+                                .clicked()
                             {
                                 self.show_help = !self.show_help;
                             }
                             if is_solo {
-                                if neon_button(
-                                    ui,
-                                    t_ui,
-                                    if solo_speed > 1.5 { "2x" } else { "1x" },
-                                    if solo_speed > 1.5 { NEON_AMBER } else { NEON_CYAN },
-                                    Vec2::new(34.0, 30.0),
-                                    true,
-                                )
-                                .on_hover_text("Скорость игры")
-                                .clicked()
+                                let spd_lbl = if solo_speed > 2.5 {
+                                    "⏩ 3x"
+                                } else if solo_speed > 1.5 {
+                                    "⏩ 2x"
+                                } else {
+                                    "▶ 1x"
+                                };
+                                if ui
+                                    .add_sized(
+                                        Vec2::new(48.0, 32.0),
+                                        egui::Button::new(RichText::new(spd_lbl).size(12.0).strong())
+                                            .fill(if solo_speed > 1.5 {
+                                                Color32::from_rgb(76, 52, 18)
+                                            } else {
+                                                Color32::from_rgb(24, 36, 60)
+                                            })
+                                            .stroke(Stroke::new(
+                                                1.0_f32,
+                                                if solo_speed > 1.5 { NEON_AMBER } else { NEON_CYAN },
+                                            )),
+                                    )
+                                    .on_hover_text("Переключить скорость: 1x → 2x → 3x")
+                                    .clicked()
                                 {
                                     toggle_speed = true;
                                 }
@@ -2511,10 +2625,6 @@ impl BastionApp {
                         },
                     );
                 });
-
-                let top_frame = ui.clip_rect().shrink2(Vec2::new(3.0, 2.0));
-                draw_perimeter_comet(ui.painter(), top_frame, (t_ui * 0.14) % 1.0, local_col);
-                draw_corner_brackets(ui.painter(), top_frame, 10.0, NEON_CYAN);
             });
 
         // BOTTOM COMMAND DOCK (Living Neon Tower Cards + Inspector + Unit Send Cards)
@@ -2655,9 +2765,9 @@ impl BastionApp {
 
                     ui.separator();
 
-                    // ZONE 2: INSPECTOR OR TACTICAL SUMMARY
+                    // ZONE 2: INSPECTOR / TACTICAL SUMMARY + COMMANDER ABILITIES [Z/C/V]
                     ui.allocate_ui_with_layout(
-                        Vec2::new(mid_w, 114.0),
+                        Vec2::new(mid_w, 120.0),
                         Layout::top_down(Align::LEFT),
                         |ui| {
                             let sel_tower = self.selected_tower_id.and_then(|id| {
@@ -2668,16 +2778,16 @@ impl BastionApp {
                             if let Some(t) = sel_tower {
                                 let st = t.kind.stats(t.level);
                                 egui::Frame::none()
-                                    .fill(Color32::from_rgb(20, 29, 46))
-                                    .stroke(Stroke::new(1.0_f32, pal.tower_colors[t.kind.index()]))
+                                    .fill(Color32::from_rgb(16, 24, 40))
+                                    .stroke(Stroke::new(1.1_f32, pal.tower_colors[t.kind.index()]))
                                     .rounding(7.0)
-                                    .inner_margin(8.0)
+                                    .inner_margin(egui::Margin::symmetric(8.0, 5.0))
                                     .show(ui, |ui| {
-                                        ui.set_min_size(Vec2::new(mid_w - 16.0, 96.0));
+                                        ui.set_min_size(Vec2::new(mid_w - 16.0, 72.0));
                                         ui.horizontal(|ui| {
                                             ui.add(
                                                 egui::Image::new(self.assets.tower_icon(snap.theme, t.kind))
-                                                    .fit_to_exact_size(Vec2::splat(56.0)),
+                                                    .fit_to_exact_size(Vec2::splat(46.0)),
                                             );
                                             ui.add_space(6.0);
                                             ui.vertical(|ui| {
@@ -2690,35 +2800,35 @@ impl BastionApp {
                                                 };
                                                 ui.label(
                                                     RichText::new(format!(
-                                                        "{}  {} (Ур.{})  •  Убийств: {}",
+                                                        "{}  {} (Ур.{})  •  Уб.: {}",
                                                         snap.theme.tower_name(t.kind),
                                                         stars,
                                                         t.level,
                                                         t.kills
                                                     ))
-                                                    .size(13.0)
+                                                    .size(12.5)
                                                     .strong(),
                                                 );
                                                 ui.label(
                                                     RichText::new(format!(
-                                                        "Урон: {:.0}  |  Перезарядка: {:.2}с  |  Дальн.: {:.1}  |  {}",
+                                                        "Урон: {:.0} | Скор.: {:.2}с | Дальн.: {:.1} | {}",
                                                         st.damage,
                                                         st.fire_interval,
                                                         st.range,
                                                         t.priority.display_name()
                                                     ))
-                                                    .size(11.5)
+                                                    .size(11.0)
                                                     .color(Color32::from_rgb(203, 213, 225)),
                                                 );
-                                                ui.add_space(4.0);
+                                                ui.add_space(2.0);
                                                 ui.horizontal(|ui| {
                                                     if let Some(up_cost) = t.kind.upgrade_cost(t.level) {
                                                         if ui
                                                             .add_enabled(
                                                                 my_gold >= up_cost,
                                                                 egui::Button::new(
-                                                                    RichText::new(format!("[U] Улучшить ({})", up_cost))
-                                                                        .size(11.5)
+                                                                    RichText::new(format!("[U] Улучш. ({})", up_cost))
+                                                                        .size(11.0)
                                                                         .strong(),
                                                                 )
                                                                 .fill(Color32::from_rgb(21, 128, 61)),
@@ -2732,12 +2842,12 @@ impl BastionApp {
                                                     } else {
                                                         ui.label(
                                                             RichText::new("МАКС. УР. 5")
-                                                                .size(11.5)
+                                                                .size(11.0)
                                                                 .strong()
                                                                 .color(pal.gold_color),
                                                         );
                                                     }
-                                                    if ui.button(RichText::new("[T] Цель").size(11.5)).clicked() {
+                                                    if ui.button(RichText::new("[T] Цель").size(11.0)).clicked() {
                                                         pending_actions.push(PlayerAction::SetTargeting {
                                                             tower_id: t.id,
                                                             priority: t.priority.next(),
@@ -2745,7 +2855,7 @@ impl BastionApp {
                                                     }
                                                     let refund = (t.invested_gold * 70) / 100;
                                                     if ui
-                                                        .button(RichText::new(format!("[X] Продать +{}", refund)).size(11.5))
+                                                        .button(RichText::new(format!("[X] Продать +{}", refund)).size(11.0))
                                                         .clicked()
                                                     {
                                                         pending_actions.push(PlayerAction::SellTower {
@@ -2759,20 +2869,12 @@ impl BastionApp {
                                     });
                             } else {
                                 egui::Frame::none()
-                                    .fill(Color32::from_rgba_unmultiplied(13, 20, 38, 240))
-                                    .stroke(Stroke::new(
-                                        1.2_f32,
-                                        Color32::from_rgba_unmultiplied(
-                                            NEON_CYAN.r(),
-                                            NEON_CYAN.g(),
-                                            NEON_CYAN.b(),
-                                            135,
-                                        ),
-                                    ))
+                                    .fill(Color32::from_rgb(14, 21, 38))
+                                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(44, 68, 102)))
                                     .rounding(7.0)
-                                    .inner_margin(8.0)
+                                    .inner_margin(egui::Margin::symmetric(8.0, 5.0))
                                     .show(ui, |ui| {
-                                        ui.set_min_size(Vec2::new(mid_w - 16.0, 98.0));
+                                        ui.set_min_size(Vec2::new(mid_w - 16.0, 72.0));
                                         let me = &snap.players[local_player.index()];
                                         let opp_opt = self
                                             .target_opponent
@@ -2821,9 +2923,7 @@ impl BastionApp {
                                                 );
                                             });
                                         });
-                                        ui.add_space(4.0);
 
-                                        // Preview next wave units & math scaling
                                         let next_w = snap.wave + 1;
                                         let next_hp_mult = wave_hp_multiplier(
                                             next_w,
@@ -2858,42 +2958,88 @@ impl BastionApp {
                                             for uk in preview_kinds {
                                                 ui.add(
                                                     egui::Image::new(self.assets.unit_sprite(snap.theme, uk))
-                                                        .fit_to_exact_size(Vec2::splat(22.0)),
+                                                        .fit_to_exact_size(Vec2::splat(20.0)),
                                                 );
                                             }
                                         });
 
-                                        ui.add_space(4.0);
                                         if let Some((msg, _)) = &self.toast_msg {
                                             ui.label(
                                                 RichText::new(msg)
-                                                    .size(12.0)
+                                                    .size(11.5)
                                                     .strong()
                                                     .color(Color32::from_rgb(248, 113, 113)),
                                             );
-                                        } else if snap.mode == GameMode::RaceSurvival {
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        RichText::new("[Space] Вызвать волну досрочно (+бонус)")
-                                                            .size(12.0)
-                                                            .strong(),
-                                                    )
-                                                    .fill(Color32::from_rgb(30, 64, 175)),
-                                                )
-                                                .clicked()
-                                            {
-                                                pending_actions.push(PlayerAction::CallNextWave);
-                                            }
                                         } else {
                                             ui.label(
-                                                RichText::new("Кликните или перетащите башню на свободное место карты, или по своей башне — для улучшения.")
-                                                    .size(11.0)
+                                                RichText::new("Перетащите башню [1–4] на карту или кликните по башне для меню улучшений.")
+                                                    .size(10.5)
                                                     .color(Color32::from_rgb(148, 163, 184)),
                                             );
                                         }
                                     });
                             }
+
+                            ui.add_space(4.0);
+                            // Fixed Commander Abilities Strip [Z] [C] [V]
+                            let me_st = &snap.players[local_player.index()];
+                            let cur_w = snap.wave.max(1);
+                            let ab_w = ((mid_w - 16.0) / 3.0).floor().max(80.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                for ab in AbilityKind::ALL {
+                                    let cd = me_st.ability_cd[ab.index()];
+                                    let cost = ab.cost(cur_w);
+                                    let can_cast = cd <= 0.0 && my_gold >= cost && !is_paused;
+                                    let (ab_col, icon) = match ab {
+                                        AbilityKind::OrbitalStrike => (NEON_AMBER, "💥"),
+                                        AbilityKind::CryoStorm => (NEON_CYAN, "❄"),
+                                        AbilityKind::TowerOverdrive => (NEON_MAGENTA, "⚡"),
+                                    };
+                                    let lbl = if cd > 0.0 {
+                                        format!("[{}] {} ({:.0}с)", ab.hotkey(), icon, cd.ceil())
+                                    } else {
+                                        format!("[{}] {} {} ({})", ab.hotkey(), icon, ab.display_name(), cost)
+                                    };
+                                    let btn = egui::Button::new(
+                                        RichText::new(lbl)
+                                            .size(10.5)
+                                            .strong()
+                                            .color(if can_cast {
+                                                Color32::WHITE
+                                            } else {
+                                                Color32::from_rgb(148, 163, 184)
+                                            }),
+                                    )
+                                    .fill(if can_cast {
+                                        Color32::from_rgb(22, 38, 66)
+                                    } else {
+                                        Color32::from_rgb(18, 22, 32)
+                                    })
+                                    .stroke(Stroke::new(
+                                        1.1_f32,
+                                        if can_cast {
+                                            ab_col
+                                        } else {
+                                            Color32::from_rgb(52, 62, 84)
+                                        },
+                                    ));
+                                    if ui
+                                        .add_sized(Vec2::new(ab_w, 28.0), btn)
+                                        .on_hover_text(format!(
+                                            "{} [{}]\nЦена: {} зол. | Перезарядка: {:.0}с\n{}",
+                                            ab.display_name(),
+                                            ab.hotkey(),
+                                            cost,
+                                            ab.cooldown(),
+                                            ab.short_desc()
+                                        ))
+                                        .clicked()
+                                    {
+                                        pending_actions.push(PlayerAction::UseAbility(ab));
+                                    }
+                                }
+                            });
                         },
                     );
 
@@ -3107,6 +3253,7 @@ impl BastionApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(pal.bg_outer))
             .show(ctx, |ui| {
+                let canvas_rect = ui.max_rect();
                 let my_gold = snap.players[local_player.index()].gold;
                 let canvas_out = draw_battlefield(
                     ui,
@@ -3188,6 +3335,115 @@ impl BastionApp {
                             }
                         } else {
                             self.set_toast("Строить можно только на своей территории!");
+                        }
+                    }
+
+                    // Floating Quick-Action Pill right above selected tower (Zero mouse travel!)
+                    if snap.winner.is_none() && self.dragging_build.is_none() {
+                        if let (Some((t_pos, t_tile)), Some(sel_id)) =
+                            (canvas_out.selected_tower_screen, self.selected_tower_id)
+                        {
+                            if let Some(t) = snap
+                                .towers
+                                .iter()
+                                .find(|t| t.id == sel_id && t.owner == local_player)
+                            {
+                                let above_y = t_pos.y - t_tile * 0.56 - 34.0;
+                                let popup_y = if above_y < canvas_rect.top() + 8.0 {
+                                    t_pos.y + t_tile * 0.62 + 8.0
+                                } else {
+                                    above_y
+                                };
+                                let popup_x = t_pos
+                                    .x
+                                    .clamp(canvas_rect.left() + 125.0, canvas_rect.right() - 125.0);
+                                egui::Area::new(egui::Id::new("tower_quick_menu"))
+                                    .fixed_pos(egui::Pos2::new(popup_x - 115.0, popup_y))
+                                    .order(egui::Order::Foreground)
+                                    .show(ctx, |ui| {
+                                        egui::Frame::none()
+                                            .fill(Color32::from_rgba_unmultiplied(10, 16, 32, 238))
+                                            .stroke(Stroke::new(
+                                                1.3_f32,
+                                                pal.tower_colors[t.kind.index()],
+                                            ))
+                                            .rounding(7.0)
+                                            .inner_margin(egui::Margin::symmetric(6.0, 4.0))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                                    if let Some(up_cost) = t.kind.upgrade_cost(t.level) {
+                                                        if ui
+                                                            .add_enabled(
+                                                                my_gold >= up_cost,
+                                                                egui::Button::new(
+                                                                    RichText::new(format!(
+                                                                        "⬆ Ур.{} ({})",
+                                                                        t.level + 1,
+                                                                        up_cost
+                                                                    ))
+                                                                    .size(11.0)
+                                                                    .strong(),
+                                                                )
+                                                                .fill(Color32::from_rgb(20, 108, 62)),
+                                                            )
+                                                            .on_hover_text("Улучшить башню [U]")
+                                                            .clicked()
+                                                        {
+                                                            pending_actions.push(
+                                                                PlayerAction::UpgradeTower {
+                                                                    tower_id: t.id,
+                                                                },
+                                                            );
+                                                        }
+                                                    } else {
+                                                        ui.label(
+                                                            RichText::new("★ УР.5")
+                                                                .size(11.0)
+                                                                .strong()
+                                                                .color(pal.gold_color),
+                                                        );
+                                                    }
+
+                                                    if ui
+                                                        .button(RichText::new("🎯 Цель").size(11.0))
+                                                        .on_hover_text(format!(
+                                                            "Приоритет: {} [T]",
+                                                            t.priority.display_name()
+                                                        ))
+                                                        .clicked()
+                                                    {
+                                                        pending_actions.push(
+                                                            PlayerAction::SetTargeting {
+                                                                tower_id: t.id,
+                                                                priority: t.priority.next(),
+                                                            },
+                                                        );
+                                                    }
+
+                                                    let refund = (t.invested_gold * 70) / 100;
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                RichText::new(format!("💰 +{}", refund))
+                                                                    .size(11.0),
+                                                            )
+                                                            .fill(Color32::from_rgb(76, 30, 38)),
+                                                        )
+                                                        .on_hover_text("Продать башню [X]")
+                                                        .clicked()
+                                                    {
+                                                        pending_actions.push(
+                                                            PlayerAction::SellTower {
+                                                                tower_id: t.id,
+                                                            },
+                                                        );
+                                                        self.selected_tower_id = None;
+                                                    }
+                                                });
+                                            });
+                                    });
+                            }
                         }
                     }
                 }
@@ -3412,7 +3668,13 @@ impl BastionApp {
         }
         if let Some(MatchDriver::Solo { speed, .. }) = &mut self.match_driver {
             if toggle_speed {
-                *speed = if *speed > 1.5 { 1.0 } else { 2.0 };
+                *speed = if *speed < 1.5 {
+                    2.0
+                } else if *speed < 2.5 {
+                    3.0
+                } else {
+                    1.0
+                };
             }
         }
 
@@ -3522,12 +3784,12 @@ impl BastionApp {
                     }
                 });
                 ui.add_space(8.0);
-                ui.label(RichText::new("Горячие клавиши и баланс экономики:").strong().size(14.5));
-                ui.label("• Перетащите карточку башни мышкой на карту (или [1]–[4] + ЛКМ). Башни улучшаются до Ур. 5.");
-                ui.label("• Чем больше башен на поле, тем дороже следующая (+9% за каждую башню) — развивайте улучшения!");
-                ui.label("• Волны растут математически: каждые 10 волн резкий скачок, после 50-й и 80-й волны рост ускоряется + броня.");
-                ui.label("• [Q] [W] [E] [R] [F] — отправка юнитов  |  [Tab] — смена линии (Встречный штурм)");
-                ui.label("• [U] — улучшить, [T] — приоритет цели, [X] — продать (70%)  |  [P] / [Esc] — Пауза");
+                ui.label(RichText::new("Управление, навыки командира и экономика:").strong().size(14.5));
+                ui.label("• Перетащите башню на карту (или [1]–[4] + ЛКМ). При строительстве видны запретные зоны у дороги и башен.");
+                ui.label("• Кликните по башне для быстрого меню прямо над ней (или [U] улучшить до Ур. 5, [T] цель, [X] продать 70%).");
+                ui.label("• Навыки командира: [Z] Орбитальный удар, [C] Крио-импульс (-68% скор.), [V] Форсаж башен (2x скорострельность).");
+                ui.label("• [Q] [W] [E] [R] [F] — отправка юнитов  |  [Space] / «⏩ Волна» — досрочный вызов волны (+бонус золота).");
+                ui.label("• [P] / [Esc] — Пауза  |  [1x/2x/3x] — ускорение в Соло  |  Каждая новая башня удорожает следующую (+9%).");
             });
         self.show_help = open;
     }

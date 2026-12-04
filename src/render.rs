@@ -6,7 +6,7 @@ use eframe::egui::{
 use crate::assets::GameAssets;
 use crate::map::{
     check_free_placement, dist_to_roads, dual_waypoints, sample_path, tug_waypoints, DUAL_COLS,
-    DUAL_ROWS, ROAD_CLEARANCE, TOWER_RADIUS, TUG_COLS, TUG_ROWS,
+    DUAL_ROWS, ROAD_CLEARANCE, TOWER_MIN_SPACING, TOWER_RADIUS, TUG_COLS, TUG_ROWS,
 };
 use crate::model::{
     EffectKind, EnemyUnit, FloatingKind, GameMode, PlayerId, SimSnapshot, Tower, TowerKind,
@@ -31,6 +31,7 @@ pub struct CanvasOutput {
     pub clicked_world: Option<(PlayerId, f32, f32)>,
     pub clicked_tower_id: Option<u32>,
     pub clicked_opponent: Option<PlayerId>,
+    pub selected_tower_screen: Option<(Pos2, f32)>,
     pub right_clicked: bool,
 }
 
@@ -391,12 +392,42 @@ pub fn draw_battlefield(
         }
     }
 
+    // 1b. Build Exclusion Guides (shows blocked road margin & existing tower spacing while placing/dragging)
+    if input.active_build.is_some() {
+        let local_tile = xf.arena_tile(xf.local_player);
+        let warn_col = Color32::from_rgba_unmultiplied(248, 113, 113, 30);
+        let warn_edge = Color32::from_rgba_unmultiplied(248, 113, 113, 85);
+        if sim.mode != GameMode::TugOfWar {
+            let road_pts: Vec<Pos2> = dual_waypoints(xf.local_player)
+                .into_iter()
+                .map(|(wx, wy)| xf.world_to_screen(xf.local_player, wx, wy))
+                .collect();
+            if road_pts.len() >= 2 {
+                painter.add(Shape::line(
+                    road_pts,
+                    Stroke::new(ROAD_CLEARANCE * 2.0 * local_tile, warn_col),
+                ));
+            }
+        }
+        for t in &sim.towers {
+            if t.owner == xf.local_player {
+                let c = xf.world_to_screen(t.owner, t.x, t.y);
+                let ex_r = TOWER_MIN_SPACING * local_tile;
+                painter.circle_filled(c, ex_r, warn_col);
+                painter.circle_stroke(c, ex_r, Stroke::new(1.0_f32, warn_edge));
+            }
+        }
+    }
+
     // 2. Selected Tower Range Highlight
     if let Some(sel_id) = input.selected_tower_id {
         if let Some(t) = sim.towers.iter().find(|t| t.id == sel_id) {
             let arena = t.owner;
             let tile = xf.arena_tile(arena);
             let center = xf.world_to_screen(arena, t.x, t.y);
+            if arena == xf.local_player {
+                out.selected_tower_screen = Some((center, tile));
+            }
             let stats = t.kind.stats(t.level);
             let r_px = stats.range * tile;
             let col = pal.tower_colors[t.kind.index()];
@@ -415,6 +446,10 @@ pub fn draw_battlefield(
             continue;
         }
         let is_selected = input.selected_tower_id == Some(tower.id);
+        let in_overdrive = sim
+            .players
+            .get(tower.owner.index())
+            .map_or(false, |p| p.overdrive_timer > 0.0);
         draw_tower(
             &painter,
             xf,
@@ -423,6 +458,7 @@ pub fn draw_battlefield(
             &pal,
             assets,
             is_selected,
+            in_overdrive,
             sim.elapsed,
         );
     }
@@ -575,9 +611,17 @@ pub fn draw_battlefield(
             painter.text(
                 center - Vec2::new(0.0, footprint_r + 12.0),
                 Align2::CENTER_CENTER,
-                "Недостаточно золота",
+                format!("Нужно {} зол.", req_cost),
                 FontId::proportional(11.5),
                 Color32::from_rgb(252, 165, 165),
+            );
+        } else {
+            painter.text(
+                center - Vec2::new(0.0, footprint_r + 12.0),
+                Align2::CENTER_CENTER,
+                format!("{} зол.", req_cost),
+                FontId::proportional(11.5),
+                Color32::from_rgb(134, 239, 172),
             );
         }
     }
@@ -1499,6 +1543,7 @@ fn draw_tower(
     pal: &ThemePalette,
     assets: &GameAssets,
     is_selected: bool,
+    in_overdrive: bool,
     elapsed: f32,
 ) {
     let tile = xf.arena_tile(tower.owner);
@@ -1511,6 +1556,17 @@ fn draw_tower(
         tile * 0.44,
         Color32::from_rgba_unmultiplied(0, 0, 0, 95),
     );
+
+    if in_overdrive {
+        let pulse = 0.88 + 0.12 * (elapsed * 12.0).sin();
+        let od_col = Color32::from_rgb(34, 211, 238);
+        painter.circle_stroke(center, tile * 0.54 * pulse, Stroke::new(1.8_f32, od_col));
+        for k in 0..2 {
+            let ang = elapsed * 6.5 + k as f32 * std::f32::consts::PI;
+            let sp = center + Vec2::new(ang.cos(), ang.sin()) * (tile * 0.52);
+            painter.circle_filled(sp, (tile * 0.07).max(1.8), Color32::from_rgb(253, 224, 71));
+        }
+    }
 
     // Tiered level rings (Lv 2..5 visual progression!)
     if tower.level >= 2 {

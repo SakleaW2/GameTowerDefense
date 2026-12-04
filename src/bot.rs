@@ -45,6 +45,7 @@ impl BotController {
             BotDifficulty::Easy => self.rng.gen_range(1.4..2.2),
             BotDifficulty::Medium => self.rng.gen_range(0.75..1.25),
             BotDifficulty::Hard => self.rng.gen_range(0.38..0.68),
+            BotDifficulty::Expert => self.rng.gen_range(0.22..0.38),
         };
 
         let me = &sim.players[self.player.index()];
@@ -57,13 +58,50 @@ impl BotController {
             .filter(|u| u.target_player == self.player)
             .count();
 
+        // 0. Hard/Expert bots can cast tactical commander abilities under heavy wave pressure
+        if matches!(self.difficulty, BotDifficulty::Hard | BotDifficulty::Expert) && threats >= 4 {
+            let cur_w = sim.wave.max(1);
+            if me.ability_cd[crate::model::AbilityKind::CryoStorm.index()] <= 0.0
+                && gold >= crate::model::AbilityKind::CryoStorm.cost(cur_w)
+                && threats >= 6
+            {
+                let _ = sim.apply_action(
+                    self.player,
+                    PlayerAction::UseAbility(crate::model::AbilityKind::CryoStorm),
+                );
+                return;
+            }
+            if me.ability_cd[crate::model::AbilityKind::OrbitalStrike.index()] <= 0.0
+                && gold >= crate::model::AbilityKind::OrbitalStrike.cost(cur_w)
+                && threats >= 5
+            {
+                let _ = sim.apply_action(
+                    self.player,
+                    PlayerAction::UseAbility(crate::model::AbilityKind::OrbitalStrike),
+                );
+                return;
+            }
+            if my_tower_count >= 4
+                && me.ability_cd[crate::model::AbilityKind::TowerOverdrive.index()] <= 0.0
+                && gold >= crate::model::AbilityKind::TowerOverdrive.cost(cur_w)
+                && threats >= 7
+            {
+                let _ = sim.apply_action(
+                    self.player,
+                    PlayerAction::UseAbility(crate::model::AbilityKind::TowerOverdrive),
+                );
+                return;
+            }
+        }
+
         // 1. Prioritize upgrading existing towers if we have enough towers for current wave
         let desired_towers = match self.difficulty {
             BotDifficulty::Easy => 3 + (sim.wave as usize / 2),
             BotDifficulty::Medium => 4 + (sim.wave as usize),
             BotDifficulty::Hard => 5 + (sim.wave as usize),
+            BotDifficulty::Expert => 6 + (sim.wave as usize),
         }
-        .min(22);
+        .min(24);
 
         if my_tower_count >= 2 && (threats > 0 || my_tower_count >= desired_towers || gold >= 180) {
             if let Some(up_id) = self.pick_upgrade_target(sim, gold) {
@@ -119,7 +157,7 @@ impl BotController {
                     return;
                 }
             }
-        } else if self.difficulty == BotDifficulty::Hard
+        } else if matches!(self.difficulty, BotDifficulty::Hard | BotDifficulty::Expert)
             && my_tower_count >= 3
             && sim.wave_timer > 7.0
             && self.rng.gen_bool(0.2)
@@ -210,6 +248,7 @@ impl BotController {
             BotDifficulty::Easy => scored.len().min(14),
             BotDifficulty::Medium => scored.len().min(6),
             BotDifficulty::Hard => scored.len().min(3),
+            BotDifficulty::Expert => 1,
         };
         let pick = self.rng.gen_range(0..top_n);
         Some((scored[pick].0, scored[pick].1))

@@ -3,9 +3,9 @@ use crate::map::{
 };
 use crate::model::{
     wave_armor_bonus, wave_hp_multiplier, wave_reward_multiplier, wave_speed_multiplier,
-    EffectKind, EnemyUnit, FloatingKind, FloatingText, GameMode, MatchConfig, PlayerAction,
-    PlayerId, PlayerState, Projectile, SimSnapshot, TargetPriority, Tower, TowerKind, UnitKind,
-    VisualEffect, MAX_PLAYERS,
+    AbilityKind, EffectKind, EnemyUnit, FloatingKind, FloatingText, GameMode, MatchConfig,
+    PlayerAction, PlayerId, PlayerState, Projectile, SimSnapshot, TargetPriority, Tower,
+    TowerKind, UnitKind, VisualEffect, MAX_PLAYERS,
 };
 
 const INCOME_INTERVAL: f32 = 6.0;
@@ -23,6 +23,7 @@ struct PendingSpawn {
 
 pub struct GameSim {
     pub config: MatchConfig,
+    pub allow_early_wave: bool,
     pub elapsed: f32,
     pub wave: u32,
     pub wave_timer: f32,
@@ -60,6 +61,7 @@ impl GameSim {
             GameMode::TugOfWar => 4.5,
             _ => 6.0,
         };
+        let allow_early_wave = config.mode == GameMode::RaceSurvival;
 
         let mut names = config.player_names.clone();
         while names.len() < 2 {
@@ -84,11 +86,14 @@ impl GameSim {
                 units_sent: 0,
                 enemies_killed: 0,
                 total_damage_dealt: 0,
+                ability_cd: [0.0; 3],
+                overdrive_timer: 0.0,
             })
             .collect();
 
         Self {
             config,
+            allow_early_wave,
             elapsed: 0.0,
             wave: 0,
             wave_timer: prep_time,
@@ -177,6 +182,7 @@ impl GameSim {
             PlayerAction::SendUnit { kind, target, lane } => {
                 self.try_send_unit(actor, kind, target, lane)
             }
+            PlayerAction::UseAbility(ability) => self.try_use_ability(actor, ability),
             PlayerAction::CallNextWave => self.try_call_next_wave(actor),
         }
     }
@@ -355,14 +361,152 @@ impl GameSim {
         Ok(())
     }
 
+    fn try_use_ability(
+        &mut self,
+        actor: PlayerId,
+        ability: AbilityKind,
+    ) -> Result<(), &'static str> {
+        let idx = ability.index();
+        if self.players[actor.index()].ability_cd[idx] > 0.0 {
+            return Err("Способность перезаряжается");
+        }
+        let w = self.wave.max(1);
+        let cost = ability.cost(w);
+        if self.players[actor.index()].gold < cost {
+            return Err("Недостаточно золота для способности");
+        }
+        let mode = self.config.mode;
+        match ability {
+            AbilityKind::OrbitalStrike => {
+                let lead = self
+                    .units
+                    .iter()
+                    .filter(|u| Self::tower_can_shoot(mode, actor, u.target_player) && u.hp > 0.0)
+                    .max_by(|a, b| a.path_dist.total_cmp(&b.path_dist))
+                    .map(|u| (u.x, u.y, u.target_player));
+                let Some((tx, ty, target_arena)) = lead else {
+                    return Err("На вашей линии нет врагов для удара");
+                };
+                self.players[actor.index()].gold -= cost;
+                self.players[actor.index()].ability_cd[idx] = ability.cooldown();
+
+                let r_sq = 1.85 * 1.85;
+                let victims: Vec<u32> = self
+                    .units
+                    .iter()
+                    .filter(|u| Self::tower_can_shoot(mode, actor, u.target_player) && u.hp > 0.0)
+                    .filter(|u| (u.x - tx).powi(2) + (u.y - ty).powi(2) <= r_sq)
+                    .map(|u| u.id)
+                    .collect();
+                let dmg = 220.0 * wave_hp_multiplier(w, false);
+                for vid in victims {
+                    self.apply_damage_to_unit(actor, None, vid, dmg, true, 0.0, 0.0);
+                }
+                self.effects.push(VisualEffect {
+                    kind: EffectKind::Beam {
+                        x1: tx,
+                        y1: (ty - 4.0).max(0.1),
+                        x2: tx,
+                        y2: ty,
+                        arena: target_arena,
+                    },
+                    color_idx: 3,
+                    ttl: 0.32,
+                    max_ttl: 0.32,
+                });
+                self.effects.push(VisualEffect {
+                    kind: EffectKind::Explosion {
+                        x: tx,
+                        y: ty,
+                        radius: 1.85,
+                        arena: target_arena,
+                    },
+                    color_idx: 1,
+                    ttl: 0.42,
+                    max_ttl: 0.42,
+                });
+                self.floating_texts.push(FloatingText {
+                    arena: target_arena,
+                    x: tx,
+                    y: ty - 0.5,
+                    text: "ОРБИТ. УДАР!".to_string(),
+                    kind: FloatingKind::Info,
+                    ttl: 1.0,
+                });
+            }
+            AbilityKind::CryoStorm => {
+                let targets: Vec<(u32, f32, f32, PlayerId)> = self
+                    .units
+                    .iter()
+                    .filter(|u| Self::tower_can_shoot(mode, actor, u.target_player) && u.hp > 0.0)
+                    .map(|u| (u.id, u.x, u.y, u.target_player))
+                    .collect();
+                if targets.is_empty() {
+                    return Err("На вашей линии нет врагов");
+                }
+                self.players[actor.index()].gold -= cost;
+                self.players[actor.index()].ability_cd[idx] = ability.cooldown();
+
+                let dmg = 80.0 * wave_hp_multiplier(w, false);
+                for (i, &(vid, ux, uy, arena)) in targets.iter().enumerate() {
+                    self.apply_damage_to_unit(actor, None, vid, dmg, true, 0.68, 4.5);
+                    if i < 6 {
+                        self.effects.push(VisualEffect {
+                            kind: EffectKind::FrostRing {
+                                x: ux,
+                                y: uy,
+                                radius: 1.0,
+                                arena,
+                            },
+                            color_idx: 2,
+                            ttl: 0.38,
+                            max_ttl: 0.38,
+                        });
+                    }
+                }
+                let (_, fx, fy, arena) = targets[0];
+                self.floating_texts.push(FloatingText {
+                    arena,
+                    x: fx,
+                    y: fy - 0.4,
+                    text: "КРИО-ИМПУЛЬС!".to_string(),
+                    kind: FloatingKind::Info,
+                    ttl: 1.0,
+                });
+            }
+            AbilityKind::TowerOverdrive => {
+                let first_pos = self
+                    .towers
+                    .iter()
+                    .find(|t| t.owner == actor)
+                    .map(|t| (t.x, t.y));
+                let Some((tx, ty)) = first_pos else {
+                    return Err("Сначала постройте хотя бы одну башню");
+                };
+                self.players[actor.index()].gold -= cost;
+                self.players[actor.index()].ability_cd[idx] = ability.cooldown();
+                self.players[actor.index()].overdrive_timer = 6.5;
+                self.floating_texts.push(FloatingText {
+                    arena: actor,
+                    x: tx,
+                    y: ty - 0.5,
+                    text: "ФОРСАЖ x2!".to_string(),
+                    kind: FloatingKind::Info,
+                    ttl: 1.1,
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn try_call_next_wave(&mut self, actor: PlayerId) -> Result<(), &'static str> {
-        if self.config.mode != GameMode::RaceSurvival {
-            return Err("Досрочная волна доступна только в режиме Выживания");
+        if !self.allow_early_wave && self.config.mode != GameMode::RaceSurvival {
+            return Err("Досрочная волна доступна только в Выживании или Соло");
         }
         if self.call_wave_cooldown > 0.0 || self.wave_timer <= 1.5 {
             return Err("Волна уже начинается");
         }
-        let bonus = 15 + (self.wave as i32) * 2;
+        let bonus = 15 + (self.wave.min(30) as i32) * 2;
         self.players[actor.index()].gold += bonus;
         self.floating_texts.push(FloatingText {
             arena: actor,
@@ -390,6 +534,13 @@ impl GameSim {
         self.elapsed += dt;
         self.call_wave_cooldown = (self.call_wave_cooldown - dt).max(0.0);
         self.clash_spark_cd = (self.clash_spark_cd - dt).max(0.0);
+
+        for p in &mut self.players {
+            for cd in &mut p.ability_cd {
+                *cd = (*cd - dt).max(0.0);
+            }
+            p.overdrive_timer = (p.overdrive_timer - dt).max(0.0);
+        }
 
         // 1. Income ticks (all living players)
         self.income_timer -= dt;
@@ -848,7 +999,12 @@ impl GameSim {
 
             if let Some((tid, tx, ty, _)) = best_target {
                 tower.angle = (ty - tower.y).atan2(tx - tower.x);
-                tower.cooldown = stats.fire_interval;
+                let overdrive = self.players[tower.owner.index()].overdrive_timer > 0.0;
+                tower.cooldown = if overdrive {
+                    stats.fire_interval * 0.50
+                } else {
+                    stats.fire_interval
+                };
                 tower.muzzle_flash = 0.12;
 
                 if tower.kind == TowerKind::Sniper {
@@ -1440,5 +1596,53 @@ mod tests {
         assert!(c10 > c0);
         assert!(TowerKind::Sniper.upgrade_cost(4).is_some());
         assert!(TowerKind::Sniper.upgrade_cost(5).is_none());
+    }
+
+    #[test]
+    fn test_commander_abilities() {
+        let mut sim = GameSim::new(MatchConfig {
+            mode: GameMode::PvpSend,
+            theme: VisualTheme::SciFi,
+            player_names: vec!["P1".to_string(), "P2".to_string()],
+            starting_gold: 600,
+            starting_hp: 20,
+        });
+        // Cannot use TowerOverdrive without towers
+        assert!(sim
+            .apply_action(PlayerId::P1, PlayerAction::UseAbility(AbilityKind::TowerOverdrive))
+            .is_err());
+        sim.apply_action(
+            PlayerId::P1,
+            PlayerAction::BuildTower {
+                x: 3.5,
+                y: 2.8,
+                kind: TowerKind::Rapid,
+            },
+        )
+        .unwrap();
+        assert!(sim
+            .apply_action(PlayerId::P1, PlayerAction::UseAbility(AbilityKind::TowerOverdrive))
+            .is_ok());
+        assert!(sim.players[0].overdrive_timer > 5.0);
+
+        // Send a wave onto P1 so CryoStorm & OrbitalStrike have targets
+        sim.apply_action(
+            PlayerId::P2,
+            PlayerAction::SendUnit {
+                kind: UnitKind::Soldier,
+                target: Some(PlayerId::P1),
+                lane: 0,
+            },
+        )
+        .unwrap();
+        for _ in 0..45 {
+            sim.step(1.0 / 60.0);
+        }
+        assert!(sim
+            .apply_action(PlayerId::P1, PlayerAction::UseAbility(AbilityKind::CryoStorm))
+            .is_ok());
+        assert!(sim
+            .apply_action(PlayerId::P1, PlayerAction::UseAbility(AbilityKind::OrbitalStrike))
+            .is_ok());
     }
 }
