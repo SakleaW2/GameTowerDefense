@@ -1,4 +1,4 @@
-use crate::model::{GameMode, PlayerId, Tower};
+use crate::model::{GameMode, MapLayout, PlayerId, Tower};
 
 pub const DUAL_COLS: i32 = 10;
 pub const DUAL_ROWS: i32 = 10;
@@ -13,16 +13,39 @@ pub const ROAD_CLEARANCE: f32 = TOWER_RADIUS + ROAD_HALF_WIDTH; // 0.75
 pub const TOWER_MIN_SPACING: f32 = TOWER_RADIUS * 2.02; // ~0.707
 
 /// Waypoints in local arena world space for DualArena modes (consistent for all 2..10 players).
-pub fn dual_waypoints(_player: PlayerId) -> Vec<(f32, f32)> {
-    vec![
-        (0.0, 1.5),
-        (7.5, 1.5),
-        (7.5, 4.5),
-        (2.5, 4.5),
-        (2.5, 7.5),
-        (8.5, 7.5),
-        (8.5, 8.6),
-    ]
+pub fn dual_waypoints(layout: MapLayout, _player: PlayerId) -> Vec<(f32, f32)> {
+    match layout {
+        MapLayout::Snake => vec![
+            (0.0, 1.5),
+            (7.5, 1.5),
+            (7.5, 4.5),
+            (2.5, 4.5),
+            (2.5, 7.5),
+            (8.5, 7.5),
+            (8.5, 8.6),
+        ],
+        MapLayout::Spiral => vec![
+            (0.0, 1.2),
+            (8.8, 1.2),
+            (8.8, 8.8),
+            (1.2, 8.8),
+            (1.2, 3.3),
+            (6.7, 3.3),
+            (6.7, 6.7),
+            (4.2, 6.7),
+            (4.2, 5.0),
+        ],
+        MapLayout::Zigzag => vec![
+            (0.0, 2.0),
+            (2.2, 2.0),
+            (2.2, 8.0),
+            (5.0, 8.0),
+            (5.0, 1.6),
+            (7.8, 1.6),
+            (7.8, 8.2),
+            (8.8, 8.2),
+        ],
+    }
 }
 
 /// Waypoints for TugOfWar.
@@ -103,10 +126,10 @@ pub fn dist_to_polyline(px: f32, py: f32, pts: &[(f32, f32)]) -> f32 {
     best
 }
 
-pub fn dist_to_roads(mode: GameMode, owner: PlayerId, x: f32, y: f32) -> f32 {
+pub fn dist_to_roads(mode: GameMode, layout: MapLayout, owner: PlayerId, x: f32, y: f32) -> f32 {
     match mode {
         GameMode::PvpSend | GameMode::RaceSurvival | GameMode::ChaosRandom => {
-            let pts = dual_waypoints(owner);
+            let pts = dual_waypoints(layout, owner);
             dist_to_polyline(x, y, &pts)
         }
         GameMode::TugOfWar => {
@@ -123,6 +146,7 @@ pub fn dist_to_roads(mode: GameMode, owner: PlayerId, x: f32, y: f32) -> f32 {
 /// - must not overlap any existing tower
 pub fn check_free_placement(
     mode: GameMode,
+    layout: MapLayout,
     owner: PlayerId,
     x: f32,
     y: f32,
@@ -137,7 +161,7 @@ pub fn check_free_placement(
             if x < 0.42 || x > DUAL_COLS as f32 - 0.42 || y < 0.42 || y > DUAL_ROWS as f32 - 0.42 {
                 return Err("Выход за границы вашей арены");
             }
-            let wps = dual_waypoints(owner);
+            let wps = dual_waypoints(layout, owner);
             let spawn = wps[0];
             let base = wps.last().copied().unwrap_or((8.5, 8.6));
             if ((x - spawn.0).powi(2) + (y - spawn.1).powi(2)).sqrt() < 0.80 {
@@ -162,7 +186,7 @@ pub fn check_free_placement(
         }
     }
 
-    if dist_to_roads(mode, owner, x, y) < ROAD_CLEARANCE {
+    if dist_to_roads(mode, layout, owner, x, y) < ROAD_CLEARANCE {
         return Err("Нельзя ставить башню на дорогу!");
     }
 
@@ -185,7 +209,7 @@ pub fn check_free_placement(
 }
 
 /// Candidate free-placement points for AI bot (sampled at 0.5-tile resolution)
-pub fn bot_candidate_spots(mode: GameMode, owner: PlayerId) -> Vec<(f32, f32)> {
+pub fn bot_candidate_spots(mode: GameMode, layout: MapLayout, owner: PlayerId) -> Vec<(f32, f32)> {
     let mut out = Vec::new();
     let (x_min, x_max) = match mode {
         GameMode::TugOfWar => {
@@ -201,7 +225,7 @@ pub fn bot_candidate_spots(mode: GameMode, owner: PlayerId) -> Vec<(f32, f32)> {
     while y <= 9.35 {
         let mut x = x_min;
         while x <= x_max {
-            if check_free_placement(mode, owner, x, y, &[]).is_ok() {
+            if check_free_placement(mode, layout, owner, x, y, &[]).is_ok() {
                 out.push((x, y));
             }
             x += 0.55;

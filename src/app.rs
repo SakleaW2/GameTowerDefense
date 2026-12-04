@@ -10,8 +10,9 @@ use eframe::egui::{
 use crate::assets::GameAssets;
 use crate::bot::BotController;
 use crate::model::{
-    wave_armor_bonus, wave_hp_multiplier, AbilityKind, BotDifficulty, ChaosEvent, GameMode,
-    MatchConfig, PlayerAction, PlayerId, SimSnapshot, TowerKind, UnitKind, MAX_PLAYERS,
+    base_repair_cost, econ_upgrade_cost, wave_armor_bonus, wave_hp_multiplier, AbilityKind,
+    BotDifficulty, ChaosEvent, GameMode, MapLayout, MatchConfig, PlayerAction, PlayerId,
+    SimSnapshot, TowerKind, UnitKind, MAX_PLAYERS,
 };
 use crate::neon_ui::{
     draw_animated_neon_backdrop, draw_corner_brackets, draw_perimeter_comet, draw_radar_scanner,
@@ -70,6 +71,7 @@ pub struct BastionApp {
     draft_lobby_name: String,
     draft_mode: GameMode,
     draft_theme: VisualTheme,
+    draft_layout: MapLayout,
     draft_difficulty: BotDifficulty,
     draft_starting_gold: i32,
     draft_player_count: usize,
@@ -116,6 +118,7 @@ impl BastionApp {
             draft_lobby_name: format!("Арена {}", default_name),
             draft_mode: GameMode::PvpSend,
             draft_theme: VisualTheme::SciFi,
+            draft_layout: MapLayout::Snake,
             draft_difficulty: BotDifficulty::Medium,
             draft_starting_gold: 220,
             draft_player_count: 2,
@@ -184,6 +187,7 @@ impl BastionApp {
         let cfg = MatchConfig {
             mode: self.draft_mode,
             theme: self.draft_theme,
+            layout: self.draft_layout,
             player_names,
             starting_gold: self.draft_starting_gold,
             starting_hp: 20,
@@ -225,6 +229,7 @@ impl BastionApp {
             tcp_port: DEFAULT_TCP_PORT,
             mode: self.draft_mode,
             theme: self.draft_theme,
+            layout: self.draft_layout,
             player_count: 1,
             max_players: MAX_PLAYERS as u8,
             in_match: false,
@@ -244,6 +249,7 @@ impl BastionApp {
                     max_players: MAX_PLAYERS as u8,
                     mode: self.draft_mode,
                     theme: self.draft_theme,
+                    layout: self.draft_layout,
                     starting_gold: self.draft_starting_gold,
                     starting_hp: 20,
                     in_match: false,
@@ -290,6 +296,7 @@ impl BastionApp {
             tcp_port: net.tcp_port,
             mode: lobby.mode,
             theme: lobby.theme,
+            layout: lobby.layout,
             player_count: lobby.players.len() as u8,
             max_players: MAX_PLAYERS as u8,
             in_match: lobby.in_match,
@@ -335,6 +342,7 @@ impl BastionApp {
             tcp_port: net.tcp_port,
             mode: lobby.mode,
             theme: lobby.theme,
+            layout: lobby.layout,
             player_count: lobby.players.len() as u8,
             max_players: MAX_PLAYERS as u8,
             in_match: true,
@@ -344,6 +352,7 @@ impl BastionApp {
         let cfg = MatchConfig {
             mode: lobby.mode,
             theme: lobby.theme,
+            layout: lobby.layout,
             player_names,
             starting_gold: lobby.starting_gold,
             starting_hp: lobby.starting_hp,
@@ -585,6 +594,7 @@ impl BastionApp {
                     max_players: MAX_PLAYERS as u8,
                     mode: snap.mode,
                     theme: snap.theme,
+                    layout: snap.layout,
                     starting_gold: 220,
                     starting_hp: 20,
                     in_match: true,
@@ -901,6 +911,7 @@ impl BastionApp {
                 tcp_port: net.tcp_port,
                 mode: lobby.mode,
                 theme: lobby.theme,
+                layout: lobby.layout,
                 player_count: lobby.players.len() as u8,
                 max_players: MAX_PLAYERS as u8,
                 in_match: false,
@@ -1026,7 +1037,7 @@ impl BastionApp {
                                                 );
                                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                                     ui.label(
-                                                        RichText::new("2–10 игроков • 4 режима • Drag & Drop")
+                                                        RichText::new("2–10 игроков • 4 режима • 3 карты • Аирдропы")
                                                             .size(12.0)
                                                             .color(NEON_CYAN),
                                                     );
@@ -1645,11 +1656,17 @@ impl BastionApp {
                             });
                             ui.add_space(12.0);
 
-                            // Mode & Visual Style Picker (after lobby launch!)
+                            // Mode, Visual Style & Map Layout Picker (after lobby launch!)
                             let lobby_snapshot_vals = self.lobby_state.as_ref().map(|l| {
-                                (l.mode, l.theme, l.starting_gold, l.lobby_name.clone())
+                                (
+                                    l.mode,
+                                    l.theme,
+                                    l.layout,
+                                    l.starting_gold,
+                                    l.lobby_name.clone(),
+                                )
                             });
-                            if let Some((prev_mode, prev_theme, prev_gold, mut edit_name)) =
+                            if let Some((prev_mode, prev_theme, prev_layout, prev_gold, mut edit_name)) =
                                 lobby_snapshot_vals
                             {
                                 neon_card(ui, t, NEON_CYAN, false, 10.0, |ui| {
@@ -1683,12 +1700,17 @@ impl BastionApp {
 
                                 self.draft_mode = prev_mode;
                                 self.draft_theme = prev_theme;
+                                self.draft_layout = prev_layout;
                                 self.ui_mode_and_theme_picker(ui, true);
 
                                 if let Some(lobby) = &mut self.lobby_state {
                                     lobby.mode = self.draft_mode;
                                     lobby.theme = self.draft_theme;
-                                    if lobby.mode != prev_mode || lobby.theme != prev_theme {
+                                    lobby.layout = self.draft_layout;
+                                    if lobby.mode != prev_mode
+                                        || lobby.theme != prev_theme
+                                        || lobby.layout != prev_layout
+                                    {
                                         settings_changed = true;
                                     }
                                 }
@@ -1994,6 +2016,7 @@ impl BastionApp {
 
                             self.draft_mode = lobby.mode;
                             self.draft_theme = lobby.theme;
+                            self.draft_layout = lobby.layout;
                             self.ui_mode_and_theme_picker(ui, false);
 
                             ui.add_space(12.0);
@@ -2239,6 +2262,45 @@ impl BastionApp {
                     }
                 }
             });
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Маршрут дороги:")
+                        .size(13.5)
+                        .strong()
+                        .color(Color32::from_rgb(203, 213, 225)),
+                );
+                ui.add_space(6.0);
+                for layout in MapLayout::ALL {
+                    let selected = self.draft_layout == layout;
+                    let fill = if selected {
+                        Color32::from_rgb(20, 74, 118)
+                    } else {
+                        Color32::from_rgb(18, 26, 44)
+                    };
+                    let stroke = if selected {
+                        Stroke::new(1.8_f32, NEON_CYAN)
+                    } else {
+                        Stroke::new(1.0_f32, Color32::from_rgb(52, 72, 106))
+                    };
+                    let btn = egui::Button::new(
+                        RichText::new(layout.display_name())
+                            .size(12.5)
+                            .strong()
+                            .color(if selected {
+                                Color32::WHITE
+                            } else {
+                                Color32::from_rgb(186, 200, 220)
+                            }),
+                    )
+                    .fill(fill)
+                    .stroke(stroke);
+                    if ui.add_enabled(editable, btn).clicked() {
+                        self.draft_layout = layout;
+                    }
+                }
+            });
         });
     }
 
@@ -2359,6 +2421,10 @@ impl BastionApp {
                     pending_actions.push(PlayerAction::UseAbility(AbilityKind::CryoStorm));
                 } else if i.key_pressed(Key::V) {
                     pending_actions.push(PlayerAction::UseAbility(AbilityKind::TowerOverdrive));
+                } else if i.key_pressed(Key::G) {
+                    pending_actions.push(PlayerAction::UpgradeEconomy);
+                } else if i.key_pressed(Key::H) {
+                    pending_actions.push(PlayerAction::RepairBase);
                 }
 
                 if let Some(tid) = self.selected_tower_id {
@@ -2678,7 +2744,7 @@ impl BastionApp {
                 ui.horizontal(|ui| {
                     // ZONE 1: BUILD TOWERS (4 unique sprite cards with Click + Drag & Drop!)
                     ui.allocate_ui_with_layout(
-                        Vec2::new(left_w, 120.0),
+                        Vec2::new(left_w, 146.0),
                         Layout::top_down(Align::LEFT),
                         |ui| {
                             let owned_count = snap.towers.iter().filter(|t| t.owner == local_player).count();
@@ -2822,9 +2888,9 @@ impl BastionApp {
 
                     ui.separator();
 
-                    // ZONE 2: INSPECTOR / TACTICAL SUMMARY + COMMANDER ABILITIES [Z/C/V]
+                    // ZONE 2: INSPECTOR / TACTICAL SUMMARY + COMMANDER ABILITIES [Z/C/V] + [G/H]
                     ui.allocate_ui_with_layout(
-                        Vec2::new(mid_w, 120.0),
+                        Vec2::new(mid_w, 146.0),
                         Layout::top_down(Align::LEFT),
                         |ui| {
                             let sel_tower = self.selected_tower_id.and_then(|id| {
@@ -2840,7 +2906,7 @@ impl BastionApp {
                                     .rounding(7.0)
                                     .inner_margin(egui::Margin::symmetric(8.0, 5.0))
                                     .show(ui, |ui| {
-                                        ui.set_min_size(Vec2::new(mid_w - 16.0, 72.0));
+                                        ui.set_min_size(Vec2::new(mid_w - 16.0, 64.0));
                                         ui.horizontal(|ui| {
                                             ui.add(
                                                 egui::Image::new(self.assets.tower_icon(snap.theme, t.kind))
@@ -2931,7 +2997,7 @@ impl BastionApp {
                                     .rounding(7.0)
                                     .inner_margin(egui::Margin::symmetric(8.0, 5.0))
                                     .show(ui, |ui| {
-                                        ui.set_min_size(Vec2::new(mid_w - 16.0, 72.0));
+                                        ui.set_min_size(Vec2::new(mid_w - 16.0, 64.0));
                                         let me = &snap.players[local_player.index()];
                                         let opp_opt = self
                                             .target_opponent
@@ -3082,7 +3148,7 @@ impl BastionApp {
                                         },
                                     ));
                                     if ui
-                                        .add_sized(Vec2::new(ab_w, 28.0), btn)
+                                        .add_sized(Vec2::new(ab_w, 25.0), btn)
                                         .on_hover_text(format!(
                                             "{} [{}]\nЦена: {} зол. | Перезарядка: {:.0}с\n{}",
                                             ab.display_name(),
@@ -3097,6 +3163,92 @@ impl BastionApp {
                                     }
                                 }
                             });
+
+                            ui.add_space(4.0);
+                            // Economy & Citadel Shield Row [G] [H]
+                            let econ_cost = econ_upgrade_cost(me_st.econ_level);
+                            let can_econ = my_gold >= econ_cost && !is_paused;
+                            let rep_cost = base_repair_cost(cur_w);
+                            let rep_cap = if snap.mode == GameMode::TugOfWar {
+                                me_st.max_hp + 150
+                            } else {
+                                me_st.max_hp + 5
+                            };
+                            let rep_gain = if snap.mode == GameMode::TugOfWar { 60 } else { 2 };
+                            let can_repair = me_st.repair_cd <= 0.0
+                                && me_st.hp < rep_cap
+                                && my_gold >= rep_cost
+                                && !is_paused;
+                            let half_w = ((mid_w - 12.0) / 2.0).floor().max(115.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                let g_btn = egui::Button::new(
+                                    RichText::new(format!(
+                                        "[G] 📈 +5 дох. (ур.{} • {}з.)",
+                                        me_st.econ_level, econ_cost
+                                    ))
+                                    .size(10.5)
+                                    .strong()
+                                    .color(if can_econ {
+                                        Color32::WHITE
+                                    } else {
+                                        Color32::from_rgb(148, 163, 184)
+                                    }),
+                                )
+                                .fill(if can_econ {
+                                    Color32::from_rgb(18, 56, 44)
+                                } else {
+                                    Color32::from_rgb(18, 22, 32)
+                                })
+                                .stroke(Stroke::new(
+                                    1.0_f32,
+                                    if can_econ { NEON_GREEN } else { Color32::from_rgb(52, 62, 84) },
+                                ));
+                                if ui
+                                    .add_sized(Vec2::new(half_w, 23.0), g_btn)
+                                    .on_hover_text(format!(
+                                        "Инвестиция в экономику [G]\nНавсегда повышает пассивный доход на +5 зол./6с (без отправки врагов).\nТекущий уровень инвестиций: {}",
+                                        me_st.econ_level
+                                    ))
+                                    .clicked()
+                                {
+                                    pending_actions.push(PlayerAction::UpgradeEconomy);
+                                }
+
+                                let rep_lbl = if me_st.repair_cd > 0.0 {
+                                    format!("[H] 🛡 КД ({:.0}с)", me_st.repair_cd.ceil())
+                                } else if me_st.hp >= rep_cap {
+                                    "[H] 🛡 Макс. щит".to_string()
+                                } else {
+                                    format!("[H] 🛡 +{} HP ({}з.)", rep_gain, rep_cost)
+                                };
+                                let h_btn = egui::Button::new(
+                                    RichText::new(rep_lbl).size(10.5).strong().color(if can_repair {
+                                        Color32::WHITE
+                                    } else {
+                                        Color32::from_rgb(148, 163, 184)
+                                    }),
+                                )
+                                .fill(if can_repair {
+                                    Color32::from_rgb(20, 48, 86)
+                                } else {
+                                    Color32::from_rgb(18, 22, 32)
+                                })
+                                .stroke(Stroke::new(
+                                    1.0_f32,
+                                    if can_repair { NEON_BLUE } else { Color32::from_rgb(52, 62, 84) },
+                                ));
+                                if ui
+                                    .add_sized(Vec2::new(half_w, 23.0), h_btn)
+                                    .on_hover_text(format!(
+                                        "Укрепление и ремонт Цитадели [H]\nВосстанавливает +{} HP (до {} макс. с щитом). Перезарядка 22с.",
+                                        rep_gain, rep_cap
+                                    ))
+                                    .clicked()
+                                {
+                                    pending_actions.push(PlayerAction::RepairBase);
+                                }
+                            });
                         },
                     );
 
@@ -3104,7 +3256,7 @@ impl BastionApp {
 
                     // ZONE 3: SEND UNITS (5 sleek neon cards on 1 row + target selector)
                     ui.allocate_ui_with_layout(
-                        Vec2::new(right_w, 120.0),
+                        Vec2::new(right_w, 146.0),
                         Layout::top_down(Align::LEFT),
                         |ui| {
                             if snap.mode == GameMode::RaceSurvival {
@@ -3376,7 +3528,10 @@ impl BastionApp {
                         self.dragging_build = None;
                         self.selected_tower_id = None;
                     }
-                    if let Some(tid) = canvas_out.clicked_tower_id {
+                    if let Some(did) = canvas_out.clicked_drop_id {
+                        pending_actions.push(PlayerAction::CollectDrop { drop_id: did });
+                        self.dragging_build = None;
+                    } else if let Some(tid) = canvas_out.clicked_tower_id {
                         self.selected_tower_id = Some(tid);
                     } else if let Some((owner, wx, wy)) = canvas_out.clicked_world {
                         if owner == local_player {
@@ -3848,6 +4003,8 @@ impl BastionApp {
                 ui.label("• [Q] [W] [E] [R] [F] — отправка юнитов  |  [Space] / «⏩ Волна» — досрочный вызов волны (+бонус золота).");
                 ui.label("• [P] / [Esc] — Пауза  |  [1x/2x/3x] — ускорение в Соло  |  Каждая новая башня удорожает следующую (+9%).");
                 ui.label("• Режим «🎲 Хаос-Рулетка»: случайные дешёвые башни (шанс Ур.2–3), −35% к КД навыков и хаос-события каждой волны.");
+                ui.label("• Бонус-сферы (Аирдропы) на поле: кликните по светящемуся ромбу 🎁 для клада золота, +дохода, Форсажа или +1 HP.");
+                ui.label("• [G] Прокачка дохода (+5 зол./6с)  |  [H] Ремонт/щит Цитадели (+2 HP)  |  3 маршрута карт на выбор в меню/лобби.");
             });
         self.show_help = open;
     }

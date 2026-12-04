@@ -80,6 +80,71 @@ impl GameMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum MapLayout {
+    #[default]
+    Snake,
+    Spiral,
+    Zigzag,
+}
+
+impl MapLayout {
+    pub const ALL: [MapLayout; 3] = [MapLayout::Snake, MapLayout::Spiral, MapLayout::Zigzag];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            MapLayout::Snake => "S-Змейка (Классика)",
+            MapLayout::Spiral => "Спираль (Обход)",
+            MapLayout::Zigzag => "Острый Зигзаг",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DropKind {
+    GoldChest,
+    IncomeBoost,
+    BattleFrenzy,
+    CitadelShield,
+}
+
+impl DropKind {
+    pub const ALL: [DropKind; 4] = [
+        DropKind::GoldChest,
+        DropKind::IncomeBoost,
+        DropKind::BattleFrenzy,
+        DropKind::CitadelShield,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DropKind::GoldChest => "Клад золота",
+            DropKind::IncomeBoost => "+4 доход",
+            DropKind::BattleFrenzy => "Импульс башен",
+            DropKind::CitadelShield => "Щит базы",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SupplyDrop {
+    pub id: u32,
+    pub arena: PlayerId,
+    pub kind: DropKind,
+    pub x: f32,
+    pub y: f32,
+    pub ttl: f32,
+    pub max_ttl: f32,
+}
+
+pub fn econ_upgrade_cost(econ_level: u32) -> i32 {
+    60 + (econ_level as i32) * 35
+}
+
+pub fn base_repair_cost(wave: u32) -> i32 {
+    95 + (wave.min(40) as i32) * 3
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ChaosEvent {
     None,
@@ -846,12 +911,18 @@ pub struct PlayerState {
     pub total_damage_dealt: i64,
     pub ability_cd: [f32; 3],
     pub overdrive_timer: f32,
+    #[serde(default)]
+    pub econ_level: u32,
+    #[serde(default)]
+    pub repair_cd: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MatchConfig {
     pub mode: GameMode,
     pub theme: VisualTheme,
+    #[serde(default)]
+    pub layout: MapLayout,
     pub player_names: Vec<String>,
     pub starting_gold: i32,
     pub starting_hp: i32,
@@ -862,6 +933,7 @@ impl Default for MatchConfig {
         Self {
             mode: GameMode::PvpSend,
             theme: VisualTheme::SciFi,
+            layout: MapLayout::Snake,
             player_names: vec!["Игрок 1".to_string(), "Игрок 2".to_string()],
             starting_gold: 220,
             starting_hp: 20,
@@ -893,12 +965,19 @@ pub enum PlayerAction {
     },
     UseAbility(AbilityKind),
     CallNextWave,
+    CollectDrop {
+        drop_id: u32,
+    },
+    UpgradeEconomy,
+    RepairBase,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SimSnapshot {
     pub mode: GameMode,
     pub theme: VisualTheme,
+    #[serde(default)]
+    pub layout: MapLayout,
     pub elapsed: f32,
     pub wave: u32,
     pub wave_timer: f32,
@@ -910,6 +989,8 @@ pub struct SimSnapshot {
     pub projectiles: Vec<Projectile>,
     pub effects: Vec<VisualEffect>,
     pub floating_texts: Vec<FloatingText>,
+    #[serde(default)]
+    pub supply_drops: Vec<SupplyDrop>,
     pub winner: Option<PlayerId>,
     pub paused_by: Option<String>,
     pub tick: u64,

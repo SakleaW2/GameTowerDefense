@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{BotDifficulty, GameMode, PlayerAction, SimSnapshot, MAX_PLAYERS};
+use crate::model::{BotDifficulty, GameMode, MapLayout, PlayerAction, SimSnapshot, MAX_PLAYERS};
 use crate::theme::VisualTheme;
 
 pub const DISCOVERY_PORT_START: u16 = 41234;
@@ -33,6 +33,8 @@ pub struct LobbyStateView {
     pub max_players: u8,
     pub mode: GameMode,
     pub theme: VisualTheme,
+    #[serde(default)]
+    pub layout: MapLayout,
     pub starting_gold: i32,
     pub starting_hp: i32,
     pub in_match: bool,
@@ -46,6 +48,8 @@ pub struct DiscoveredLobby {
     pub tcp_port: u16,
     pub mode: GameMode,
     pub theme: VisualTheme,
+    #[serde(default)]
+    pub layout: MapLayout,
     pub player_count: u8,
     pub max_players: u8,
     pub in_match: bool,
@@ -586,6 +590,7 @@ mod tests {
             tcp_port: DEFAULT_TCP_PORT,
             mode: GameMode::TugOfWar,
             theme: VisualTheme::Fantasy,
+            layout: MapLayout::Snake,
             player_count: 1,
             max_players: MAX_PLAYERS as u8,
             in_match: false,

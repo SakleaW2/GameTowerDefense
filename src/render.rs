@@ -9,8 +9,8 @@ use crate::map::{
     DUAL_ROWS, ROAD_CLEARANCE, TOWER_MIN_SPACING, TOWER_RADIUS, TUG_COLS, TUG_ROWS,
 };
 use crate::model::{
-    EffectKind, EnemyUnit, FloatingKind, GameMode, PlayerId, SimSnapshot, Tower, TowerKind,
-    MAX_PLAYERS,
+    DropKind, EffectKind, EnemyUnit, FloatingKind, GameMode, MapLayout, PlayerId, SimSnapshot,
+    SupplyDrop, Tower, TowerKind, MAX_PLAYERS,
 };
 use crate::neon_ui::{draw_corner_brackets, draw_perimeter_comet, NEON_AMBER};
 use crate::theme::{ThemePalette, VisualTheme};
@@ -30,6 +30,7 @@ pub struct CanvasOutput {
     pub hovered_world: Option<(PlayerId, f32, f32)>,
     pub clicked_world: Option<(PlayerId, f32, f32)>,
     pub clicked_tower_id: Option<u32>,
+    pub clicked_drop_id: Option<u32>,
     pub clicked_opponent: Option<PlayerId>,
     pub selected_tower_screen: Option<(Pos2, f32)>,
     pub right_clicked: bool,
@@ -38,6 +39,7 @@ pub struct CanvasOutput {
 #[derive(Clone, Copy)]
 struct ArenaTransform {
     mode: GameMode,
+    layout: MapLayout,
     local_player: PlayerId,
     /// Per-player (origin, tile_px, is_main_right) for DualArena modes
     arenas: [Option<(Pos2, f32, bool)>; MAX_PLAYERS],
@@ -86,6 +88,7 @@ impl ArenaTransform {
                     arenas[effective_local.index()] = Some((origin, tile, true));
                     return Self {
                         mode: sim.mode,
+                        layout: sim.layout,
                         local_player: effective_local,
                         arenas,
                         left_grid_zone: None,
@@ -173,6 +176,7 @@ impl ArenaTransform {
 
                 Self {
                     mode: sim.mode,
+                    layout: sim.layout,
                     local_player: effective_local,
                     arenas,
                     left_grid_zone: Some(left_zone),
@@ -199,6 +203,7 @@ impl ArenaTransform {
                 }
                 Self {
                     mode: sim.mode,
+                    layout: sim.layout,
                     local_player,
                     arenas,
                     left_grid_zone: None,
@@ -398,7 +403,7 @@ pub fn draw_battlefield(
         let warn_col = Color32::from_rgba_unmultiplied(248, 113, 113, 30);
         let warn_edge = Color32::from_rgba_unmultiplied(248, 113, 113, 85);
         if sim.mode != GameMode::TugOfWar {
-            let road_pts: Vec<Pos2> = dual_waypoints(xf.local_player)
+            let road_pts: Vec<Pos2> = dual_waypoints(sim.layout, xf.local_player)
                 .into_iter()
                 .map(|(wx, wy)| xf.world_to_screen(xf.local_player, wx, wy))
                 .collect();
@@ -484,6 +489,18 @@ pub fn draw_battlefield(
         draw_effect(&painter, xf, eff, &pal);
     }
 
+    // 6b. Interactive Supply Drops (click to claim bonus!)
+    for drop in &sim.supply_drops {
+        if xf.arena_slot(drop.arena).is_none() {
+            continue;
+        }
+        let is_hovered = drop.arena == xf.local_player
+            && hovered_world.map_or(false, |(ho, wx, wy)| {
+                ho == xf.local_player && ((drop.x - wx).powi(2) + (drop.y - wy).powi(2) <= 0.52_f32.powi(2))
+            });
+        draw_supply_drop(&painter, xf, drop, input.ui_time, is_hovered);
+    }
+
     // 7. Floating Texts (full on main arena, skip tiny text clutter on compact grids)
     for ft in &sim.floating_texts {
         let tile = xf.arena_tile(ft.arena);
@@ -557,7 +574,7 @@ pub fn draw_battlefield(
         let placement_res = if h_owner != xf.local_player {
             Err("Территория соперника!")
         } else {
-            check_free_placement(sim.mode, h_owner, wx, wy, &sim.towers)
+            check_free_placement(sim.mode, sim.layout, h_owner, wx, wy, &sim.towers)
         };
         let is_valid = placement_res.is_ok() && affordable;
         let ring_col = if is_valid {
@@ -643,7 +660,17 @@ pub fn draw_battlefield(
     // 9. Handle Click
     if response.clicked() {
         if let Some((owner, wx, wy)) = hovered_world {
-            if owner != xf.local_player
+            let hit_drop = if owner == xf.local_player {
+                let d_r_sq = 0.52_f32.powi(2);
+                sim.supply_drops
+                    .iter()
+                    .find(|d| d.arena == owner && ((d.x - wx).powi(2) + (d.y - wy).powi(2) <= d_r_sq))
+            } else {
+                None
+            };
+            if let Some(d) = hit_drop {
+                out.clicked_drop_id = Some(d.id);
+            } else if owner != xf.local_player
                 && matches!(sim.mode, GameMode::PvpSend | GameMode::ChaosRandom)
                 && input.active_build.is_none()
             {
@@ -745,6 +772,7 @@ fn draw_dual_board(
         &clipped,
         xf,
         sim.mode,
+        sim.layout,
         arena,
         DUAL_COLS as f32,
         DUAL_ROWS as f32,
@@ -754,7 +782,7 @@ fn draw_dual_board(
     );
 
     // Multi-pass realistic road polyline
-    let wps = dual_waypoints(arena);
+    let wps = dual_waypoints(sim.layout, arena);
     draw_road_polyline(&clipped, xf, arena, &wps, sim.theme, pal, sim.elapsed);
 
     // Animated Spawn Vortex Portal
@@ -951,6 +979,7 @@ fn draw_tug_board(
         &clipped,
         xf,
         sim.mode,
+        sim.layout,
         PlayerId::P1,
         TUG_COLS as f32,
         TUG_ROWS as f32,
@@ -1083,6 +1112,7 @@ fn draw_continuous_terrain(
     painter: &Painter,
     xf: ArenaTransform,
     mode: GameMode,
+    layout: MapLayout,
     arena: PlayerId,
     width_units: f32,
     height_units: f32,
@@ -1125,7 +1155,7 @@ fn draw_continuous_terrain(
             painter.circle_filled(pos, patch_r, patch_col);
         }
 
-        if dist_to_roads(mode, arena, wx, wy) < ROAD_CLEARANCE + 0.14 {
+        if dist_to_roads(mode, layout, arena, wx, wy) < ROAD_CLEARANCE + 0.14 {
             continue;
         }
         if mode == GameMode::TugOfWar && !(1.2..=16.8).contains(&wx) {
@@ -1688,7 +1718,7 @@ fn draw_unit(
 
     let pts = match xf.mode {
         GameMode::TugOfWar => tug_waypoints(unit.lane, unit.target_player),
-        _ => dual_waypoints(unit.target_player),
+        _ => dual_waypoints(xf.layout, unit.target_player),
     };
     let (nx, ny, _) = sample_path(&pts, unit.path_dist + 0.18);
     let angle = (ny - unit.y).atan2(nx - unit.x);
@@ -2011,4 +2041,91 @@ fn blend_tint(base: Color32, tint: Color32, amount: f32) -> Color32 {
         (base.g() as f32 * inv + tint.g() as f32 * amount) as u8,
         (base.b() as f32 * inv + tint.b() as f32 * amount) as u8,
     )
+}
+
+fn draw_supply_drop(
+    painter: &Painter,
+    xf: ArenaTransform,
+    drop: &SupplyDrop,
+    ui_time: f32,
+    is_hovered: bool,
+) {
+    let tile = xf.arena_tile(drop.arena);
+    let base_pos = xf.world_to_screen(drop.arena, drop.x, drop.y);
+    let bob = (ui_time * 3.4 + (drop.id as f32) * 1.1).sin() * tile * 0.07;
+    let pos = Pos2::new(base_pos.x, base_pos.y + bob);
+
+    let (accent, glyph) = match drop.kind {
+        DropKind::GoldChest => (Color32::from_rgb(250, 204, 21), "💰"),
+        DropKind::IncomeBoost => (Color32::from_rgb(74, 222, 128), "📈"),
+        DropKind::BattleFrenzy => (Color32::from_rgb(56, 189, 248), "⚡"),
+        DropKind::CitadelShield => (Color32::from_rgb(244, 114, 182), "🛡"),
+    };
+
+    // Blink softly during last 4 seconds before expiry
+    let alpha_mult = if drop.ttl < 4.0 {
+        0.5 + 0.5 * (ui_time * 10.0).sin().abs()
+    } else {
+        1.0
+    };
+    let a_u8 = |base: u8| -> u8 { ((base as f32) * alpha_mult).clamp(0.0, 255.0) as u8 };
+
+    let pulse = 0.65 + 0.35 * (ui_time * 4.5).sin();
+    let r = tile * if is_hovered { 0.34 } else { 0.29 };
+
+    // Ground shadow + outer neon aura
+    painter.circle_filled(
+        Pos2::new(base_pos.x, base_pos.y + tile * 0.14),
+        r * 0.85,
+        Color32::from_rgba_unmultiplied(0, 0, 0, a_u8(85)),
+    );
+    painter.circle_filled(
+        pos,
+        r * (1.45 + 0.2 * pulse),
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), a_u8(36)),
+    );
+    painter.circle_stroke(
+        pos,
+        r * (1.28 + 0.16 * pulse),
+        Stroke::new(
+            (tile * 0.055).max(1.2),
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), a_u8(205)),
+        ),
+    );
+
+    // Core dark glass diamond
+    let pts = vec![
+        Pos2::new(pos.x, pos.y - r),
+        Pos2::new(pos.x + r, pos.y),
+        Pos2::new(pos.x, pos.y + r),
+        Pos2::new(pos.x - r, pos.y),
+    ];
+    painter.add(Shape::convex_polygon(
+        pts,
+        Color32::from_rgba_unmultiplied(12, 20, 38, a_u8(235)),
+        Stroke::new(
+            (tile * 0.06).max(1.4),
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), a_u8(240)),
+        ),
+    ));
+
+    if tile >= 14.0 {
+        painter.text(
+            pos,
+            Align2::CENTER_CENTER,
+            glyph,
+            FontId::proportional((tile * 0.36).clamp(10.0, 18.0)),
+            Color32::from_rgba_unmultiplied(255, 255, 255, a_u8(255)),
+        );
+    }
+
+    if is_hovered && tile >= 22.0 {
+        painter.text(
+            pos - Vec2::new(0.0, r + 11.0),
+            Align2::CENTER_CENTER,
+            format!("🎁 {} (Клик!)", drop.kind.label()),
+            FontId::proportional(11.0),
+            accent,
+        );
+    }
 }

@@ -5,7 +5,9 @@ use crate::map::{
     bot_candidate_spots, check_free_placement, dual_waypoints, path_total_length, sample_path,
     tug_waypoints,
 };
-use crate::model::{BotDifficulty, GameMode, PlayerAction, PlayerId, TowerKind, UnitKind};
+use crate::model::{
+    econ_upgrade_cost, BotDifficulty, GameMode, PlayerAction, PlayerId, TowerKind, UnitKind,
+};
 use crate::sim::GameSim;
 
 pub struct BotController {
@@ -57,6 +59,42 @@ impl BotController {
             .iter()
             .filter(|u| u.target_player == self.player)
             .count();
+
+        // 0a. Collect nearby supply drops on our arena (if any, weighted by bot sharpness)
+        if let Some(drop) = sim.supply_drops.iter().find(|d| d.arena == self.player) {
+            let pick_chance = match self.difficulty {
+                BotDifficulty::Easy => 0.35,
+                BotDifficulty::Medium => 0.65,
+                BotDifficulty::Hard | BotDifficulty::Expert => 0.90,
+            };
+            if self.rng.gen_bool(pick_chance) {
+                let _ = sim.apply_action(
+                    self.player,
+                    PlayerAction::CollectDrop { drop_id: drop.id },
+                );
+                return;
+            }
+        }
+
+        // 0b. Emergency base repair or economic investment in Hard/Expert
+        if matches!(self.difficulty, BotDifficulty::Medium | BotDifficulty::Hard | BotDifficulty::Expert)
+            && me.hp <= me.max_hp / 2
+            && me.repair_cd <= 0.0
+            && gold >= crate::model::base_repair_cost(sim.wave)
+        {
+            let _ = sim.apply_action(self.player, PlayerAction::RepairBase);
+            return;
+        }
+        if matches!(self.difficulty, BotDifficulty::Hard | BotDifficulty::Expert)
+            && threats < 3
+            && my_tower_count >= 3
+            && me.econ_level < 4
+            && gold >= econ_upgrade_cost(me.econ_level) + 55
+            && self.rng.gen_bool(0.30)
+        {
+            let _ = sim.apply_action(self.player, PlayerAction::UpgradeEconomy);
+            return;
+        }
 
         // 0. Hard/Expert bots can cast tactical commander abilities under heavy wave pressure
         if matches!(self.difficulty, BotDifficulty::Hard | BotDifficulty::Expert) && threats >= 4 {
@@ -207,14 +245,15 @@ impl BotController {
 
     fn pick_best_spot(&mut self, sim: &GameSim) -> Option<(f32, f32)> {
         let mode = sim.config.mode;
-        let candidates = bot_candidate_spots(mode, self.player);
+        let layout = sim.config.layout;
+        let candidates = bot_candidate_spots(mode, layout, self.player);
         let mut road_samples: Vec<(f32, f32)> = Vec::new();
         let paths: Vec<Vec<(f32, f32)>> = match mode {
             GameMode::TugOfWar => vec![
                 tug_waypoints(0, self.player),
                 tug_waypoints(1, self.player),
             ],
-            _ => vec![dual_waypoints(self.player)],
+            _ => vec![dual_waypoints(layout, self.player)],
         };
         for pts in &paths {
             let total = path_total_length(pts);
@@ -228,7 +267,7 @@ impl BotController {
 
         let mut scored: Vec<(f32, f32, f32)> = candidates
             .into_iter()
-            .filter(|&(x, y)| check_free_placement(mode, self.player, x, y, &sim.towers).is_ok())
+            .filter(|&(x, y)| check_free_placement(mode, layout, self.player, x, y, &sim.towers).is_ok())
             .map(|(x, y)| {
                 let score: f32 = road_samples
                     .iter()
@@ -301,6 +340,7 @@ mod tests {
             let mut sim = GameSim::new(MatchConfig {
                 mode,
                 theme: VisualTheme::Fantasy,
+                layout: crate::model::MapLayout::Spiral,
                 player_names: vec!["P1".to_string(), "Bot".to_string()],
                 starting_gold: 300,
                 starting_hp: 20,
@@ -323,6 +363,7 @@ mod tests {
         let mut sim = GameSim::new(MatchConfig {
             mode: GameMode::PvpSend,
             theme: VisualTheme::SciFi,
+            layout: crate::model::MapLayout::Zigzag,
             player_names: vec![
                 "P1".to_string(),
                 "Bot2".to_string(),

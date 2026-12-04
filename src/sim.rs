@@ -1,11 +1,13 @@
 use crate::map::{
-    check_free_placement, dual_waypoints, path_total_length, sample_path, tug_waypoints,
+    bot_candidate_spots, check_free_placement, dual_waypoints, path_total_length, sample_path,
+    tug_waypoints,
 };
 use crate::model::{
-    wave_armor_bonus, wave_hp_multiplier, wave_reward_multiplier, wave_speed_multiplier,
-    AbilityKind, ChaosEvent, EffectKind, EnemyUnit, FloatingKind, FloatingText, GameMode,
-    MatchConfig, PlayerAction, PlayerId, PlayerState, Projectile, SimSnapshot, TargetPriority,
-    Tower, TowerKind, UnitKind, VisualEffect, MAX_PLAYERS,
+    base_repair_cost, econ_upgrade_cost, wave_armor_bonus, wave_hp_multiplier,
+    wave_reward_multiplier, wave_speed_multiplier, AbilityKind, ChaosEvent, DropKind, EffectKind,
+    EnemyUnit, FloatingKind, FloatingText, GameMode, MatchConfig, PlayerAction, PlayerId,
+    PlayerState, Projectile, SimSnapshot, SupplyDrop, TargetPriority, Tower, TowerKind, UnitKind,
+    VisualEffect, MAX_PLAYERS,
 };
 
 const INCOME_INTERVAL: f32 = 6.0;
@@ -36,12 +38,14 @@ pub struct GameSim {
     pub projectiles: Vec<Projectile>,
     pub effects: Vec<VisualEffect>,
     pub floating_texts: Vec<FloatingText>,
+    pub supply_drops: Vec<SupplyDrop>,
     pub winner: Option<PlayerId>,
     pub paused_by: Option<String>,
     pub tick: u64,
     next_id: u32,
     pending_spawns: Vec<PendingSpawn>,
     clash_spark_cd: f32,
+    drop_spawn_timer: f32,
     chaos_seed: u64,
 }
 
@@ -92,6 +96,8 @@ impl GameSim {
                 total_damage_dealt: 0,
                 ability_cd: [0.0; 3],
                 overdrive_timer: 0.0,
+                econ_level: 0,
+                repair_cd: 0.0,
             })
             .collect();
 
@@ -117,12 +123,14 @@ impl GameSim {
             projectiles: Vec::new(),
             effects: Vec::new(),
             floating_texts: Vec::new(),
+            supply_drops: Vec::new(),
             winner: None,
             paused_by: None,
             tick: 0,
             next_id: 1,
             pending_spawns: Vec::new(),
             clash_spark_cd: 0.0,
+            drop_spawn_timer: 11.5,
             chaos_seed: seed,
         }
     }
@@ -146,6 +154,7 @@ impl GameSim {
         SimSnapshot {
             mode: self.config.mode,
             theme: self.config.theme,
+            layout: self.config.layout,
             elapsed: self.elapsed,
             wave: self.wave,
             wave_timer: self.wave_timer,
@@ -157,6 +166,7 @@ impl GameSim {
             projectiles: self.projectiles.clone(),
             effects: self.effects.clone(),
             floating_texts: self.floating_texts.clone(),
+            supply_drops: self.supply_drops.clone(),
             winner: self.winner,
             paused_by: self.paused_by.clone(),
             tick: self.tick,
@@ -207,6 +217,9 @@ impl GameSim {
             }
             PlayerAction::UseAbility(ability) => self.try_use_ability(actor, ability),
             PlayerAction::CallNextWave => self.try_call_next_wave(actor),
+            PlayerAction::CollectDrop { drop_id } => self.try_collect_drop(actor, drop_id),
+            PlayerAction::UpgradeEconomy => self.try_upgrade_economy(actor),
+            PlayerAction::RepairBase => self.try_repair_base(actor),
         }
     }
 
@@ -217,7 +230,14 @@ impl GameSim {
         y: f32,
         kind: TowerKind,
     ) -> Result<(), &'static str> {
-        check_free_placement(self.config.mode, actor, x, y, &self.towers)?;
+        check_free_placement(
+            self.config.mode,
+            self.config.layout,
+            actor,
+            x,
+            y,
+            &self.towers,
+        )?;
         let owned = self.towers.iter().filter(|t| t.owner == actor).count();
         let is_chaos = self.config.mode == GameMode::ChaosRandom;
         let cost = if is_chaos {
@@ -591,6 +611,234 @@ impl GameSim {
         Ok(())
     }
 
+    fn try_collect_drop(&mut self, actor: PlayerId, drop_id: u32) -> Result<(), &'static str> {
+        let idx = self
+            .supply_drops
+            .iter()
+            .position(|d| d.id == drop_id && d.arena == actor)
+            .ok_or("Сфера уже исчезла")?;
+        let drop = self.supply_drops.remove(idx);
+        let msg = match drop.kind {
+            DropKind::GoldChest => {
+                let gold = 40 + (self.wave.max(1) as i32) * 5;
+                self.players[actor.index()].gold += gold;
+                format!("+{}💰 клад!", gold)
+            }
+            DropKind::IncomeBoost => {
+                self.players[actor.index()].income += 4;
+                "+4📈 доход!".to_string()
+            }
+            DropKind::BattleFrenzy => {
+                self.players[actor.index()].overdrive_timer =
+                    self.players[actor.index()].overdrive_timer.max(6.0);
+                "⚡ ИМПУЛЬС 6с!".to_string()
+            }
+            DropKind::CitadelShield => {
+                let cap = if self.config.mode == GameMode::TugOfWar {
+                    self.players[actor.index()].max_hp + 150
+                } else {
+                    self.players[actor.index()].max_hp + 5
+                };
+                if self.players[actor.index()].hp < cap {
+                    let gain = if self.config.mode == GameMode::TugOfWar {
+                        40
+                    } else {
+                        1
+                    };
+                    if self.config.mode == GameMode::TugOfWar {
+                        let side = actor.tug_side();
+                        for p in &mut self.players {
+                            if p.id.tug_side() == side && !p.eliminated {
+                                p.hp = (p.hp + gain).min(p.max_hp + 150);
+                            }
+                        }
+                    } else {
+                        let p = &mut self.players[actor.index()];
+                        p.hp = (p.hp + gain).min(cap);
+                    }
+                    format!("🛡 +{} HP!", gain)
+                } else {
+                    self.players[actor.index()].gold += 55;
+                    "+55💰 щит!".to_string()
+                }
+            }
+        };
+        self.effects.push(VisualEffect {
+            kind: EffectKind::FrostRing {
+                x: drop.x,
+                y: drop.y,
+                radius: 1.35,
+                arena: drop.arena,
+            },
+            color_idx: actor.index() as u8,
+            ttl: 0.42,
+            max_ttl: 0.42,
+        });
+        self.floating_texts.push(FloatingText {
+            arena: drop.arena,
+            x: drop.x,
+            y: drop.y - 0.3,
+            text: msg,
+            kind: FloatingKind::Gold,
+            ttl: 1.4,
+        });
+        Ok(())
+    }
+
+    fn try_upgrade_economy(&mut self, actor: PlayerId) -> Result<(), &'static str> {
+        let level = self.players[actor.index()].econ_level;
+        let cost = econ_upgrade_cost(level);
+        if self.players[actor.index()].gold < cost {
+            return Err("Недостаточно золота для инвестиции");
+        }
+        self.players[actor.index()].gold -= cost;
+        self.players[actor.index()].econ_level += 1;
+        self.players[actor.index()].income += 5;
+        let (fx, fy) = if self.config.mode == GameMode::TugOfWar {
+            if actor.tug_side() == 0 {
+                (2.2, 5.0)
+            } else {
+                (15.8, 5.0)
+            }
+        } else {
+            (5.0, 8.7)
+        };
+        self.floating_texts.push(FloatingText {
+            arena: actor,
+            x: fx,
+            y: fy,
+            text: "+5📈 к доходу!".to_string(),
+            kind: FloatingKind::Gold,
+            ttl: 1.25,
+        });
+        Ok(())
+    }
+
+    fn try_repair_base(&mut self, actor: PlayerId) -> Result<(), &'static str> {
+        let p = &self.players[actor.index()];
+        if p.repair_cd > 0.0 {
+            return Err("Ремкомплект перезаряжается");
+        }
+        let is_tug = self.config.mode == GameMode::TugOfWar;
+        let cap = if is_tug { p.max_hp + 150 } else { p.max_hp + 5 };
+        if p.hp >= cap {
+            return Err("Цитадель уже максимально укреплена");
+        }
+        let cost = base_repair_cost(self.wave.max(1));
+        if p.gold < cost {
+            return Err("Недостаточно золота для ремонта");
+        }
+        self.players[actor.index()].gold -= cost;
+        self.players[actor.index()].repair_cd = if self.config.mode == GameMode::ChaosRandom {
+            22.0 * 0.65
+        } else {
+            22.0
+        };
+        let gain = if is_tug { 60 } else { 2 };
+        if is_tug {
+            let side = actor.tug_side();
+            for pl in &mut self.players {
+                if pl.id.tug_side() == side && !pl.eliminated {
+                    pl.hp = (pl.hp + gain).min(pl.max_hp + 150);
+                }
+            }
+        } else {
+            let pl = &mut self.players[actor.index()];
+            pl.hp = (pl.hp + gain).min(cap);
+        }
+        let (fx, fy) = if is_tug {
+            if actor.tug_side() == 0 {
+                (1.6, 5.0)
+            } else {
+                (16.4, 5.0)
+            }
+        } else {
+            let base = dual_waypoints(self.config.layout, actor)
+                .last()
+                .copied()
+                .unwrap_or((8.5, 8.6));
+            (base.0, (base.1 - 0.5).max(1.0))
+        };
+        self.floating_texts.push(FloatingText {
+            arena: actor,
+            x: fx,
+            y: fy,
+            text: format!("🛡 +{} HP!", gain),
+            kind: FloatingKind::Info,
+            ttl: 1.35,
+        });
+        Ok(())
+    }
+
+    fn update_supply_drops(&mut self, dt: f32) {
+        for d in &mut self.supply_drops {
+            d.ttl -= dt;
+        }
+        self.supply_drops.retain(|d| d.ttl > 0.0);
+
+        if self.wave == 0 {
+            return;
+        }
+        self.drop_spawn_timer -= dt;
+        if self.drop_spawn_timer > 0.0 {
+            return;
+        }
+        self.drop_spawn_timer = 15.0;
+
+        let alive_ids: Vec<PlayerId> = self
+            .players
+            .iter()
+            .filter(|p| !p.eliminated)
+            .map(|p| p.id)
+            .collect();
+
+        for pid in alive_ids {
+            let active_cnt = self.supply_drops.iter().filter(|d| d.arena == pid).count();
+            if active_cnt >= 2 {
+                continue;
+            }
+            let spots = bot_candidate_spots(self.config.mode, self.config.layout, pid);
+            let free: Vec<(f32, f32)> = spots
+                .into_iter()
+                .filter(|&(x, y)| {
+                    !self
+                        .towers
+                        .iter()
+                        .any(|t| (t.owner == pid || self.config.mode == GameMode::TugOfWar) && (t.x - x).hypot(t.y - y) < 0.85)
+                        && !self
+                            .supply_drops
+                            .iter()
+                            .any(|d| d.arena == pid && (d.x - x).hypot(d.y - y) < 1.1)
+                })
+                .collect();
+            if free.is_empty() {
+                continue;
+            }
+            let pick = (self.next_rand() as usize) % free.len();
+            let (dx, dy) = free[pick];
+            let k_idx = (self.next_rand() as usize) % DropKind::ALL.len();
+            let kind = DropKind::ALL[k_idx];
+            let id = self.alloc_id();
+            self.supply_drops.push(SupplyDrop {
+                id,
+                arena: pid,
+                kind,
+                x: dx,
+                y: dy,
+                ttl: 18.0,
+                max_ttl: 18.0,
+            });
+            self.floating_texts.push(FloatingText {
+                arena: pid,
+                x: dx,
+                y: dy - 0.35,
+                text: "🎁 Груз!".to_string(),
+                kind: FloatingKind::Info,
+                ttl: 1.1,
+            });
+        }
+    }
+
     pub fn step(&mut self, dt: f32) {
         if self.paused_by.is_some() {
             return;
@@ -610,6 +858,7 @@ impl GameSim {
                 *cd = (*cd - dt).max(0.0);
             }
             p.overdrive_timer = (p.overdrive_timer - dt).max(0.0);
+            p.repair_cd = (p.repair_cd - dt).max(0.0);
         }
 
         // 1. Income ticks (all living players)
@@ -669,7 +918,8 @@ impl GameSim {
         // 6. Projectiles hit
         self.update_projectiles(dt);
 
-        // 7. Visual effects & floating text
+        // 7. Visual effects, supply drops & floating text
+        self.update_supply_drops(dt);
         self.update_effects(dt);
 
         // 8. Check win condition
@@ -927,7 +1177,7 @@ impl GameSim {
             }
             let pts = match self.config.mode {
                 GameMode::TugOfWar => tug_waypoints(sp.lane, sp.target_player),
-                _ => dual_waypoints(sp.target_player),
+                _ => dual_waypoints(self.config.layout, sp.target_player),
             };
             let (sx, sy, _) = sample_path(&pts, 0.0);
             let st = sp.kind.base_stats();
@@ -1068,7 +1318,7 @@ impl GameSim {
 
             let pts = match mode {
                 GameMode::TugOfWar => tug_waypoints(u.lane, u.target_player),
-                _ => dual_waypoints(u.target_player),
+                _ => dual_waypoints(self.config.layout, u.target_player),
             };
             let slow_mult = (1.0 - u.slow_factor).clamp(0.25, 1.0);
             u.path_dist += u.speed * slow_mult * dt;
@@ -1470,12 +1720,14 @@ impl GameSim {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::MapLayout;
     use crate::theme::VisualTheme;
 
     fn mk_cfg(mode: GameMode) -> MatchConfig {
         MatchConfig {
             mode,
             theme: VisualTheme::SciFi,
+            layout: MapLayout::Snake,
             player_names: vec!["P1".to_string(), "P2".to_string()],
             starting_gold: 300,
             starting_hp: 20,
@@ -1693,6 +1945,7 @@ mod tests {
         let mut cfg = MatchConfig {
             mode: GameMode::PvpSend,
             theme: VisualTheme::SciFi,
+            layout: MapLayout::Snake,
             player_names: (1..=10).map(|i| format!("Игрок {}", i)).collect(),
             starting_gold: 300,
             starting_hp: 20,
@@ -1780,6 +2033,7 @@ mod tests {
         let mut sim = GameSim::new(MatchConfig {
             mode: GameMode::PvpSend,
             theme: VisualTheme::SciFi,
+            layout: MapLayout::Snake,
             player_names: vec!["P1".to_string(), "P2".to_string()],
             starting_gold: 600,
             starting_hp: 20,
@@ -1828,6 +2082,7 @@ mod tests {
         let mut sim = GameSim::new(MatchConfig {
             mode: GameMode::ChaosRandom,
             theme: VisualTheme::SciFi,
+            layout: MapLayout::Snake,
             player_names: vec!["P1".to_string(), "P2".to_string(), "P3".to_string()],
             starting_gold: 160,
             starting_hp: 20,
@@ -1895,5 +2150,60 @@ mod tests {
             sim.trigger_next_wave();
         }
         assert!(sim.wave >= 10);
+    }
+
+    #[test]
+    fn test_layouts_drops_and_base_upgrades() {
+        for layout in MapLayout::ALL {
+            let spots = bot_candidate_spots(GameMode::PvpSend, layout, PlayerId::P1);
+            assert!(
+                spots.len() >= 18,
+                "Layout {:?} must have plenty of valid spots (got {})",
+                layout,
+                spots.len()
+            );
+        }
+
+        let mut sim = GameSim::new(MatchConfig {
+            mode: GameMode::RaceSurvival,
+            theme: VisualTheme::Fantasy,
+            layout: MapLayout::Spiral,
+            player_names: vec!["P1".to_string(), "P2".to_string()],
+            starting_gold: 500,
+            starting_hp: 20,
+        });
+        assert_eq!(sim.snapshot().layout, MapLayout::Spiral);
+
+        // UpgradeEconomy increases income by +5
+        let inc0 = sim.players[0].income;
+        sim.apply_action(PlayerId::P1, PlayerAction::UpgradeEconomy)
+            .unwrap();
+        assert_eq!(sim.players[0].income, inc0 + 5);
+        assert_eq!(sim.players[0].econ_level, 1);
+
+        // RepairBase grants +2 HP (including shield up to max_hp + 5) and triggers cooldown
+        sim.players[0].hp = 17;
+        sim.apply_action(PlayerId::P1, PlayerAction::RepairBase)
+            .unwrap();
+        assert_eq!(sim.players[0].hp, 19);
+        assert!(sim.players[0].repair_cd > 10.0);
+        assert!(sim.apply_action(PlayerId::P1, PlayerAction::RepairBase).is_err());
+
+        // Trigger wave 1 and step to spawn supply drops, then collect one
+        sim.trigger_next_wave();
+        sim.drop_spawn_timer = 0.05;
+        for _ in 0..10 {
+            sim.step(1.0 / 60.0);
+        }
+        let drop_id = sim
+            .supply_drops
+            .iter()
+            .find(|d| d.arena == PlayerId::P1)
+            .expect("SupplyDrop should spawn for living player")
+            .id;
+        assert!(sim
+            .apply_action(PlayerId::P1, PlayerAction::CollectDrop { drop_id })
+            .is_ok());
+        assert!(!sim.supply_drops.iter().any(|d| d.id == drop_id));
     }
 }
