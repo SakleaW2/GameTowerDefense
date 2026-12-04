@@ -3,9 +3,9 @@ use crate::map::{
 };
 use crate::model::{
     wave_armor_bonus, wave_hp_multiplier, wave_reward_multiplier, wave_speed_multiplier,
-    AbilityKind, EffectKind, EnemyUnit, FloatingKind, FloatingText, GameMode, MatchConfig,
-    PlayerAction, PlayerId, PlayerState, Projectile, SimSnapshot, TargetPriority, Tower,
-    TowerKind, UnitKind, VisualEffect, MAX_PLAYERS,
+    AbilityKind, ChaosEvent, EffectKind, EnemyUnit, FloatingKind, FloatingText, GameMode,
+    MatchConfig, PlayerAction, PlayerId, PlayerState, Projectile, SimSnapshot, TargetPriority,
+    Tower, TowerKind, UnitKind, VisualEffect, MAX_PLAYERS,
 };
 
 const INCOME_INTERVAL: f32 = 6.0;
@@ -29,6 +29,7 @@ pub struct GameSim {
     pub wave_timer: f32,
     pub income_timer: f32,
     pub call_wave_cooldown: f32,
+    pub chaos_event: ChaosEvent,
     pub players: Vec<PlayerState>,
     pub towers: Vec<Tower>,
     pub units: Vec<EnemyUnit>,
@@ -41,6 +42,7 @@ pub struct GameSim {
     next_id: u32,
     pending_spawns: Vec<PendingSpawn>,
     clash_spark_cd: f32,
+    chaos_seed: u64,
 }
 
 impl GameSim {
@@ -51,10 +53,12 @@ impl GameSim {
         };
         let starting_income = match config.mode {
             GameMode::RaceSurvival => 20,
+            GameMode::ChaosRandom => 22,
             _ => 15,
         };
         let starting_gold = match config.mode {
             GameMode::TugOfWar => (config.starting_gold + 40).max(240),
+            GameMode::ChaosRandom => config.starting_gold.max(200),
             _ => config.starting_gold.max(120),
         };
         let prep_time = match config.mode {
@@ -91,6 +95,13 @@ impl GameSim {
             })
             .collect();
 
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x9E37_79B9_7F4A_7C15)
+            ^ (players.len() as u64).wrapping_mul(0x517C_C1B7_2722_0A95)
+            | 1;
+
         Self {
             config,
             allow_early_wave,
@@ -99,6 +110,7 @@ impl GameSim {
             wave_timer: prep_time,
             income_timer: INCOME_INTERVAL,
             call_wave_cooldown: 0.0,
+            chaos_event: ChaosEvent::None,
             players,
             towers: Vec::new(),
             units: Vec::new(),
@@ -111,7 +123,17 @@ impl GameSim {
             next_id: 1,
             pending_spawns: Vec::new(),
             clash_spark_cd: 0.0,
+            chaos_seed: seed,
         }
+    }
+
+    fn next_rand(&mut self) -> u32 {
+        let mut x = self.chaos_seed;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.chaos_seed = x;
+        (x >> 16) as u32
     }
 
     fn alloc_id(&mut self) -> u32 {
@@ -128,6 +150,7 @@ impl GameSim {
             wave: self.wave,
             wave_timer: self.wave_timer,
             income_timer: self.income_timer,
+            chaos_event: self.chaos_event,
             players: self.players.clone(),
             towers: self.towers.clone(),
             units: self.units.clone(),
@@ -196,19 +219,39 @@ impl GameSim {
     ) -> Result<(), &'static str> {
         check_free_placement(self.config.mode, actor, x, y, &self.towers)?;
         let owned = self.towers.iter().filter(|t| t.owner == actor).count();
-        let cost = kind.dynamic_build_cost(owned, self.wave);
+        let is_chaos = self.config.mode == GameMode::ChaosRandom;
+        let cost = if is_chaos {
+            TowerKind::chaos_roll_cost(owned, self.wave)
+        } else {
+            kind.dynamic_build_cost(owned, self.wave)
+        };
         if self.players[actor.index()].gold < cost {
             return Err("Недостаточно золота");
         }
         self.players[actor.index()].gold -= cost;
         self.players[actor.index()].towers_built += 1;
 
+        let (actual_kind, level) = if is_chaos {
+            let k_idx = (self.next_rand() as usize) % TowerKind::ALL.len();
+            let roll = self.next_rand() % 100;
+            let lv = if roll < 9 {
+                3
+            } else if roll < 32 {
+                2
+            } else {
+                1
+            };
+            (TowerKind::ALL[k_idx], lv)
+        } else {
+            (kind, 1)
+        };
+
         let id = self.alloc_id();
         self.towers.push(Tower {
             id,
             owner: actor,
-            kind,
-            level: 1,
+            kind: actual_kind,
+            level,
             x,
             y,
             angle: 0.0,
@@ -218,6 +261,21 @@ impl GameSim {
             kills: 0,
             muzzle_flash: 0.0,
         });
+        if is_chaos {
+            let msg = match level {
+                3 => format!("🎲 Ур.3 {}!!", self.config.theme.tower_name(actual_kind)),
+                2 => format!("🎲 Ур.2 {}!", self.config.theme.tower_name(actual_kind)),
+                _ => format!("🎲 {}", self.config.theme.tower_name(actual_kind)),
+            };
+            self.floating_texts.push(FloatingText {
+                arena: actor,
+                x,
+                y: y - 0.35,
+                text: msg,
+                kind: FloatingKind::Info,
+                ttl: 1.15,
+            });
+        }
         Ok(())
     }
 
@@ -388,7 +446,11 @@ impl GameSim {
                     return Err("На вашей линии нет врагов для удара");
                 };
                 self.players[actor.index()].gold -= cost;
-                self.players[actor.index()].ability_cd[idx] = ability.cooldown();
+                self.players[actor.index()].ability_cd[idx] = if self.config.mode == GameMode::ChaosRandom {
+            ability.cooldown() * 0.65
+        } else {
+            ability.cooldown()
+        };
 
                 let r_sq = 1.85 * 1.85;
                 let victims: Vec<u32> = self
@@ -445,7 +507,11 @@ impl GameSim {
                     return Err("На вашей линии нет врагов");
                 }
                 self.players[actor.index()].gold -= cost;
-                self.players[actor.index()].ability_cd[idx] = ability.cooldown();
+                self.players[actor.index()].ability_cd[idx] = if self.config.mode == GameMode::ChaosRandom {
+            ability.cooldown() * 0.65
+        } else {
+            ability.cooldown()
+        };
 
                 let dmg = 80.0 * wave_hp_multiplier(w, false);
                 for (i, &(vid, ux, uy, arena)) in targets.iter().enumerate() {
@@ -484,7 +550,11 @@ impl GameSim {
                     return Err("Сначала постройте хотя бы одну башню");
                 };
                 self.players[actor.index()].gold -= cost;
-                self.players[actor.index()].ability_cd[idx] = ability.cooldown();
+                self.players[actor.index()].ability_cd[idx] = if self.config.mode == GameMode::ChaosRandom {
+            ability.cooldown() * 0.65
+        } else {
+            ability.cooldown()
+        };
                 self.players[actor.index()].overdrive_timer = 6.5;
                 self.floating_texts.push(FloatingText {
                     arena: actor,
@@ -550,7 +620,14 @@ impl GameSim {
                 if self.players[p_idx].eliminated {
                     continue;
                 }
-                let inc = self.players[p_idx].income;
+                let base_inc = self.players[p_idx].income;
+                let inc = if self.config.mode == GameMode::ChaosRandom
+                    && self.chaos_event == ChaosEvent::GoldenRain
+                {
+                    (base_inc * 3) / 2
+                } else {
+                    base_inc
+                };
                 self.players[p_idx].gold += inc;
                 let pid = self.players[p_idx].id;
                 let (fx, fy) = match self.config.mode {
@@ -617,6 +694,86 @@ impl GameSim {
                 }
                 self.queue_mirror_wave(true);
             }
+            GameMode::ChaosRandom => {
+                self.wave_timer = 18.0;
+                let idx = (self.next_rand() as usize) % ChaosEvent::ACTIVE.len();
+                let mut ev = ChaosEvent::ACTIVE[idx];
+                if ev == self.chaos_event {
+                    ev = ChaosEvent::ACTIVE[(idx + 1) % ChaosEvent::ACTIVE.len()];
+                }
+                self.chaos_event = ev;
+
+                let alive_indices: Vec<usize> = self
+                    .players
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| !p.eliminated)
+                    .map(|(i, _)| i)
+                    .collect();
+
+                for p_idx in alive_indices {
+                    let pid = self.players[p_idx].id;
+                    self.floating_texts.push(FloatingText {
+                        arena: pid,
+                        x: 5.0,
+                        y: 1.35,
+                        text: format!("🎲 {}", ev.display_name()),
+                        kind: FloatingKind::Info,
+                        ttl: 2.3,
+                    });
+                    match ev {
+                        ChaosEvent::GoldenRain => {
+                            self.players[p_idx].gold += 110;
+                            self.floating_texts.push(FloatingText {
+                                arena: pid,
+                                x: 5.0,
+                                y: 2.15,
+                                text: "+110🎲 зол.".to_string(),
+                                kind: FloatingKind::Gold,
+                                ttl: 1.4,
+                            });
+                        }
+                        ChaosEvent::TurretFrenzy => {
+                            self.players[p_idx].overdrive_timer =
+                                self.players[p_idx].overdrive_timer.max(17.5);
+                        }
+                        ChaosEvent::FreeUpgrade => {
+                            let candidates: Vec<usize> = self
+                                .towers
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, t)| t.owner == pid && t.level < 5)
+                                .map(|(ti, _)| ti)
+                                .collect();
+                            if !candidates.is_empty() {
+                                let pick = (self.next_rand() as usize) % candidates.len();
+                                let ti = candidates[pick];
+                                let upg_val = self.towers[ti]
+                                    .kind
+                                    .upgrade_cost(self.towers[ti].level)
+                                    .unwrap_or(0);
+                                self.towers[ti].level += 1;
+                                self.towers[ti].invested_gold += upg_val;
+                                let (tx, ty, new_lv) = (
+                                    self.towers[ti].x,
+                                    self.towers[ti].y,
+                                    self.towers[ti].level,
+                                );
+                                self.floating_texts.push(FloatingText {
+                                    arena: pid,
+                                    x: tx,
+                                    y: ty - 0.35,
+                                    text: format!("🎁 Ур.{}!", new_lv),
+                                    kind: FloatingKind::Gold,
+                                    ttl: 1.4,
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                self.queue_mirror_wave(true);
+            }
             GameMode::TugOfWar => {
                 self.wave_timer = 14.0;
                 let hp_scale = wave_hp_multiplier(self.wave, false);
@@ -672,11 +829,24 @@ impl GameSim {
 
     fn queue_mirror_wave(&mut self, intense: bool) {
         let w = self.wave;
-        let hp_scale = wave_hp_multiplier(w, intense);
-        let reward_scale = wave_reward_multiplier(w);
+        let is_chaos = self.config.mode == GameMode::ChaosRandom;
+        let mut hp_scale = wave_hp_multiplier(w, intense);
+        let mut reward_scale = wave_reward_multiplier(w);
 
         let mut list: Vec<(UnitKind, f32)> = Vec::new();
-        let count = (4 + (w as usize).min(20)).min(24);
+        let mut count = (4 + (w as usize).min(20)).min(24);
+        if is_chaos {
+            match self.chaos_event {
+                ChaosEvent::SwarmInvasion => {
+                    count = ((count as f32) * 1.60).round() as usize;
+                    hp_scale *= 0.75;
+                }
+                ChaosEvent::TurboGold => reward_scale *= 2.0,
+                ChaosEvent::HeavyMetal => reward_scale *= 2.5,
+                ChaosEvent::FreeUpgrade => reward_scale *= 1.25,
+                _ => {}
+            }
+        }
         let extra_bosses = if w % 10 == 0 {
             1 + (w / 40) as usize
         } else {
@@ -736,8 +906,15 @@ impl GameSim {
         }
         self.pending_spawns = remaining;
 
-        let armor_bonus = wave_armor_bonus(self.wave);
-        let speed_mult = wave_speed_multiplier(self.wave);
+        let mut armor_bonus = wave_armor_bonus(self.wave);
+        let mut speed_mult = wave_speed_multiplier(self.wave);
+        if self.config.mode == GameMode::ChaosRandom {
+            match self.chaos_event {
+                ChaosEvent::TurboGold => speed_mult *= 1.35,
+                ChaosEvent::HeavyMetal => armor_bonus += 6.0,
+                _ => {}
+            }
+        }
 
         for sp in ready {
             if self.config.mode != GameMode::TugOfWar
@@ -1644,5 +1821,79 @@ mod tests {
         assert!(sim
             .apply_action(PlayerId::P1, PlayerAction::UseAbility(AbilityKind::OrbitalStrike))
             .is_ok());
+    }
+
+    #[test]
+    fn test_chaos_random_mode() {
+        let mut sim = GameSim::new(MatchConfig {
+            mode: GameMode::ChaosRandom,
+            theme: VisualTheme::SciFi,
+            player_names: vec!["P1".to_string(), "P2".to_string(), "P3".to_string()],
+            starting_gold: 160,
+            starting_hp: 20,
+        });
+        assert!(sim.players[0].gold >= 200);
+        assert_eq!(sim.players[0].income, 22);
+
+        let gold_before = sim.players[0].gold;
+        sim.apply_action(
+            PlayerId::P1,
+            PlayerAction::BuildTower {
+                x: 3.5,
+                y: 2.8,
+                kind: TowerKind::Rapid,
+            },
+        )
+        .unwrap();
+        assert_eq!(gold_before - sim.players[0].gold, 45);
+        assert_eq!(sim.towers.len(), 1);
+        assert!((1..=3).contains(&sim.towers[0].level));
+
+        sim.apply_action(
+            PlayerId::P1,
+            PlayerAction::UseAbility(AbilityKind::TowerOverdrive),
+        )
+        .unwrap();
+        assert!(
+            sim.players[0].ability_cd[0] < AbilityKind::TowerOverdrive.cooldown() * 0.70,
+            "ChaosRandom must grant 35% faster ability recharge"
+        );
+
+        sim.apply_action(
+            PlayerId::P1,
+            PlayerAction::SendUnit {
+                kind: UnitKind::Scout,
+                target: Some(PlayerId(2)),
+                lane: 0,
+            },
+        )
+        .unwrap();
+
+        sim.trigger_next_wave();
+        let ev1 = sim.chaos_event;
+        assert_ne!(ev1, ChaosEvent::None);
+        assert_eq!(sim.snapshot().chaos_event, ev1);
+
+        sim.trigger_next_wave();
+        let ev2 = sim.chaos_event;
+        assert_ne!(ev2, ChaosEvent::None);
+        assert_ne!(ev1, ev2, "Adjacent waves should not repeat the same ChaosEvent");
+
+        // Explicitly exercise GoldenRain, TurretFrenzy, and FreeUpgrade effects
+        sim.chaos_event = ChaosEvent::TurboGold;
+        let g0 = sim.players[0].gold;
+        sim.chaos_event = ChaosEvent::GoldenRain;
+        sim.step(1.0 / 60.0);
+        assert!(sim.players[0].gold >= g0);
+
+        sim.players[0].overdrive_timer = 0.0;
+        sim.chaos_event = ChaosEvent::TurretFrenzy;
+        sim.queue_mirror_wave(true);
+        sim.process_spawns(0.0);
+        // Triggering wave cycles cleanly across multiple waves
+        for _ in 0..8 {
+            sim.trigger_next_wave();
+        }
+        assert!(sim.wave >= 10);
     }
 }

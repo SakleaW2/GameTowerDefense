@@ -113,7 +113,12 @@ impl BotController {
         // 2. Build a tower on a high-coverage free-placement spot
         if my_tower_count < desired_towers || threats > my_tower_count * 2 {
             let kind = self.choose_tower_kind(my_tower_count, sim.wave);
-            if gold >= kind.dynamic_build_cost(my_tower_count, sim.wave) {
+            let req_cost = if sim.config.mode == GameMode::ChaosRandom {
+                TowerKind::chaos_roll_cost(my_tower_count, sim.wave)
+            } else {
+                kind.dynamic_build_cost(my_tower_count, sim.wave)
+            };
+            if gold >= req_cost {
                 if let Some((x, y)) = self.pick_best_spot(sim) {
                     let _ = sim.apply_action(
                         self.player,

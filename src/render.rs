@@ -55,7 +55,7 @@ impl ArenaTransform {
         let count = sim.players.len().clamp(1, MAX_PLAYERS);
 
         match sim.mode {
-            GameMode::PvpSend | GameMode::RaceSurvival => {
+            GameMode::PvpSend | GameMode::RaceSurvival | GameMode::ChaosRandom => {
                 let inner = rect.shrink2(Vec2::new(12.0, 8.0));
                 let local_idx = if local_player.index() < count {
                     local_player.index()
@@ -336,7 +336,7 @@ pub fn draw_battlefield(
                 Color32::from_rgba_unmultiplied(local_col.r(), local_col.g(), local_col.b(), 65),
             ),
         );
-        let left_title = if sim.mode == GameMode::PvpSend {
+        let left_title = if matches!(sim.mode, GameMode::PvpSend | GameMode::ChaosRandom) {
             format!(
                 "НАБЛЮДЕНИЕ • СОПЕРНИКИ ({}) — клик по полю выберет цель",
                 sim.players.len().saturating_sub(1)
@@ -365,12 +365,12 @@ pub fn draw_battlefield(
 
     // 1. Draw Map Boards & Rich Continuous Terrain (no grid!)
     match sim.mode {
-        GameMode::PvpSend | GameMode::RaceSurvival => {
+        GameMode::PvpSend | GameMode::RaceSurvival | GameMode::ChaosRandom => {
             for p_state in &sim.players {
                 let is_local = p_state.id == xf.local_player;
                 let is_target = !is_local && input.target_opponent == Some(p_state.id);
                 let is_hovered_opp = !is_local
-                    && sim.mode == GameMode::PvpSend
+                    && matches!(sim.mode, GameMode::PvpSend | GameMode::ChaosRandom)
                     && input.active_build.is_none()
                     && hovered_world.map_or(false, |(id, _, _)| id == p_state.id);
                 draw_dual_board(
@@ -548,7 +548,11 @@ pub fn draw_battlefield(
         let center = xf.world_to_screen(h_owner, wx, wy);
         let footprint_r = TOWER_RADIUS * tile;
         let owned_count = sim.towers.iter().filter(|t| t.owner == xf.local_player).count();
-        let req_cost = build_kind.dynamic_build_cost(owned_count, sim.wave.max(1));
+        let req_cost = if sim.mode == GameMode::ChaosRandom {
+            TowerKind::chaos_roll_cost(owned_count, sim.wave.max(1))
+        } else {
+            build_kind.dynamic_build_cost(owned_count, sim.wave.max(1))
+        };
         let affordable = input.local_gold >= req_cost;
         let placement_res = if h_owner != xf.local_player {
             Err("Территория соперника!")
@@ -608,18 +612,28 @@ pub fn draw_battlefield(
                 Color32::from_rgb(252, 165, 165),
             );
         } else if !affordable {
+            let lbl = if sim.mode == GameMode::ChaosRandom {
+                format!("🎲 Нужно {} зол.", req_cost)
+            } else {
+                format!("Нужно {} зол.", req_cost)
+            };
             painter.text(
                 center - Vec2::new(0.0, footprint_r + 12.0),
                 Align2::CENTER_CENTER,
-                format!("Нужно {} зол.", req_cost),
+                lbl,
                 FontId::proportional(11.5),
                 Color32::from_rgb(252, 165, 165),
             );
         } else {
+            let lbl = if sim.mode == GameMode::ChaosRandom {
+                format!("🎲 {} зол.", req_cost)
+            } else {
+                format!("{} зол.", req_cost)
+            };
             painter.text(
                 center - Vec2::new(0.0, footprint_r + 12.0),
                 Align2::CENTER_CENTER,
-                format!("{} зол.", req_cost),
+                lbl,
                 FontId::proportional(11.5),
                 Color32::from_rgb(134, 239, 172),
             );
@@ -630,7 +644,7 @@ pub fn draw_battlefield(
     if response.clicked() {
         if let Some((owner, wx, wy)) = hovered_world {
             if owner != xf.local_player
-                && sim.mode == GameMode::PvpSend
+                && matches!(sim.mode, GameMode::PvpSend | GameMode::ChaosRandom)
                 && input.active_build.is_none()
             {
                 let is_alive = sim

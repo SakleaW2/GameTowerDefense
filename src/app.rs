@@ -10,8 +10,8 @@ use eframe::egui::{
 use crate::assets::GameAssets;
 use crate::bot::BotController;
 use crate::model::{
-    wave_armor_bonus, wave_hp_multiplier, AbilityKind, BotDifficulty, GameMode, MatchConfig,
-    PlayerAction, PlayerId, SimSnapshot, TowerKind, UnitKind, MAX_PLAYERS,
+    wave_armor_bonus, wave_hp_multiplier, AbilityKind, BotDifficulty, ChaosEvent, GameMode,
+    MatchConfig, PlayerAction, PlayerId, SimSnapshot, TowerKind, UnitKind, MAX_PLAYERS,
 };
 use crate::neon_ui::{
     draw_animated_neon_backdrop, draw_corner_brackets, draw_perimeter_comet, draw_radar_scanner,
@@ -1026,7 +1026,7 @@ impl BastionApp {
                                                 );
                                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                                     ui.label(
-                                                        RichText::new("2–10 игроков • 3 режима • Drag & Drop")
+                                                        RichText::new("2–10 игроков • 4 режима • Drag & Drop")
                                                             .size(12.0)
                                                             .color(NEON_CYAN),
                                                     );
@@ -2138,44 +2138,58 @@ impl BastionApp {
 
     fn ui_mode_and_theme_picker(&mut self, ui: &mut egui::Ui, editable: bool) {
         let t = self.ui_time;
-        // 1. Game Mode (all 3)
+        // 1. Game Mode (all 4 in a 2x2 grid)
         neon_card(ui, t, NEON_CYAN, false, 12.0, |ui| {
-            ui.label(RichText::new("Режим игры:").size(15.5).strong());
+            ui.label(RichText::new("Режим игры (4 режима):").size(15.5).strong());
             ui.add_space(6.0);
-            ui.columns(3, |cols| {
-                for (idx, mode) in GameMode::ALL.iter().enumerate() {
-                    let selected = self.draft_mode == *mode;
-                    let fill = if selected {
-                        Color32::from_rgb(12, 68, 108)
-                    } else {
-                        Color32::from_rgb(18, 26, 44)
-                    };
-                    let stroke = if selected {
-                        Stroke::new(2.2_f32, NEON_CYAN)
-                    } else {
-                        Stroke::new(1.0_f32, Color32::from_rgb(45, 65, 96))
-                    };
-                    let resp = egui::Frame::none()
-                        .fill(fill)
-                        .stroke(stroke)
-                        .rounding(8.0)
-                        .inner_margin(10.0)
-                        .show(&mut cols[idx], |ui| {
-                            ui.set_min_height(78.0);
-                            ui.label(RichText::new(mode.display_name()).size(14.0).strong());
-                            ui.add_space(4.0);
-                            ui.label(
-                                RichText::new(mode.short_desc())
-                                    .size(12.0)
-                                    .color(Color32::from_rgb(203, 213, 225)),
-                            );
-                        })
-                        .response;
-                    if editable && resp.interact(egui::Sense::click()).clicked() {
-                        self.draft_mode = *mode;
-                    }
+            for (r_idx, chunk) in GameMode::ALL.chunks(2).enumerate() {
+                if r_idx > 0 {
+                    ui.add_space(6.0);
                 }
-            });
+                ui.columns(2, |cols| {
+                    for (idx, mode) in chunk.iter().enumerate() {
+                        let selected = self.draft_mode == *mode;
+                        let accent = if *mode == GameMode::ChaosRandom {
+                            NEON_MAGENTA
+                        } else {
+                            NEON_CYAN
+                        };
+                        let fill = if selected {
+                            if *mode == GameMode::ChaosRandom {
+                                Color32::from_rgb(56, 20, 74)
+                            } else {
+                                Color32::from_rgb(12, 68, 108)
+                            }
+                        } else {
+                            Color32::from_rgb(18, 26, 44)
+                        };
+                        let stroke = if selected {
+                            Stroke::new(2.2_f32, accent)
+                        } else {
+                            Stroke::new(1.0_f32, Color32::from_rgb(45, 65, 96))
+                        };
+                        let resp = egui::Frame::none()
+                            .fill(fill)
+                            .stroke(stroke)
+                            .rounding(8.0)
+                            .inner_margin(10.0)
+                            .show(&mut cols[idx], |ui| {
+                                ui.set_min_height(66.0);
+                                ui.label(RichText::new(mode.display_name()).size(14.0).strong());
+                                ui.add_space(3.0);
+                                ui.label(
+                                    RichText::new(mode.short_desc())
+                                        .size(12.0)
+                                        .color(Color32::from_rgb(203, 213, 225)),
+                                );
+                            })
+                            .response;
+                        if editable && resp.interact(egui::Sense::click()).clicked() {
+                            self.draft_mode = *mode;
+                        }
+                    }
+                });
+            }
         });
 
         ui.add_space(10.0);
@@ -2465,6 +2479,16 @@ impl BastionApp {
                                                     .color(NEON_CYAN),
                                                 );
                                             }
+                                            if snap.mode == GameMode::ChaosRandom
+                                                && snap.chaos_event != ChaosEvent::None
+                                            {
+                                                ui.label(
+                                                    RichText::new(snap.chaos_event.display_name())
+                                                        .size(11.0)
+                                                        .strong()
+                                                        .color(NEON_MAGENTA),
+                                                );
+                                            }
                                             if (is_solo || snap.mode == GameMode::RaceSurvival)
                                                 && snap.wave_timer > 1.8
                                                 && !is_paused
@@ -2497,6 +2521,7 @@ impl BastionApp {
                                             let wave_period = match snap.mode {
                                                 GameMode::TugOfWar => 14.0,
                                                 GameMode::RaceSurvival => 19.0,
+                                                GameMode::ChaosRandom => 18.0,
                                                 GameMode::PvpSend => 20.0,
                                             };
                                             let w_frac =
@@ -2534,7 +2559,8 @@ impl BastionApp {
                                     opp.id.color(),
                                     pal.gold_color,
                                     false,
-                                    snap.mode == GameMode::PvpSend && snap.players.len() > 2,
+                                    matches!(snap.mode, GameMode::PvpSend | GameMode::ChaosRandom)
+                                        && snap.players.len() > 2,
                                     t_ui,
                                 );
                             }
@@ -2655,20 +2681,34 @@ impl BastionApp {
                         Vec2::new(left_w, 120.0),
                         Layout::top_down(Align::LEFT),
                         |ui| {
+                            let owned_count = snap.towers.iter().filter(|t| t.owner == local_player).count();
+                            let cur_w = snap.wave.max(1);
+                            let is_chaos = snap.mode == GameMode::ChaosRandom;
+                            let chaos_cost = TowerKind::chaos_roll_cost(owned_count, cur_w);
                             ui.label(
-                                RichText::new("СТРОИТЬ БАШНИ [1-4]  (Клик или перетащите на карту)")
-                                    .size(11.5)
-                                    .strong()
-                                    .color(NEON_CYAN),
+                                RichText::new(if is_chaos {
+                                    format!(
+                                        "🎲 ХАОС-РУЛЕТКА [1-4]: случайная башня ({} зол.)",
+                                        chaos_cost
+                                    )
+                                } else {
+                                    "СТРОИТЬ БАШНИ [1-4]  (Клик или перетащите на карту)"
+                                        .to_string()
+                                })
+                                .size(11.5)
+                                .strong()
+                                .color(if is_chaos { NEON_MAGENTA } else { NEON_CYAN }),
                             );
                             ui.add_space(4.0);
                             let card_w = ((left_w - 18.0) / 4.0).floor().max(76.0);
-                            let owned_count = snap.towers.iter().filter(|t| t.owner == local_player).count();
-                            let cur_w = snap.wave.max(1);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 5.0;
                                 for kind in TowerKind::ALL {
-                                    let cost = kind.dynamic_build_cost(owned_count, cur_w);
+                                    let cost = if is_chaos {
+                                        chaos_cost
+                                    } else {
+                                        kind.dynamic_build_cost(owned_count, cur_w)
+                                    };
                                     let selected = self.selected_build == Some(kind) || self.dragging_build == Some(kind);
                                     let can_afford = my_gold >= cost;
                                     let tcol = pal.tower_colors[kind.index()];
@@ -2715,8 +2755,18 @@ impl BastionApp {
                                                         .fit_to_exact_size(Vec2::splat(38.0))
                                                         .tint(tint),
                                                 );
+                                                let title_lbl = if is_chaos {
+                                                    "🎲 Случайная"
+                                                } else {
+                                                    snap.theme.tower_name(kind)
+                                                };
+                                                let cost_lbl = if is_chaos {
+                                                    format!("🎲 {} зол.", cost)
+                                                } else {
+                                                    format!("{} зол.", cost)
+                                                };
                                                 ui.label(
-                                                    RichText::new(snap.theme.tower_name(kind))
+                                                    RichText::new(title_lbl)
                                                         .size(10.5)
                                                         .strong()
                                                         .color(if can_afford {
@@ -2726,7 +2776,7 @@ impl BastionApp {
                                                         }),
                                                 );
                                                 ui.label(
-                                                    RichText::new(format!("{} зол.", cost))
+                                                    RichText::new(cost_lbl)
                                                         .size(11.0)
                                                         .strong()
                                                         .color(if can_afford {
@@ -2739,15 +2789,22 @@ impl BastionApp {
                                         })
                                         .response
                                         .interact(egui::Sense::click_and_drag())
-                                        .on_hover_text(format!(
-                                            "{} ({})\nЦена: {} золота\nУрон: {:.0} | Интервал: {:.2}с | Дальность: {:.1}\nПеретащите на карту или выберите кликом!",
-                                            snap.theme.tower_name(kind),
-                                            kind.role_tag(),
-                                            cost,
-                                            st.damage,
-                                            st.fire_interval,
-                                            st.range
-                                        ));
+                                        .on_hover_text(if is_chaos {
+                                            format!(
+                                                "🎲 Хаос-рулетка — {} золота\nПостроит СЛУЧАЙНЫЙ тип башни с шансом на Ур.2 (23%) или Ур.3 (9%)!\nПеретащите на карту или выберите кликом.",
+                                                cost
+                                            )
+                                        } else {
+                                            format!(
+                                                "{} ({})\nЦена: {} золота\nУрон: {:.0} | Интервал: {:.2}с | Дальность: {:.1}\nПеретащите на карту или выберите кликом!",
+                                                snap.theme.tower_name(kind),
+                                                kind.role_tag(),
+                                                cost,
+                                                st.damage,
+                                                st.fire_interval,
+                                                st.range
+                                            )
+                                        });
                                     if card_resp.drag_started() {
                                         self.dragging_build = Some(kind);
                                         self.selected_tower_id = None;
@@ -3790,6 +3847,7 @@ impl BastionApp {
                 ui.label("• Навыки командира: [Z] Орбитальный удар, [C] Крио-импульс (-68% скор.), [V] Форсаж башен (2x скорострельность).");
                 ui.label("• [Q] [W] [E] [R] [F] — отправка юнитов  |  [Space] / «⏩ Волна» — досрочный вызов волны (+бонус золота).");
                 ui.label("• [P] / [Esc] — Пауза  |  [1x/2x/3x] — ускорение в Соло  |  Каждая новая башня удорожает следующую (+9%).");
+                ui.label("• Режим «🎲 Хаос-Рулетка»: случайные дешёвые башни (шанс Ур.2–3), −35% к КД навыков и хаос-события каждой волны.");
             });
         self.show_help = open;
     }

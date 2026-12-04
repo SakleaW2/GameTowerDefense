@@ -42,13 +42,15 @@ pub enum GameMode {
     PvpSend,
     RaceSurvival,
     TugOfWar,
+    ChaosRandom,
 }
 
 impl GameMode {
-    pub const ALL: [GameMode; 3] = [
+    pub const ALL: [GameMode; 4] = [
         GameMode::PvpSend,
         GameMode::RaceSurvival,
         GameMode::TugOfWar,
+        GameMode::ChaosRandom,
     ];
 
     pub fn display_name(self) -> &'static str {
@@ -56,6 +58,7 @@ impl GameMode {
             GameMode::PvpSend => "PvP: Отправка волн",
             GameMode::RaceSurvival => "Выживание наперегонки",
             GameMode::TugOfWar => "Встречный штурм (2 линии)",
+            GameMode::ChaosRandom => "Хаос-Рулетка",
         }
     }
 
@@ -65,11 +68,48 @@ impl GameMode {
                 "Два поля рядом: строй башни и отправляй врагов сопернику, повышая свой доход!"
             }
             GameMode::RaceSurvival => {
-                "Одинаковые нарастающие волны для обоих игроков — победит лучшая защита!"
+                "Одинаковые нарастающие волны для всех игроков — победит лучшая защита!"
             }
             GameMode::TugOfWar => {
-                "Общая карта с 2 линиями: башни защищают базу, а твои отряды бьются и ломают цитадель врага!"
+                "Общая карта с 2 линиями: башни защищают базу, а отряды бьются в центре и атакуют цитадель!"
             }
+            GameMode::ChaosRandom => {
+                "Случайные башни со скидкой (шанс сразу Ур.2–3!), безумные мутации волн и PvP-атаки до 10 игроков!"
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ChaosEvent {
+    None,
+    TurboGold,
+    GoldenRain,
+    TurretFrenzy,
+    SwarmInvasion,
+    FreeUpgrade,
+    HeavyMetal,
+}
+
+impl ChaosEvent {
+    pub const ACTIVE: [ChaosEvent; 6] = [
+        ChaosEvent::TurboGold,
+        ChaosEvent::GoldenRain,
+        ChaosEvent::TurretFrenzy,
+        ChaosEvent::SwarmInvasion,
+        ChaosEvent::FreeUpgrade,
+        ChaosEvent::HeavyMetal,
+    ];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            ChaosEvent::None => "Подготовка...",
+            ChaosEvent::TurboGold => "⚡ Турбо-волны (2x золото)",
+            ChaosEvent::GoldenRain => "💰 Золотой дождь (+110 зол.)",
+            ChaosEvent::TurretFrenzy => "🔥 Безумие турелей (2x скор.)",
+            ChaosEvent::SwarmInvasion => "👾 Рой-вторжение (+60% врагов)",
+            ChaosEvent::FreeUpgrade => "🎲 Бесплатный апгрейд башен!",
+            ChaosEvent::HeavyMetal => "🛡 Броне-раш (2.5x награда)",
         }
     }
 }
@@ -160,6 +200,14 @@ impl TowerKind {
         let wave_mult = 1.0 + ((wave.saturating_sub(1) as f32) * 0.01).min(0.45);
         let raw = base * count_mult * wave_mult;
         (((raw / 5.0).round() as i32) * 5).max(self.build_cost())
+    }
+
+    pub fn chaos_roll_cost(owned_towers: usize, wave: u32) -> i32 {
+        let base = 45.0_f32;
+        let count_mult = 1.0 + (owned_towers as f32) * 0.07;
+        let wave_mult = 1.0 + ((wave.saturating_sub(1) as f32) * 0.01).min(0.40);
+        let raw = base * count_mult * wave_mult;
+        (((raw / 5.0).round() as i32) * 5).max(45)
     }
 
     pub fn stats(self, level: u8) -> TowerStats {
@@ -855,6 +903,7 @@ pub struct SimSnapshot {
     pub wave: u32,
     pub wave_timer: f32,
     pub income_timer: f32,
+    pub chaos_event: ChaosEvent,
     pub players: Vec<PlayerState>,
     pub towers: Vec<Tower>,
     pub units: Vec<EnemyUnit>,

@@ -105,7 +105,7 @@ pub fn dist_to_polyline(px: f32, py: f32, pts: &[(f32, f32)]) -> f32 {
 
 pub fn dist_to_roads(mode: GameMode, owner: PlayerId, x: f32, y: f32) -> f32 {
     match mode {
-        GameMode::PvpSend | GameMode::RaceSurvival => {
+        GameMode::PvpSend | GameMode::RaceSurvival | GameMode::ChaosRandom => {
             let pts = dual_waypoints(owner);
             dist_to_polyline(x, y, &pts)
         }
@@ -133,7 +133,7 @@ pub fn check_free_placement(
     }
 
     match mode {
-        GameMode::PvpSend | GameMode::RaceSurvival => {
+        GameMode::PvpSend | GameMode::RaceSurvival | GameMode::ChaosRandom => {
             if x < 0.42 || x > DUAL_COLS as f32 - 0.42 || y < 0.42 || y > DUAL_ROWS as f32 - 0.42 {
                 return Err("Выход за границы вашей арены");
             }
