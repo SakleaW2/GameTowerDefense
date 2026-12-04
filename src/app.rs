@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use eframe::egui::{
@@ -9,6 +9,7 @@ use eframe::egui::{
 
 use crate::assets::GameAssets;
 use crate::bot::BotController;
+use crate::math3d::Camera3D;
 use crate::model::{
     base_repair_cost, econ_upgrade_cost, wave_armor_bonus, wave_hp_multiplier, AbilityKind,
     BotDifficulty, ChaosEvent, GameMode, MapLayout, MatchConfig, PlayerAction, PlayerId,
@@ -25,6 +26,7 @@ use crate::net::{
     LobbyStateView, NetPacket, DEFAULT_TCP_PORT,
 };
 use crate::render::{draw_battlefield, CanvasInput};
+use crate::render3d::GlRenderer3D;
 use crate::sim::GameSim;
 use crate::theme::VisualTheme;
 
@@ -92,6 +94,8 @@ pub struct BastionApp {
 
     // Active Match
     match_driver: Option<MatchDriver>,
+    gl_renderer: Option<Arc<Mutex<GlRenderer3D>>>,
+    camera: Camera3D,
     sim_accum: f32,
     ui_time: f32,
     selected_build: Option<TowerKind>,
@@ -110,8 +114,15 @@ impl BastionApp {
         let assets = GameAssets::load(&cc.egui_ctx);
         let local_ip = detect_local_ip();
         let default_name = default_player_name();
+        let gl_renderer = cc
+            .gl
+            .as_ref()
+            .and_then(|gl| GlRenderer3D::new(gl).ok())
+            .map(|r| Arc::new(Mutex::new(r)));
         Self {
             assets,
+            gl_renderer,
+            camera: Camera3D::default_dual(),
             screen: AppScreen::MainMenu,
             player_name: default_name.clone(),
             show_help: false,
@@ -203,6 +214,7 @@ impl BastionApp {
             speed: 1.0,
         });
         self.sim_accum = 0.0;
+        self.camera.reset(self.draft_mode == GameMode::TugOfWar);
         self.selected_build = None;
         self.dragging_build = None;
         self.selected_tower_id = None;
@@ -394,6 +406,7 @@ impl BastionApp {
             snap_accum_ticks: 0,
         });
         self.sim_accum = 0.0;
+        self.camera.reset(self.draft_mode == GameMode::TugOfWar);
         self.selected_build = None;
         self.dragging_build = None;
         self.selected_tower_id = None;
@@ -607,6 +620,7 @@ impl BastionApp {
                     .find(|p| p.id != local_p && !p.eliminated)
                     .map(|p| p.id);
                 self.target_opponent = first_opp;
+                self.camera.reset(snap.mode == GameMode::TugOfWar);
                 self.match_driver = Some(MatchDriver::LanGuest {
                     net,
                     local_player: local_p,
@@ -957,6 +971,14 @@ impl eframe::App for BastionApp {
         // Smooth 60 FPS neon animation across all screens
         ctx.request_repaint();
     }
+
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        if let (Some(gl), Some(rc)) = (gl, self.gl_renderer.take()) {
+            if let Ok(r) = rc.lock() {
+                r.destroy(gl);
+            }
+        }
+    }
 }
 
 impl BastionApp {
@@ -1037,7 +1059,7 @@ impl BastionApp {
                                                 );
                                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                                     ui.label(
-                                                        RichText::new("2–10 игроков • 4 режима • 3 карты • Аирдропы")
+                                                        RichText::new("3D Арена • 2–10 игроков • 4 режима • 3 карты")
                                                             .size(12.0)
                                                             .color(NEON_CYAN),
                                                     );
@@ -2470,7 +2492,7 @@ impl BastionApp {
 
                 let total_w = ui.available_width();
                 let card_w = (total_w * 0.21).clamp(210.0, 255.0);
-                let btns_w = if is_solo { 286.0 } else { 232.0 };
+                let btns_w = if is_solo { 338.0 } else { 284.0 };
                 let mid_w = (total_w - card_w * 2.0 - btns_w - 28.0).max(250.0);
 
                 ui.horizontal(|ui| {
@@ -2685,6 +2707,18 @@ impl BastionApp {
                                 .clicked()
                             {
                                 self.show_help = !self.show_help;
+                            }
+                            if ui
+                                .add_sized(
+                                    Vec2::new(46.0, 32.0),
+                                    egui::Button::new(RichText::new("🎥").size(14.0).strong())
+                                        .fill(Color32::from_rgb(20, 34, 58))
+                                        .stroke(Stroke::new(1.0_f32, NEON_CYAN)),
+                                )
+                                .on_hover_text("Сбросить ракурс 3D-камеры\n(ПКМ-драг: вращать • Колесо: зум)")
+                                .clicked()
+                            {
+                                self.camera.reset(snap.mode == GameMode::TugOfWar);
                             }
                             if is_solo {
                                 let spd_lbl = if solo_speed > 2.5 {
@@ -3476,8 +3510,18 @@ impl BastionApp {
                         local_gold: my_gold,
                         pointer_pos,
                         ui_time: self.ui_time,
+                        camera: self.camera,
+                        gl_renderer: self.gl_renderer.clone(),
                     },
                 );
+
+                if canvas_out.orbit_delta.length_sq() > 0.0 {
+                    self.camera
+                        .orbit(canvas_out.orbit_delta.x, canvas_out.orbit_delta.y);
+                }
+                if canvas_out.zoom_delta.abs() > 0.01 {
+                    self.camera.zoom(canvas_out.zoom_delta);
+                }
 
                 if !is_paused {
                     if let Some(opp_id) = canvas_out.clicked_opponent {
@@ -4005,6 +4049,7 @@ impl BastionApp {
                 ui.label("• Режим «🎲 Хаос-Рулетка»: случайные дешёвые башни (шанс Ур.2–3), −35% к КД навыков и хаос-события каждой волны.");
                 ui.label("• Бонус-сферы (Аирдропы) на поле: кликните по светящемуся ромбу 🎁 для клада золота, +дохода, Форсажа или +1 HP.");
                 ui.label("• [G] Прокачка дохода (+5 зол./6с)  |  [H] Ремонт/щит Цитадели (+2 HP)  |  3 маршрута карт на выбор в меню/лобби.");
+                ui.label("• 3D-камера арены: зажмите ПКМ или среднюю кнопку для вращения, колесо мыши для приближения, «🎥» для сброса.");
             });
         self.show_help = open;
     }

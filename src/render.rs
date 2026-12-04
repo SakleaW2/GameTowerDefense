@@ -1,6 +1,9 @@
+use std::sync::{Arc, Mutex};
+
 use eframe::egui::epaint::{Mesh, Vertex};
 use eframe::egui::{
-    self, Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, TextureHandle, Vec2,
+    self, Align2, Color32, FontId, Painter, PointerButton, Pos2, Rect, Sense, Shape, Stroke,
+    TextureHandle, Vec2,
 };
 
 use crate::assets::GameAssets;
@@ -8,11 +11,13 @@ use crate::map::{
     check_free_placement, dist_to_roads, dual_waypoints, sample_path, tug_waypoints, DUAL_COLS,
     DUAL_ROWS, ROAD_CLEARANCE, TOWER_MIN_SPACING, TOWER_RADIUS, TUG_COLS, TUG_ROWS,
 };
+use crate::math3d::{Camera3D, Vec3};
 use crate::model::{
     DropKind, EffectKind, EnemyUnit, FloatingKind, GameMode, MapLayout, PlayerId, SimSnapshot,
     SupplyDrop, Tower, TowerKind, MAX_PLAYERS,
 };
 use crate::neon_ui::{draw_corner_brackets, draw_perimeter_comet, NEON_AMBER};
+use crate::render3d::{build_arena_scene_3d, GlRenderer3D};
 use crate::theme::{ThemePalette, VisualTheme};
 
 pub struct CanvasInput {
@@ -23,6 +28,8 @@ pub struct CanvasInput {
     pub local_gold: i32,
     pub pointer_pos: Option<Pos2>,
     pub ui_time: f32,
+    pub camera: Camera3D,
+    pub gl_renderer: Option<Arc<Mutex<GlRenderer3D>>>,
 }
 
 #[derive(Default)]
@@ -34,6 +41,8 @@ pub struct CanvasOutput {
     pub clicked_opponent: Option<PlayerId>,
     pub selected_tower_screen: Option<(Pos2, f32)>,
     pub right_clicked: bool,
+    pub orbit_delta: Vec2,
+    pub zoom_delta: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -100,7 +109,7 @@ impl ArenaTransform {
 
                 // Left zone: small observation grid for all other players (1..9 opponents)
                 // Right zone: large primary arena for the local player
-                let left_frac = if opponents.len() <= 2 { 0.41 } else { 0.46 };
+                let left_frac = if opponents.len() <= 2 { 0.34 } else { 0.41 };
                 let mid_gap = 18.0_f32;
                 let left_w = ((inner.width() - mid_gap) * left_frac).max(220.0);
                 let left_zone = Rect::from_min_max(
@@ -287,7 +296,7 @@ pub fn draw_battlefield(
 ) -> CanvasOutput {
     let mut out = CanvasOutput::default();
     let avail = ui.available_rect_before_wrap();
-    let (response, painter) = ui.allocate_painter(avail.size(), Sense::click());
+    let (response, painter) = ui.allocate_painter(avail.size(), Sense::click_and_drag());
     let rect = response.rect;
     let pal = sim.theme.palette();
 
@@ -323,8 +332,75 @@ pub fn draw_battlefield(
     );
 
     let xf = ArenaTransform::from_rect(sim, rect, input.local_player);
+    let vp3d_rect = if sim.mode == GameMode::TugOfWar {
+        Rect::from_min_max(
+            Pos2::new(rect.left() + 6.0, rect.top() + 24.0),
+            Pos2::new(rect.right() - 6.0, rect.bottom() - 4.0),
+        )
+    } else if let Some(rz) = xf.right_main_zone {
+        Rect::from_min_max(
+            Pos2::new(rz.left() + 2.0, rz.top() + 22.0),
+            Pos2::new(rz.right() - 6.0, rz.bottom() - 4.0),
+        )
+    } else {
+        Rect::from_min_max(
+            Pos2::new(rect.left() + 6.0, rect.top() + 24.0),
+            Pos2::new(rect.right() - 6.0, rect.bottom() - 4.0),
+        )
+    };
+    let use_3d =
+        input.gl_renderer.is_some() && vp3d_rect.width() > 64.0 && vp3d_rect.height() > 64.0;
+    let cam_vp = input.camera.view_proj(vp3d_rect);
+    let cam_eye = input.camera.eye();
+
+    if use_3d {
+        if response.dragged_by(PointerButton::Secondary)
+            || response.dragged_by(PointerButton::Middle)
+        {
+            out.orbit_delta = response.drag_delta();
+        }
+        if response.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll.abs() > 0.1 {
+                out.zoom_delta = scroll;
+            }
+        }
+    }
+
     let hover_pos = response.hover_pos().or(input.pointer_pos);
-    let hovered_world = hover_pos.and_then(|p| xf.screen_to_world(p));
+    let hovered_world = hover_pos.and_then(|p| {
+        if use_3d && vp3d_rect.contains(p) {
+            cam_vp.unproject_ground(p, vp3d_rect, 0.0).and_then(|(wx, wz)| {
+                if sim.mode == GameMode::TugOfWar {
+                    if wx >= -0.4
+                        && wx <= TUG_COLS as f32 + 0.4
+                        && wz >= -0.4
+                        && wz <= TUG_ROWS as f32 + 0.4
+                    {
+                        let hovered_side = if wx <= 9.0 { 0 } else { 1 };
+                        let owner = if hovered_side == xf.local_player.tug_side() {
+                            xf.local_player
+                        } else {
+                            PlayerId(if hovered_side == 0 { 0 } else { 1 })
+                        };
+                        Some((owner, wx, wz))
+                    } else {
+                        None
+                    }
+                } else if wx >= -0.4
+                    && wx <= DUAL_COLS as f32 + 0.4
+                    && wz >= -0.4
+                    && wz <= DUAL_ROWS as f32 + 0.4
+                {
+                    Some((xf.local_player, wx, wz))
+                } else {
+                    None
+                }
+            })
+        } else {
+            xf.screen_to_world(p)
+        }
+    });
     out.hovered_world = hovered_world;
 
     if response.secondary_clicked() {
@@ -335,7 +411,10 @@ pub fn draw_battlefield(
     if let (Some(left_z), Some(right_z)) = (xf.left_grid_zone, xf.right_main_zone) {
         let div_x = (left_z.right() + right_z.left()) * 0.5;
         painter.line_segment(
-            [Pos2::new(div_x, left_z.top() + 8.0), Pos2::new(div_x, left_z.bottom() - 8.0)],
+            [
+                Pos2::new(div_x, left_z.top() + 8.0),
+                Pos2::new(div_x, left_z.bottom() - 8.0),
+            ],
             Stroke::new(
                 1.6_f32,
                 Color32::from_rgba_unmultiplied(local_col.r(), local_col.g(), local_col.b(), 65),
@@ -343,7 +422,7 @@ pub fn draw_battlefield(
         );
         let left_title = if matches!(sim.mode, GameMode::PvpSend | GameMode::ChaosRandom) {
             format!(
-                "НАБЛЮДЕНИЕ • СОПЕРНИКИ ({}) — клик по полю выберет цель",
+                "НАБЛЮДЕНИЕ • СОПЕРНИКИ ({}) — клик выберет цель",
                 sim.players.len().saturating_sub(1)
             )
         } else {
@@ -359,20 +438,36 @@ pub fn draw_battlefield(
             FontId::proportional(11.5),
             Color32::from_rgb(148, 163, 184),
         );
+        let right_title = if use_3d {
+            "ВАША 3D АРЕНА  •  ПКМ-драг: вращать камеру  |  Колесо: зум"
+        } else {
+            "ВАША ОСНОВНАЯ АРЕНА (СВОБОДНОЕ СТРОИТЕЛЬСТВО)"
+        };
         painter.text(
             Pos2::new(right_z.center().x, right_z.top() + 10.0),
             Align2::CENTER_CENTER,
-            "ВАША ОСНОВНАЯ АРЕНА (СВОБОДНОЕ СТРОИТЕЛЬСТВО)",
+            right_title,
+            FontId::proportional(12.0),
+            local_col,
+        );
+    } else if use_3d {
+        painter.text(
+            Pos2::new(vp3d_rect.center().x, rect.top() + 11.0),
+            Align2::CENTER_CENTER,
+            "3D ПОЛЕ БОЯ  •  ПКМ-драг: вращать камеру  |  Колесо: зум",
             FontId::proportional(12.0),
             local_col,
         );
     }
 
-    // 1. Draw Map Boards & Rich Continuous Terrain (no grid!)
+    // 1. Draw Left Opponent Spectator Boards in 2D (or full 2D fallback if GL unavailable)
     match sim.mode {
         GameMode::PvpSend | GameMode::RaceSurvival | GameMode::ChaosRandom => {
             for p_state in &sim.players {
                 let is_local = p_state.id == xf.local_player;
+                if is_local && use_3d {
+                    continue;
+                }
                 let is_target = !is_local && input.target_opponent == Some(p_state.id);
                 let is_hovered_opp = !is_local
                     && matches!(sim.mode, GameMode::PvpSend | GameMode::ChaosRandom)
@@ -393,12 +488,23 @@ pub fn draw_battlefield(
             }
         }
         GameMode::TugOfWar => {
-            draw_tug_board(&painter, xf, sim, assets, &pal, xf.local_player, input.ui_time);
+            if !use_3d {
+                draw_tug_board(&painter, xf, sim, assets, &pal, xf.local_player, input.ui_time);
+            }
         }
     }
 
-    // 1b. Build Exclusion Guides (shows blocked road margin & existing tower spacing while placing/dragging)
-    if input.active_build.is_some() {
+    // Helper: returns true if this player's objects are rendered on 2D minimaps rather than the 3D scene
+    let is_2d_entity = |owner: PlayerId| -> bool {
+        if !use_3d {
+            true
+        } else {
+            sim.mode != GameMode::TugOfWar && owner != xf.local_player
+        }
+    };
+
+    // 1b. Build Exclusion Guides in 2D (fallback only when 3D isn't active)
+    if !use_3d && input.active_build.is_some() {
         let local_tile = xf.arena_tile(xf.local_player);
         let warn_col = Color32::from_rgba_unmultiplied(248, 113, 113, 30);
         let warn_edge = Color32::from_rgba_unmultiplied(248, 113, 113, 85);
@@ -424,30 +530,32 @@ pub fn draw_battlefield(
         }
     }
 
-    // 2. Selected Tower Range Highlight
-    if let Some(sel_id) = input.selected_tower_id {
-        if let Some(t) = sim.towers.iter().find(|t| t.id == sel_id) {
-            let arena = t.owner;
-            let tile = xf.arena_tile(arena);
-            let center = xf.world_to_screen(arena, t.x, t.y);
-            if arena == xf.local_player {
-                out.selected_tower_screen = Some((center, tile));
+    // 2. Selected Tower Range Highlight (2D boards)
+    if !use_3d {
+        if let Some(sel_id) = input.selected_tower_id {
+            if let Some(t) = sim.towers.iter().find(|t| t.id == sel_id) {
+                let arena = t.owner;
+                let tile = xf.arena_tile(arena);
+                let center = xf.world_to_screen(arena, t.x, t.y);
+                if arena == xf.local_player {
+                    out.selected_tower_screen = Some((center, tile));
+                }
+                let stats = t.kind.stats(t.level);
+                let r_px = stats.range * tile;
+                let col = pal.tower_colors[t.kind.index()];
+                painter.circle_filled(
+                    center,
+                    r_px,
+                    Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 28),
+                );
+                painter.circle_stroke(center, r_px, Stroke::new(2.0_f32, col));
             }
-            let stats = t.kind.stats(t.level);
-            let r_px = stats.range * tile;
-            let col = pal.tower_colors[t.kind.index()];
-            painter.circle_filled(
-                center,
-                r_px,
-                Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 28),
-            );
-            painter.circle_stroke(center, r_px, Stroke::new(2.0_f32, col));
         }
     }
 
-    // 3. Towers (Unique Sprites + Level Aura + Rotating Turrets!)
+    // 3. Towers (2D Spectator Minimaps or fallback)
     for tower in &sim.towers {
-        if xf.arena_slot(tower.owner).is_none() {
+        if !is_2d_entity(tower.owner) || xf.arena_slot(tower.owner).is_none() {
             continue;
         }
         let is_selected = input.selected_tower_id == Some(tower.id);
@@ -468,30 +576,38 @@ pub fn draw_battlefield(
         );
     }
 
-    // 4. Units (Oriented Sprites along path + HP & Slow aura)
+    // 4. Units (2D Spectator Minimaps or fallback)
     for unit in &sim.units {
-        if xf.arena_slot(unit.target_player).is_none() {
+        if !is_2d_entity(unit.target_player) || xf.arena_slot(unit.target_player).is_none() {
             continue;
         }
         draw_unit(&painter, xf, unit, sim.theme, &pal, assets);
     }
 
-    // 5. Styled Projectiles
+    // 5. Styled Projectiles (2D Spectator Minimaps or fallback)
     for proj in &sim.projectiles {
-        if xf.arena_slot(proj.target_arena).is_none() {
+        if !is_2d_entity(proj.target_arena) || xf.arena_slot(proj.target_arena).is_none() {
             continue;
         }
         draw_projectile(&painter, xf, proj, sim.theme, &pal);
     }
 
-    // 6. Visual Effects
+    // 6. Visual Effects (2D Spectator Minimaps or fallback)
     for eff in &sim.effects {
-        draw_effect(&painter, xf, eff, &pal);
+        let show_2d = match eff.kind {
+            EffectKind::Beam { arena, .. }
+            | EffectKind::Explosion { arena, .. }
+            | EffectKind::FrostRing { arena, .. } => is_2d_entity(arena),
+            EffectKind::ClashSpark { .. } => !use_3d,
+        };
+        if show_2d {
+            draw_effect(&painter, xf, eff, &pal);
+        }
     }
 
-    // 6b. Interactive Supply Drops (click to claim bonus!)
+    // 6b. Interactive Supply Drops (2D Spectator Minimaps or fallback)
     for drop in &sim.supply_drops {
-        if xf.arena_slot(drop.arena).is_none() {
+        if !is_2d_entity(drop.arena) || xf.arena_slot(drop.arena).is_none() {
             continue;
         }
         let is_hovered = drop.arena == xf.local_player
@@ -501,8 +617,11 @@ pub fn draw_battlefield(
         draw_supply_drop(&painter, xf, drop, input.ui_time, is_hovered);
     }
 
-    // 7. Floating Texts (full on main arena, skip tiny text clutter on compact grids)
+    // 7. Floating Texts (2D Spectator boards; 3D board projects below!)
     for ft in &sim.floating_texts {
+        if !is_2d_entity(ft.arena) {
+            continue;
+        }
         let tile = xf.arena_tile(ft.arena);
         if ft.arena != xf.local_player && tile < 18.0 {
             continue;
@@ -531,10 +650,10 @@ pub fn draw_battlefield(
         );
     }
 
-    // 7b. Eliminated dim overlays in DualArena modes
+    // 7b. Eliminated dim overlays in DualArena modes (left spectators)
     if sim.mode != GameMode::TugOfWar {
         for p_state in &sim.players {
-            if !p_state.eliminated {
+            if !p_state.eliminated || (p_state.id == xf.local_player && use_3d) {
                 continue;
             }
             if let Some((origin, tile, _)) = xf.arena_slot(p_state.id) {
@@ -559,8 +678,271 @@ pub fn draw_battlefield(
         }
     }
 
-    // 8. Free-Placement Hover / Drag Ghost Preview
-    if let (Some(build_kind), Some((h_owner, wx, wy))) = (input.active_build, hovered_world) {
+    // 7c. TRUE 3D OPENGL BATTLEFIELD PASS + 3D->2D HUD OVERLAYS!
+    if use_3d {
+        if let Some(gl_rc) = input.gl_renderer.clone() {
+            painter.rect_stroke(
+                vp3d_rect,
+                8.0_f32,
+                Stroke::new(
+                    1.6_f32,
+                    Color32::from_rgba_unmultiplied(local_col.r(), local_col.g(), local_col.b(), 110),
+                ),
+            );
+            let scene = build_arena_scene_3d(
+                sim,
+                xf.local_player,
+                input.selected_tower_id,
+                input.active_build,
+                hovered_world,
+                input.local_gold,
+                input.ui_time,
+                cam_vp,
+                cam_eye,
+            );
+            let vp_clip = painter.with_clip_rect(vp3d_rect);
+            vp_clip.add(egui::PaintCallback {
+                rect: vp3d_rect,
+                callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |_info, painter| {
+                    if let Ok(mut renderer) = gl_rc.lock() {
+                        renderer.draw(painter.gl(), &scene);
+                    }
+                })),
+            });
+
+            // 3D->2D Projected Screen-Space Overlays (Unit HP bars, Tower Lv, SupplyDrop labels, Citadel HP, Quick-Menu anchor)
+            let is_tug = sim.mode == GameMode::TugOfWar;
+
+            // Selected tower anchor for floating Quick-Menu popup
+            if let Some(sel_id) = input.selected_tower_id {
+                if let Some(t) = sim
+                    .towers
+                    .iter()
+                    .find(|t| t.id == sel_id && (is_tug || t.owner == xf.local_player))
+                {
+                    if let Some(scr) = cam_vp.project_point(Vec3::new(t.x, 0.85, t.y), vp3d_rect) {
+                        out.selected_tower_screen = Some((scr, 44.0));
+                    }
+                }
+            }
+
+            // Tower level badges for upgraded/selected towers
+            for t in &sim.towers {
+                if (!is_tug && t.owner != xf.local_player) || t.level < 2 {
+                    continue;
+                }
+                if let Some(scr) = cam_vp.project_point(Vec3::new(t.x, 0.88, t.y), vp3d_rect) {
+                    if vp3d_rect.contains(scr) {
+                        let stars = "★".repeat(t.level as usize);
+                        vp_clip.text(
+                            scr,
+                            Align2::CENTER_CENTER,
+                            stars,
+                            FontId::proportional(10.0),
+                            Color32::from_rgb(250, 204, 21),
+                        );
+                    }
+                }
+            }
+
+            // 3D Unit HP bars
+            for u in &sim.units {
+                if !is_tug && u.target_player != xf.local_player {
+                    continue;
+                }
+                let uh = if u.kind == crate::model::UnitKind::Boss { 1.05 } else { 0.56 };
+                if let Some(scr) = cam_vp.project_point(Vec3::new(u.x, uh, u.y), vp3d_rect) {
+                    if vp3d_rect.contains(scr) {
+                        let bw = if u.kind == crate::model::UnitKind::Boss { 38.0 } else { 24.0 };
+                        let bh = 4.0;
+                        let frac = (u.hp / u.max_hp.max(1.0)).clamp(0.0, 1.0);
+                        let bg = Rect::from_min_size(scr - Vec2::new(bw * 0.5, 0.0), Vec2::new(bw, bh));
+                        vp_clip.rect_filled(bg, 1.5, Color32::from_rgba_unmultiplied(10, 14, 24, 210));
+                        let fg = Rect::from_min_size(bg.min, Vec2::new(bw * frac, bh));
+                        let hcol = if frac > 0.5 {
+                            Color32::from_rgb(74, 222, 128)
+                        } else if frac > 0.25 {
+                            Color32::from_rgb(250, 204, 21)
+                        } else {
+                            Color32::from_rgb(248, 113, 113)
+                        };
+                        vp_clip.rect_filled(fg, 1.5, hcol);
+                    }
+                }
+            }
+
+            // 3D Citadel HP badges
+            if is_tug {
+                for (side, cx, col) in [(0, 0.5, pal.p1_accent), (1, 17.5, pal.p2_accent)] {
+                    if let Some(p) = sim.players.iter().find(|p| p.id.tug_side() == side) {
+                        if let Some(scr) = cam_vp.project_point(Vec3::new(cx, 1.32, 5.0), vp3d_rect) {
+                            vp_clip.text(
+                                scr,
+                                Align2::CENTER_CENTER,
+                                format!("🏰 {}", p.hp),
+                                FontId::proportional(13.0),
+                                col,
+                            );
+                        }
+                    }
+                }
+            } else {
+                let base = dual_waypoints(sim.layout, xf.local_player)
+                    .last()
+                    .copied()
+                    .unwrap_or((8.5, 8.6));
+                let me_p = &sim.players[xf.local_player.index()];
+                if let Some(scr) = cam_vp.project_point(Vec3::new(base.0, 1.35, base.1), vp3d_rect) {
+                    vp_clip.text(
+                        scr,
+                        Align2::CENTER_CENTER,
+                        format!("🏰 HP {}/{}", me_p.hp, me_p.max_hp),
+                        FontId::proportional(12.5),
+                        local_col,
+                    );
+                }
+                if me_p.eliminated {
+                    vp_clip.rect_filled(
+                        vp3d_rect,
+                        6.0,
+                        Color32::from_rgba_unmultiplied(8, 12, 22, 155),
+                    );
+                    vp_clip.text(
+                        vp3d_rect.center(),
+                        Align2::CENTER_CENTER,
+                        "ВЫ ВЫБЫЛИ — НАБЛЮДАЙТЕ ЗА ОСТАВШИМИСЯ ИГРОКАМИ",
+                        FontId::proportional(18.0),
+                        Color32::from_rgb(248, 113, 113),
+                    );
+                }
+            }
+
+            // 3D Supply Drop labels
+            for d in &sim.supply_drops {
+                if !is_tug && d.arena != xf.local_player {
+                    continue;
+                }
+                let is_hov = hovered_world.map_or(false, |(ho, wx, wz)| {
+                    (is_tug || ho == xf.local_player)
+                        && ((d.x - wx).powi(2) + (d.y - wz).powi(2) <= 0.55_f32.powi(2))
+                });
+                if let Some(scr) = cam_vp.project_point(Vec3::new(d.x, 1.05, d.y), vp3d_rect) {
+                    if vp3d_rect.contains(scr) {
+                        let txt = if is_hov {
+                            format!("🎁 {} (Клик!)", d.kind.label())
+                        } else {
+                            "🎁".to_string()
+                        };
+                        vp_clip.text(
+                            scr,
+                            Align2::CENTER_CENTER,
+                            txt,
+                            FontId::proportional(if is_hov { 12.0 } else { 14.0 }),
+                            Color32::from_rgb(250, 204, 21),
+                        );
+                    }
+                }
+            }
+
+            // 3D Floating Texts
+            for ft in &sim.floating_texts {
+                if !is_tug && ft.arena != xf.local_player {
+                    continue;
+                }
+                let lift = (1.1 - ft.ttl.min(1.1)) * 0.55;
+                if let Some(scr) = cam_vp.project_point(Vec3::new(ft.x, 0.72 + lift, ft.y), vp3d_rect) {
+                    if vp3d_rect.contains(scr) {
+                        let alpha = ((ft.ttl.min(0.6) / 0.6) * 255.0) as u8;
+                        let col = match ft.kind {
+                            FloatingKind::Gold => Color32::from_rgba_unmultiplied(250, 204, 21, alpha),
+                            FloatingKind::Damage => Color32::from_rgba_unmultiplied(248, 113, 113, alpha),
+                            FloatingKind::Info => Color32::from_rgba_unmultiplied(125, 211, 252, alpha),
+                        };
+                        vp_clip.text(
+                            scr + Vec2::new(1.0, 1.0),
+                            Align2::CENTER_CENTER,
+                            &ft.text,
+                            FontId::proportional(13.0),
+                            Color32::from_rgba_unmultiplied(0, 0, 0, alpha / 2),
+                        );
+                        vp_clip.text(
+                            scr,
+                            Align2::CENTER_CENTER,
+                            &ft.text,
+                            FontId::proportional(13.0),
+                            col,
+                        );
+                    }
+                }
+            }
+
+            // 3D Hover Build Price / Reason text above ghost tower
+            if let (Some(build_kind), Some((h_owner, wx, wz))) = (input.active_build, hovered_world) {
+                if is_tug || h_owner == xf.local_player {
+                    if let Some(scr) = cam_vp.project_point(Vec3::new(wx, 1.05, wz), vp3d_rect) {
+                        let owned_count =
+                            sim.towers.iter().filter(|t| t.owner == xf.local_player).count();
+                        let req_cost = if sim.mode == GameMode::ChaosRandom {
+                            TowerKind::chaos_roll_cost(owned_count, sim.wave.max(1))
+                        } else {
+                            build_kind.dynamic_build_cost(owned_count, sim.wave.max(1))
+                        };
+                        let placement_res = if !is_tug && h_owner != xf.local_player {
+                            Err("Территория соперника!")
+                        } else {
+                            check_free_placement(
+                                sim.mode,
+                                sim.layout,
+                                h_owner,
+                                wx,
+                                wz,
+                                &sim.towers,
+                            )
+                        };
+                        if let Err(reason) = placement_res {
+                            vp_clip.text(
+                                scr,
+                                Align2::CENTER_CENTER,
+                                reason,
+                                FontId::proportional(12.5),
+                                Color32::from_rgb(252, 165, 165),
+                            );
+                        } else if input.local_gold < req_cost {
+                            let lbl = if sim.mode == GameMode::ChaosRandom {
+                                format!("🎲 Нужно {} зол.", req_cost)
+                            } else {
+                                format!("Нужно {} зол.", req_cost)
+                            };
+                            vp_clip.text(
+                                scr,
+                                Align2::CENTER_CENTER,
+                                lbl,
+                                FontId::proportional(12.5),
+                                Color32::from_rgb(252, 165, 165),
+                            );
+                        } else {
+                            let lbl = if sim.mode == GameMode::ChaosRandom {
+                                format!("🎲 {} зол.", req_cost)
+                            } else {
+                                format!("{} зол.", req_cost)
+                            };
+                            vp_clip.text(
+                                scr,
+                                Align2::CENTER_CENTER,
+                                lbl,
+                                FontId::proportional(12.5),
+                                Color32::from_rgb(134, 239, 172),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 8. Free-Placement Hover / Drag Ghost Preview (2D fallback when GL disabled)
+    if !use_3d {
+        if let (Some(build_kind), Some((h_owner, wx, wy))) = (input.active_build, hovered_world) {
         let tile = xf.arena_tile(h_owner);
         let center = xf.world_to_screen(h_owner, wx, wy);
         let footprint_r = TOWER_RADIUS * tile;
@@ -655,16 +1037,25 @@ pub fn draw_battlefield(
                 Color32::from_rgb(134, 239, 172),
             );
         }
+        }
     }
 
-    // 9. Handle Click
-    if response.clicked() {
+    // 9. Handle Click (supports both 3D ground hit and 3D height-projected screen hit!)
+    if response.clicked_by(PointerButton::Primary) {
+        let click_pos = response.interact_pointer_pos();
         if let Some((owner, wx, wy)) = hovered_world {
             let hit_drop = if owner == xf.local_player {
-                let d_r_sq = 0.52_f32.powi(2);
-                sim.supply_drops
-                    .iter()
-                    .find(|d| d.arena == owner && ((d.x - wx).powi(2) + (d.y - wy).powi(2) <= d_r_sq))
+                let d_r_sq = 0.56_f32.powi(2);
+                sim.supply_drops.iter().find(|d| {
+                    d.arena == owner
+                        && (((d.x - wx).powi(2) + (d.y - wy).powi(2) <= d_r_sq)
+                            || (use_3d
+                                && click_pos.map_or(false, |cp| {
+                                    cam_vp
+                                        .project_point(Vec3::new(d.x, 0.45, d.y), vp3d_rect)
+                                        .map_or(false, |sp| sp.distance(cp) <= 26.0)
+                                })))
+                })
             } else {
                 None
             };
@@ -682,9 +1073,17 @@ pub fn draw_battlefield(
                     out.clicked_opponent = Some(owner);
                 }
             } else {
-                let hit_r_sq = (TOWER_RADIUS + 0.08).powi(2);
+                let hit_r_sq = (TOWER_RADIUS + 0.10).powi(2);
                 let hit_tower = sim.towers.iter().find(|t| {
-                    t.owner == owner && ((t.x - wx).powi(2) + (t.y - wy).powi(2) <= hit_r_sq)
+                    t.owner == owner
+                        && (((t.x - wx).powi(2) + (t.y - wy).powi(2) <= hit_r_sq)
+                            || (use_3d
+                                && input.active_build.is_none()
+                                && click_pos.map_or(false, |cp| {
+                                    cam_vp
+                                        .project_point(Vec3::new(t.x, 0.34, t.y), vp3d_rect)
+                                        .map_or(false, |sp| sp.distance(cp) <= 24.0)
+                                })))
                 });
                 if let Some(t) = hit_tower {
                     out.clicked_tower_id = Some(t.id);
