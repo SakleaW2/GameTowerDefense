@@ -1,0 +1,16 @@
+[package]
+name = "bastion_clash_td"
+version = "0.1.0"
+edition = "2021"
+description = "1v1 Tower Defense game with 3 modes, 3 visual themes, AI bot, and LAN lobby play"
+
+[dependencies]
+eframe = "0.27.2"
+image = { version = "0.24.9", default-features = false, features = ["png"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+rand = "0.8"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
