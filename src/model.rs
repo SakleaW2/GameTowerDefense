@@ -1,26 +1,39 @@
+use eframe::egui::Color32;
 use serde::{Deserialize, Serialize};
 
 use crate::theme::VisualTheme;
 
+pub const MAX_PLAYERS: usize = 10;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum PlayerId {
-    P1,
-    P2,
-}
+pub struct PlayerId(pub u8);
 
 impl PlayerId {
-    pub fn other(self) -> Self {
-        match self {
-            PlayerId::P1 => PlayerId::P2,
-            PlayerId::P2 => PlayerId::P1,
-        }
-    }
+    pub const P1: PlayerId = PlayerId(0);
+    pub const P2: PlayerId = PlayerId(1);
 
     pub fn index(self) -> usize {
-        match self {
-            PlayerId::P1 => 0,
-            PlayerId::P2 => 1,
-        }
+        self.0 as usize
+    }
+
+    pub fn tug_side(self) -> usize {
+        (self.0 as usize) % 2
+    }
+
+    pub fn color(self) -> Color32 {
+        const COLORS: [Color32; MAX_PLAYERS] = [
+            Color32::from_rgb(34, 211, 238),  // 0: Neon Cyan
+            Color32::from_rgb(244, 63, 94),   // 1: Neon Rose
+            Color32::from_rgb(74, 222, 128),  // 2: Neon Green
+            Color32::from_rgb(250, 204, 21),  // 3: Neon Amber
+            Color32::from_rgb(168, 85, 247),  // 4: Neon Purple
+            Color32::from_rgb(249, 115, 22),  // 5: Neon Orange
+            Color32::from_rgb(96, 165, 250),  // 6: Neon Sky
+            Color32::from_rgb(236, 72, 153),  // 7: Neon Magenta
+            Color32::from_rgb(163, 230, 53),  // 8: Neon Lime
+            Color32::from_rgb(45, 212, 191),  // 9: Neon Teal
+        ];
+        COLORS[self.index() % MAX_PLAYERS]
     }
 }
 
@@ -560,6 +573,7 @@ pub struct PlayerState {
     pub income: i32,
     pub hp: i32,
     pub max_hp: i32,
+    pub eliminated: bool,
     pub towers_built: u32,
     pub units_sent: u32,
     pub enemies_killed: u32,
@@ -570,8 +584,7 @@ pub struct PlayerState {
 pub struct MatchConfig {
     pub mode: GameMode,
     pub theme: VisualTheme,
-    pub p1_name: String,
-    pub p2_name: String,
+    pub player_names: Vec<String>,
     pub starting_gold: i32,
     pub starting_hp: i32,
 }
@@ -581,8 +594,7 @@ impl Default for MatchConfig {
         Self {
             mode: GameMode::PvpSend,
             theme: VisualTheme::SciFi,
-            p1_name: "Игрок 1".to_string(),
-            p2_name: "Игрок 2".to_string(),
+            player_names: vec!["Игрок 1".to_string(), "Игрок 2".to_string()],
             starting_gold: 220,
             starting_hp: 20,
         }
@@ -608,6 +620,7 @@ pub enum PlayerAction {
     },
     SendUnit {
         kind: UnitKind,
+        target: Option<PlayerId>,
         lane: u8,
     },
     CallNextWave,
@@ -621,7 +634,7 @@ pub struct SimSnapshot {
     pub wave: u32,
     pub wave_timer: f32,
     pub income_timer: f32,
-    pub players: [PlayerState; 2],
+    pub players: Vec<PlayerState>,
     pub towers: Vec<Tower>,
     pub units: Vec<EnemyUnit>,
     pub projectiles: Vec<Projectile>,

@@ -29,6 +29,13 @@ impl BotController {
         if sim.winner.is_some() {
             return;
         }
+        if sim
+            .players
+            .get(self.player.index())
+            .map_or(true, |p| p.eliminated)
+        {
+            return;
+        }
         self.timer -= dt;
         if self.timer > 0.0 {
             return;
@@ -90,7 +97,25 @@ impl BotController {
                     } else {
                         0
                     };
-                    let _ = sim.apply_action(self.player, PlayerAction::SendUnit { kind, lane });
+                    let target = if sim.config.mode == GameMode::PvpSend {
+                        let alive: Vec<PlayerId> = sim
+                            .players
+                            .iter()
+                            .filter(|p| p.id != self.player && !p.eliminated)
+                            .map(|p| p.id)
+                            .collect();
+                        if alive.is_empty() {
+                            None
+                        } else {
+                            Some(alive[self.rng.gen_range(0..alive.len())])
+                        }
+                    } else {
+                        None
+                    };
+                    let _ = sim.apply_action(
+                        self.player,
+                        PlayerAction::SendUnit { kind, target, lane },
+                    );
                     return;
                 }
             }
@@ -226,8 +251,7 @@ mod tests {
             let mut sim = GameSim::new(MatchConfig {
                 mode,
                 theme: VisualTheme::Fantasy,
-                p1_name: "P1".to_string(),
-                p2_name: "Bot".to_string(),
+                player_names: vec!["P1".to_string(), "Bot".to_string()],
                 starting_gold: 300,
                 starting_hp: 20,
             });
@@ -240,6 +264,40 @@ mod tests {
                 sim.players[1].towers_built >= 1,
                 "Bot should build towers in mode {:?}",
                 mode
+            );
+        }
+    }
+
+    #[test]
+    fn test_multi_bot_4_players() {
+        let mut sim = GameSim::new(MatchConfig {
+            mode: GameMode::PvpSend,
+            theme: VisualTheme::SciFi,
+            player_names: vec![
+                "P1".to_string(),
+                "Bot2".to_string(),
+                "Bot3".to_string(),
+                "Bot4".to_string(),
+            ],
+            starting_gold: 320,
+            starting_hp: 20,
+        });
+        let mut bots = vec![
+            BotController::new(PlayerId(1), BotDifficulty::Hard),
+            BotController::new(PlayerId(2), BotDifficulty::Medium),
+            BotController::new(PlayerId(3), BotDifficulty::Hard),
+        ];
+        for _ in 0..600 {
+            for b in &mut bots {
+                b.update(&mut sim, 1.0 / 60.0);
+            }
+            sim.step(1.0 / 60.0);
+        }
+        for i in 1..4 {
+            assert!(
+                sim.players[i].towers_built >= 1,
+                "Bot {} should build at least one tower",
+                i
             );
         }
     }

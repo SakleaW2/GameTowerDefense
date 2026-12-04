@@ -92,7 +92,7 @@ pub fn draw_animated_neon_backdrop(
     draw_corner_brackets(painter, frame, 18.0, accent1);
 }
 
-fn draw_perimeter_comet(painter: &Painter, rect: Rect, t: f32, color: Color32) {
+pub fn draw_perimeter_comet(painter: &Painter, rect: Rect, t: f32, color: Color32) {
     let segs = 12;
     let w = rect.width();
     let h = rect.height();

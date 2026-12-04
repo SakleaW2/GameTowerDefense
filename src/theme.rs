@@ -177,6 +177,7 @@ pub struct ThemePalette {
     pub p1_accent: Color32,
     pub p2_accent: Color32,
     pub gold_color: Color32,
+    #[allow(dead_code)]
     pub panel_bg: Color32,
     pub panel_border: Color32,
     pub tower_colors: [Color32; 4],

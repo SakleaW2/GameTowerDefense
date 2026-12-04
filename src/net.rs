@@ -1,14 +1,14 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{GameMode, PlayerAction, SimSnapshot};
+use crate::model::{BotDifficulty, GameMode, PlayerAction, SimSnapshot, MAX_PLAYERS};
 use crate::theme::VisualTheme;
 
 pub const DISCOVERY_PORT_START: u16 = 41234;
@@ -17,12 +17,20 @@ pub const DEFAULT_TCP_PORT: u16 = 41235;
 const DISCOVER_MAGIC: &[u8] = b"BASTION_TD_DISCOVER_V1";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LobbyPlayerInfo {
+    pub slot: u8,
+    pub name: String,
+    pub is_host: bool,
+    pub is_bot: bool,
+    pub bot_difficulty: BotDifficulty,
+    pub ready: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LobbyStateView {
     pub lobby_name: String,
-    pub host_name: String,
-    pub guest_name: Option<String>,
-    pub host_ready: bool,
-    pub guest_ready: bool,
+    pub players: Vec<LobbyPlayerInfo>,
+    pub max_players: u8,
     pub mode: GameMode,
     pub theme: VisualTheme,
     pub starting_gold: i32,
@@ -39,6 +47,7 @@ pub struct DiscoveredLobby {
     pub mode: GameMode,
     pub theme: VisualTheme,
     pub player_count: u8,
+    pub max_players: u8,
     pub in_match: bool,
 }
 
@@ -57,8 +66,10 @@ pub enum NetPacket {
     TogglePause,
     Leave,
 
+    Welcome { assigned_slot: u8, lobby: LobbyStateView },
+    JoinRejected { reason: String },
     LobbyState(LobbyStateView),
-    MatchStarted(SimSnapshot),
+    MatchStarted { your_slot: u8, snapshot: SimSnapshot },
     Snapshot(SimSnapshot),
     ActionRejected { reason: String },
     ReturnToLobby(LobbyStateView),
@@ -66,9 +77,9 @@ pub enum NetPacket {
 }
 
 pub enum HostNetEvent {
-    GuestJoined { name: String },
-    GuestLeft,
-    Packet(NetPacket),
+    GuestJoined { client_id: u32, name: String },
+    GuestLeft { client_id: u32 },
+    Packet { client_id: u32, packet: NetPacket },
 }
 
 pub enum ClientNetEvent {
@@ -155,7 +166,7 @@ pub struct HostNet {
     pub local_ip: String,
     stop: Arc<AtomicBool>,
     banner: Arc<Mutex<DiscoveredLobby>>,
-    guest_tx: Arc<Mutex<Option<mpsc::Sender<NetPacket>>>>,
+    guests: Arc<Mutex<HashMap<u32, mpsc::Sender<NetPacket>>>>,
     events_rx: mpsc::Receiver<HostNetEvent>,
 }
 
@@ -180,7 +191,9 @@ impl HostNet {
 
         let stop = Arc::new(AtomicBool::new(false));
         let banner = Arc::new(Mutex::new(banner_val));
-        let guest_tx: Arc<Mutex<Option<mpsc::Sender<NetPacket>>>> = Arc::new(Mutex::new(None));
+        let guests: Arc<Mutex<HashMap<u32, mpsc::Sender<NetPacket>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let next_client_id = Arc::new(AtomicU32::new(1));
         let (ev_tx, ev_rx) = mpsc::channel();
 
         // UDP discovery responder thread
@@ -214,33 +227,33 @@ impl HostNet {
             });
         }
 
-        // TCP accept loop thread
+        // TCP accept loop thread (supports up to MAX_PLAYERS - 1 simultaneous guests)
         {
             let stop_tcp = Arc::clone(&stop);
-            let guest_tx_ref = Arc::clone(&guest_tx);
+            let guests_ref = Arc::clone(&guests);
+            let next_id_ref = Arc::clone(&next_client_id);
             let ev_tx_tcp = ev_tx.clone();
             thread::spawn(move || {
                 while !stop_tcp.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((stream, _addr)) => {
-                            // Only 1 guest allowed
-                            let already_connected = guest_tx_ref
-                                .lock()
-                                .map(|g| g.is_some())
-                                .unwrap_or(true);
-                            if already_connected {
+                            let active_conns =
+                                guests_ref.lock().map(|g| g.len()).unwrap_or(MAX_PLAYERS * 2);
+                            if active_conns >= MAX_PLAYERS * 2 {
                                 drop(stream);
                                 continue;
                             }
+                            let client_id = next_id_ref.fetch_add(1, Ordering::Relaxed);
                             Self::handle_guest_stream(
+                                client_id,
                                 stream,
                                 Arc::clone(&stop_tcp),
-                                Arc::clone(&guest_tx_ref),
+                                Arc::clone(&guests_ref),
                                 ev_tx_tcp.clone(),
                             );
                         }
                         Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            thread::sleep(Duration::from_millis(40));
+                            thread::sleep(Duration::from_millis(35));
                         }
                         Err(_) => {
                             thread::sleep(Duration::from_millis(80));
@@ -255,15 +268,16 @@ impl HostNet {
             local_ip: detect_local_ip(),
             stop,
             banner,
-            guest_tx,
+            guests,
             events_rx: ev_rx,
         })
     }
 
     fn handle_guest_stream(
+        client_id: u32,
         stream: TcpStream,
         stop: Arc<AtomicBool>,
-        guest_tx_slot: Arc<Mutex<Option<mpsc::Sender<NetPacket>>>>,
+        guests_map: Arc<Mutex<HashMap<u32, mpsc::Sender<NetPacket>>>>,
         ev_tx: mpsc::Sender<HostNetEvent>,
     ) {
         let _ = stream.set_nonblocking(false);
@@ -274,8 +288,8 @@ impl HostNet {
             return;
         };
         let (out_tx, out_rx) = mpsc::channel::<NetPacket>();
-        if let Ok(mut slot) = guest_tx_slot.lock() {
-            *slot = Some(out_tx);
+        if let Ok(mut map) = guests_map.lock() {
+            map.insert(client_id, out_tx);
         }
 
         let stop_write = Arc::clone(&stop);
@@ -321,13 +335,18 @@ impl HostNet {
                                 NetPacket::JoinRequest { player_name } if !joined => {
                                     joined = true;
                                     let _ = ev_tx.send(HostNetEvent::GuestJoined {
+                                        client_id,
                                         name: player_name.clone(),
                                     });
                                 }
                                 NetPacket::Leave => break,
-                                _ => {
-                                    let _ = ev_tx.send(HostNetEvent::Packet(pkt));
+                                _ if joined => {
+                                    let _ = ev_tx.send(HostNetEvent::Packet {
+                                        client_id,
+                                        packet: pkt,
+                                    });
                                 }
+                                _ => {}
                             }
                         }
                     }
@@ -339,11 +358,11 @@ impl HostNet {
             }
 
             conn_alive.store(false, Ordering::Relaxed);
-            if let Ok(mut slot) = guest_tx_slot.lock() {
-                *slot = None;
+            if let Ok(mut map) = guests_map.lock() {
+                map.remove(&client_id);
             }
             if joined {
-                let _ = ev_tx.send(HostNetEvent::GuestLeft);
+                let _ = ev_tx.send(HostNetEvent::GuestLeft { client_id });
             }
         });
     }
@@ -356,18 +375,27 @@ impl HostNet {
         }
     }
 
-    pub fn send_to_guest(&self, pkt: NetPacket) {
-        if let Ok(guard) = self.guest_tx.lock() {
-            if let Some(tx) = &*guard {
+    pub fn send_to_guest(&self, client_id: u32, pkt: NetPacket) {
+        if let Ok(map) = self.guests.lock() {
+            if let Some(tx) = map.get(&client_id) {
                 let _ = tx.send(pkt);
             }
         }
     }
 
-    pub fn kick_guest(&self) {
-        self.send_to_guest(NetPacket::HostClosed);
-        if let Ok(mut guard) = self.guest_tx.lock() {
-            *guard = None;
+    pub fn broadcast(&self, pkt: NetPacket) {
+        if let Ok(map) = self.guests.lock() {
+            for tx in map.values() {
+                let _ = tx.send(pkt.clone());
+            }
+        }
+    }
+
+    pub fn kick_guest(&self, client_id: u32, reason: String) {
+        if let Ok(mut map) = self.guests.lock() {
+            if let Some(tx) = map.remove(&client_id) {
+                let _ = tx.send(NetPacket::JoinRejected { reason });
+            }
         }
     }
 
@@ -380,7 +408,11 @@ impl HostNet {
     }
 
     pub fn shutdown(&self) {
-        self.send_to_guest(NetPacket::HostClosed);
+        if let Ok(mut map) = self.guests.lock() {
+            for (_, tx) in map.drain() {
+                let _ = tx.send(NetPacket::HostClosed);
+            }
+        }
         self.stop.store(true, Ordering::Relaxed);
     }
 }
@@ -480,12 +512,21 @@ impl ClientNet {
                             continue;
                         }
                         if let Ok(pkt) = serde_json::from_str::<NetPacket>(trimmed) {
-                            if matches!(pkt, NetPacket::HostClosed) {
-                                reason = "Хост закрыл лобби".to_string();
-                                let _ = ev_tx.send(ClientNetEvent::Packet(pkt));
-                                break;
+                            match &pkt {
+                                NetPacket::HostClosed => {
+                                    reason = "Хост закрыл лобби".to_string();
+                                    let _ = ev_tx.send(ClientNetEvent::Packet(pkt));
+                                    break;
+                                }
+                                NetPacket::JoinRejected { reason: rej } => {
+                                    reason = rej.clone();
+                                    let _ = ev_tx.send(ClientNetEvent::Packet(pkt));
+                                    break;
+                                }
+                                _ => {
+                                    let _ = ev_tx.send(ClientNetEvent::Packet(pkt));
+                                }
                             }
-                            let _ = ev_tx.send(ClientNetEvent::Packet(pkt));
                         }
                     }
                     Err(ref e)
@@ -546,6 +587,7 @@ mod tests {
             mode: GameMode::TugOfWar,
             theme: VisualTheme::Fantasy,
             player_count: 1,
+            max_players: MAX_PLAYERS as u8,
             in_match: false,
         })
         .expect("HostNet::start should succeed");
@@ -563,48 +605,53 @@ mod tests {
             found.iter().map(|e| &e.info.lobby_name).collect::<Vec<_>>()
         );
 
-        // 2. Connect Client over TCP and exchange lobby/action packets
-        let client = ClientNet::connect(
+        // 2. Connect 2 Clients concurrently over TCP and exchange lobby/action packets
+        let client1 = ClientNet::connect(
             format!("127.0.0.1:{}", host.tcp_port),
-            "GuestPC".to_string(),
+            "GuestPC_1".to_string(),
+        );
+        let client2 = ClientNet::connect(
+            format!("127.0.0.1:{}", host.tcp_port),
+            "GuestPC_2".to_string(),
         );
 
-        let mut guest_joined = false;
+        let mut joined_names: Vec<String> = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < deadline && !guest_joined {
+        while Instant::now() < deadline && joined_names.len() < 2 {
             for ev in host.poll_events() {
-                if let HostNetEvent::GuestJoined { name } = ev {
-                    assert_eq!(name, "GuestPC");
-                    guest_joined = true;
+                if let HostNetEvent::GuestJoined { name, .. } = ev {
+                    joined_names.push(name);
                 }
             }
             thread::sleep(Duration::from_millis(20));
         }
-        assert!(guest_joined, "Host should receive GuestJoined");
+        assert_eq!(joined_names.len(), 2, "Host should accept both concurrent guests");
 
-        client.send(NetPacket::Action(PlayerAction::BuildTower {
+        client1.send(NetPacket::Action(PlayerAction::BuildTower {
             x: 12.5,
             y: 4.5,
             kind: TowerKind::Rapid,
         }));
+        client2.send(NetPacket::Action(PlayerAction::BuildTower {
+            x: 6.5,
+            y: 3.5,
+            kind: TowerKind::Splash,
+        }));
 
-        let mut got_action = false;
+        let mut got_actions = 0usize;
         let deadline2 = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < deadline2 && !got_action {
+        while Instant::now() < deadline2 && got_actions < 2 {
             for ev in host.poll_events() {
-                if let HostNetEvent::Packet(NetPacket::Action(PlayerAction::BuildTower {
-                    x,
-                    y,
-                    kind: TowerKind::Rapid,
-                })) = ev
+                if let HostNetEvent::Packet {
+                    packet: NetPacket::Action(PlayerAction::BuildTower { .. }),
+                    ..
+                } = ev
                 {
-                    if (x - 12.5).abs() < 0.01 && (y - 4.5).abs() < 0.01 {
-                        got_action = true;
-                    }
+                    got_actions += 1;
                 }
             }
             thread::sleep(Duration::from_millis(20));
         }
-        assert!(got_action, "Host should receive BuildTower action from client");
+        assert_eq!(got_actions, 2, "Host should receive BuildTower actions from both clients");
     }
 }

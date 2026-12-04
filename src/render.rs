@@ -10,12 +10,14 @@ use crate::map::{
 };
 use crate::model::{
     EffectKind, EnemyUnit, FloatingKind, GameMode, PlayerId, SimSnapshot, Tower, TowerKind,
+    MAX_PLAYERS,
 };
-use crate::neon_ui::draw_corner_brackets;
+use crate::neon_ui::{draw_corner_brackets, draw_perimeter_comet, NEON_AMBER};
 use crate::theme::{ThemePalette, VisualTheme};
 
 pub struct CanvasInput {
     pub local_player: PlayerId,
+    pub target_opponent: Option<PlayerId>,
     pub active_build: Option<TowerKind>,
     pub selected_tower_id: Option<u32>,
     pub local_gold: i32,
@@ -28,42 +30,160 @@ pub struct CanvasOutput {
     pub hovered_world: Option<(PlayerId, f32, f32)>,
     pub clicked_world: Option<(PlayerId, f32, f32)>,
     pub clicked_tower_id: Option<u32>,
+    pub clicked_opponent: Option<PlayerId>,
     pub right_clicked: bool,
 }
 
 #[derive(Clone, Copy)]
 struct ArenaTransform {
     mode: GameMode,
-    tile: f32,
-    p1_origin: Pos2,
-    p2_origin: Pos2,
+    local_player: PlayerId,
+    /// Per-player (origin, tile_px, is_main_right) for DualArena modes
+    arenas: [Option<(Pos2, f32, bool)>; MAX_PLAYERS],
+    /// Left observation grid bounding rect and right divider X (when in multi-arena layout)
+    left_grid_zone: Option<Rect>,
+    right_main_zone: Option<Rect>,
+    /// Shared arena origin & tile for TugOfWar
+    tug_origin: Pos2,
+    tug_tile: f32,
 }
 
 impl ArenaTransform {
-    fn from_rect(mode: GameMode, rect: Rect) -> Self {
-        match mode {
+    fn from_rect(sim: &SimSnapshot, rect: Rect, local_player: PlayerId) -> Self {
+        let mut arenas = [None; MAX_PLAYERS];
+        let count = sim.players.len().clamp(1, MAX_PLAYERS);
+
+        match sim.mode {
             GameMode::PvpSend | GameMode::RaceSurvival => {
-                let pad = 12.0;
-                let avail_w = (rect.width() - pad * 2.0).max(200.0);
-                let avail_h = (rect.height() - pad * 2.0 - 28.0).max(160.0);
-                let tile = (avail_w / 20.9).min(avail_h / (DUAL_ROWS as f32)).max(14.0);
-                let gap = tile * 0.9;
-                let arena_w = tile * (DUAL_COLS as f32);
-                let arena_h = tile * (DUAL_ROWS as f32);
-                let total_w = arena_w * 2.0 + gap;
-                let start_x = rect.center().x - total_w * 0.5;
-                let start_y = rect.center().y - arena_h * 0.5 + 10.0;
+                let inner = rect.shrink2(Vec2::new(12.0, 8.0));
+                let local_idx = if local_player.index() < count {
+                    local_player.index()
+                } else {
+                    0
+                };
+                let effective_local = sim.players[local_idx].id;
+
+                let opponents: Vec<PlayerId> = sim
+                    .players
+                    .iter()
+                    .filter(|p| p.id != effective_local)
+                    .map(|p| p.id)
+                    .collect();
+
+                if opponents.is_empty() {
+                    let avail_w = (inner.width() - 24.0).max(200.0);
+                    let avail_h = (inner.height() - 40.0).max(200.0);
+                    let tile = (avail_w / DUAL_COLS as f32)
+                        .min(avail_h / DUAL_ROWS as f32)
+                        .max(14.0);
+                    let w = tile * DUAL_COLS as f32;
+                    let h = tile * DUAL_ROWS as f32;
+                    let origin = Pos2::new(
+                        inner.center().x - w * 0.5,
+                        inner.center().y - h * 0.5 + 12.0,
+                    );
+                    arenas[effective_local.index()] = Some((origin, tile, true));
+                    return Self {
+                        mode: sim.mode,
+                        local_player: effective_local,
+                        arenas,
+                        left_grid_zone: None,
+                        right_main_zone: Some(inner),
+                        tug_origin: origin,
+                        tug_tile: tile,
+                    };
+                }
+
+                // Left zone: small observation grid for all other players (1..9 opponents)
+                // Right zone: large primary arena for the local player
+                let left_frac = if opponents.len() <= 2 { 0.41 } else { 0.46 };
+                let mid_gap = 18.0_f32;
+                let left_w = ((inner.width() - mid_gap) * left_frac).max(220.0);
+                let left_zone = Rect::from_min_max(
+                    inner.min,
+                    Pos2::new(inner.left() + left_w, inner.bottom()),
+                );
+                let right_zone = Rect::from_min_max(
+                    Pos2::new(left_zone.right() + mid_gap, inner.top()),
+                    inner.max,
+                );
+
+                // Right large main field
+                let main_avail_w = (right_zone.width() - 16.0).max(160.0);
+                let main_avail_h = (right_zone.height() - 42.0).max(160.0);
+                let main_tile = (main_avail_w / DUAL_COLS as f32)
+                    .min(main_avail_h / DUAL_ROWS as f32)
+                    .max(14.0);
+                let main_w = main_tile * DUAL_COLS as f32;
+                let main_h = main_tile * DUAL_ROWS as f32;
+                let main_origin = Pos2::new(
+                    right_zone.center().x - main_w * 0.5,
+                    right_zone.top() + 28.0 + (main_avail_h - main_h) * 0.5,
+                );
+                arenas[effective_local.index()] = Some((main_origin, main_tile, true));
+
+                // Left opponent grid: maximize tile size across candidate column counts
+                let opp_count = opponents.len();
+                let grid_rect = Rect::from_min_max(
+                    Pos2::new(left_zone.left() + 4.0, left_zone.top() + 26.0),
+                    Pos2::new(left_zone.right() - 4.0, left_zone.bottom() - 4.0),
+                );
+                let cell_gap_x = if opp_count <= 2 { 14.0 } else { 10.0 };
+                let cell_gap_y = if opp_count <= 4 { 24.0 } else { 20.0 };
+
+                let mut best_cols = 1usize;
+                let mut best_tile = 0.0_f32;
+                for cols in 1..=(opp_count.min(3)) {
+                    let rows = (opp_count + cols - 1) / cols;
+                    let cell_w = ((grid_rect.width() - cell_gap_x * (cols as f32 - 1.0))
+                        / cols as f32)
+                        .max(40.0);
+                    let cell_h = ((grid_rect.height() - cell_gap_y * (rows as f32 - 1.0))
+                        / rows as f32
+                        - 18.0)
+                        .max(40.0);
+                    let cand = (cell_w / DUAL_COLS as f32).min(cell_h / DUAL_ROWS as f32);
+                    if cand > best_tile {
+                        best_tile = cand;
+                        best_cols = cols;
+                    }
+                }
+                // Keep spectator boards noticeably smaller than the primary right arena
+                let opp_tile = best_tile.min(main_tile * 0.82).max(10.0);
+                let opp_rows = (opp_count + best_cols - 1) / best_cols;
+                let board_w = opp_tile * DUAL_COLS as f32;
+                let board_h = opp_tile * DUAL_ROWS as f32;
+                let header_h = 18.0_f32;
+                let total_grid_w =
+                    best_cols as f32 * board_w + (best_cols as f32 - 1.0) * cell_gap_x;
+                let total_grid_h = opp_rows as f32 * (board_h + header_h)
+                    + (opp_rows as f32 - 1.0) * (cell_gap_y - header_h).max(6.0);
+                let start_x = grid_rect.center().x - total_grid_w * 0.5;
+                let start_y = grid_rect.center().y - total_grid_h * 0.5;
+                let row_step = board_h + cell_gap_y.max(header_h + 6.0);
+
+                for (idx, opp_id) in opponents.iter().enumerate() {
+                    let c = idx % best_cols;
+                    let r = idx / best_cols;
+                    let ox = start_x + c as f32 * (board_w + cell_gap_x);
+                    let oy = start_y + header_h + r as f32 * row_step;
+                    arenas[opp_id.index()] = Some((Pos2::new(ox, oy), opp_tile, false));
+                }
+
                 Self {
-                    mode,
-                    tile,
-                    p1_origin: Pos2::new(start_x, start_y),
-                    p2_origin: Pos2::new(start_x + arena_w + gap, start_y),
+                    mode: sim.mode,
+                    local_player: effective_local,
+                    arenas,
+                    left_grid_zone: Some(left_zone),
+                    right_main_zone: Some(right_zone),
+                    tug_origin: main_origin,
+                    tug_tile: main_tile,
                 }
             }
             GameMode::TugOfWar => {
                 let pad = 12.0;
                 let avail_w = (rect.width() - pad * 2.0).max(260.0);
-                let avail_h = (rect.height() - pad * 2.0 - 28.0).max(160.0);
+                let avail_h = (rect.height() - pad * 2.0 - 30.0).max(160.0);
                 let tile = (avail_w / (TUG_COLS as f32))
                     .min(avail_h / (TUG_ROWS as f32))
                     .max(14.0);
@@ -73,48 +193,78 @@ impl ArenaTransform {
                     rect.center().x - board_w * 0.5,
                     rect.center().y - board_h * 0.5 + 10.0,
                 );
+                for p in &sim.players {
+                    arenas[p.id.index()] = Some((origin, tile, true));
+                }
                 Self {
-                    mode,
-                    tile,
-                    p1_origin: origin,
-                    p2_origin: origin,
+                    mode: sim.mode,
+                    local_player,
+                    arenas,
+                    left_grid_zone: None,
+                    right_main_zone: None,
+                    tug_origin: origin,
+                    tug_tile: tile,
                 }
             }
         }
     }
 
+    fn arena_tile(&self, arena: PlayerId) -> f32 {
+        match self.mode {
+            GameMode::TugOfWar => self.tug_tile,
+            _ => self
+                .arenas
+                .get(arena.index())
+                .and_then(|x| *x)
+                .map(|(_, tile, _)| tile)
+                .unwrap_or(self.tug_tile),
+        }
+    }
+
+    fn arena_slot(&self, arena: PlayerId) -> Option<(Pos2, f32, bool)> {
+        match self.mode {
+            GameMode::TugOfWar => Some((self.tug_origin, self.tug_tile, true)),
+            _ => self.arenas.get(arena.index()).and_then(|x| *x),
+        }
+    }
+
     fn world_to_screen(&self, arena: PlayerId, wx: f32, wy: f32) -> Pos2 {
-        let origin = match self.mode {
-            GameMode::TugOfWar => self.p1_origin,
-            _ => match arena {
-                PlayerId::P1 => self.p1_origin,
-                PlayerId::P2 => self.p2_origin,
-            },
-        };
-        Pos2::new(origin.x + wx * self.tile, origin.y + wy * self.tile)
+        if let Some((origin, tile, _)) = self.arena_slot(arena) {
+            Pos2::new(origin.x + wx * tile, origin.y + wy * tile)
+        } else {
+            Pos2::ZERO
+        }
     }
 
     fn screen_to_world(&self, pos: Pos2) -> Option<(PlayerId, f32, f32)> {
         match self.mode {
             GameMode::TugOfWar => {
-                let wx = (pos.x - self.p1_origin.x) / self.tile;
-                let wy = (pos.y - self.p1_origin.y) / self.tile;
+                let wx = (pos.x - self.tug_origin.x) / self.tug_tile;
+                let wy = (pos.y - self.tug_origin.y) / self.tug_tile;
                 if wx >= 0.0 && wx < TUG_COLS as f32 && wy >= 0.0 && wy < TUG_ROWS as f32 {
-                    let owner = if wx <= 9.0 { PlayerId::P1 } else { PlayerId::P2 };
+                    let hovered_side = if wx <= 9.0 { 0 } else { 1 };
+                    let owner = if hovered_side == self.local_player.tug_side() {
+                        self.local_player
+                    } else {
+                        PlayerId(if hovered_side == 0 { 0 } else { 1 })
+                    };
                     Some((owner, wx, wy))
                 } else {
                     None
                 }
             }
             _ => {
-                for &(arena, origin) in &[
-                    (PlayerId::P1, self.p1_origin),
-                    (PlayerId::P2, self.p2_origin),
-                ] {
-                    let wx = (pos.x - origin.x) / self.tile;
-                    let wy = (pos.y - origin.y) / self.tile;
-                    if wx >= 0.0 && wx < DUAL_COLS as f32 && wy >= 0.0 && wy < DUAL_ROWS as f32 {
-                        return Some((arena, wx, wy));
+                for (i, slot_opt) in self.arenas.iter().enumerate() {
+                    if let Some((origin, tile, _)) = *slot_opt {
+                        let wx = (pos.x - origin.x) / tile;
+                        let wy = (pos.y - origin.y) / tile;
+                        if wx >= 0.0
+                            && wx < DUAL_COLS as f32
+                            && wy >= 0.0
+                            && wy < DUAL_ROWS as f32
+                        {
+                            return Some((PlayerId(i as u8), wx, wy));
+                        }
                     }
                 }
                 None
@@ -139,18 +289,34 @@ pub fn draw_battlefield(
     painter.rect_filled(rect, 0.0, pal.bg_outer);
     let pulse = 0.5 + 0.5 * (input.ui_time * 1.4).sin();
     let glow_r = rect.height() * 0.55;
+    let local_col = input.local_player.color();
+    let opp_col = input
+        .target_opponent
+        .map(|id| id.color())
+        .unwrap_or(pal.p2_accent);
+
     painter.circle_filled(
         Pos2::new(rect.left() + rect.width() * 0.22, rect.center().y),
         glow_r,
-        Color32::from_rgba_unmultiplied(pal.p1_accent.r(), pal.p1_accent.g(), pal.p1_accent.b(), (10.0 + pulse * 10.0) as u8),
+        Color32::from_rgba_unmultiplied(
+            opp_col.r(),
+            opp_col.g(),
+            opp_col.b(),
+            (9.0 + (1.0 - pulse) * 9.0) as u8,
+        ),
     );
     painter.circle_filled(
-        Pos2::new(rect.right() - rect.width() * 0.22, rect.center().y),
+        Pos2::new(rect.right() - rect.width() * 0.25, rect.center().y),
         glow_r,
-        Color32::from_rgba_unmultiplied(pal.p2_accent.r(), pal.p2_accent.g(), pal.p2_accent.b(), (10.0 + (1.0 - pulse) * 10.0) as u8),
+        Color32::from_rgba_unmultiplied(
+            local_col.r(),
+            local_col.g(),
+            local_col.b(),
+            (11.0 + pulse * 10.0) as u8,
+        ),
     );
 
-    let xf = ArenaTransform::from_rect(sim.mode, rect);
+    let xf = ArenaTransform::from_rect(sim, rect, input.local_player);
     let hover_pos = response.hover_pos().or(input.pointer_pos);
     let hovered_world = hover_pos.and_then(|p| xf.screen_to_world(p));
     out.hovered_world = hovered_world;
@@ -159,39 +325,80 @@ pub fn draw_battlefield(
         out.right_clicked = true;
     }
 
+    // Section framing & glowing divider in Multi-Arena Dual modes
+    if let (Some(left_z), Some(right_z)) = (xf.left_grid_zone, xf.right_main_zone) {
+        let div_x = (left_z.right() + right_z.left()) * 0.5;
+        painter.line_segment(
+            [Pos2::new(div_x, left_z.top() + 8.0), Pos2::new(div_x, left_z.bottom() - 8.0)],
+            Stroke::new(
+                1.6_f32,
+                Color32::from_rgba_unmultiplied(local_col.r(), local_col.g(), local_col.b(), 65),
+            ),
+        );
+        let left_title = if sim.mode == GameMode::PvpSend {
+            format!(
+                "НАБЛЮДЕНИЕ • СОПЕРНИКИ ({}) — клик по полю выберет цель",
+                sim.players.len().saturating_sub(1)
+            )
+        } else {
+            format!(
+                "НАБЛЮДЕНИЕ • СОПЕРНИКИ ({})",
+                sim.players.len().saturating_sub(1)
+            )
+        };
+        painter.text(
+            Pos2::new(left_z.center().x, left_z.top() + 10.0),
+            Align2::CENTER_CENTER,
+            left_title,
+            FontId::proportional(11.5),
+            Color32::from_rgb(148, 163, 184),
+        );
+        painter.text(
+            Pos2::new(right_z.center().x, right_z.top() + 10.0),
+            Align2::CENTER_CENTER,
+            "ВАША ОСНОВНАЯ АРЕНА (СВОБОДНОЕ СТРОИТЕЛЬСТВО)",
+            FontId::proportional(12.0),
+            local_col,
+        );
+    }
+
     // 1. Draw Map Boards & Rich Continuous Terrain (no grid!)
     match sim.mode {
         GameMode::PvpSend | GameMode::RaceSurvival => {
-            draw_dual_board(
-                &painter,
-                xf,
-                PlayerId::P1,
-                sim,
-                assets,
-                &pal,
-                input.local_player == PlayerId::P1,
-            );
-            draw_dual_board(
-                &painter,
-                xf,
-                PlayerId::P2,
-                sim,
-                assets,
-                &pal,
-                input.local_player == PlayerId::P2,
-            );
+            for p_state in &sim.players {
+                let is_local = p_state.id == xf.local_player;
+                let is_target = !is_local && input.target_opponent == Some(p_state.id);
+                let is_hovered_opp = !is_local
+                    && sim.mode == GameMode::PvpSend
+                    && input.active_build.is_none()
+                    && hovered_world.map_or(false, |(id, _, _)| id == p_state.id);
+                draw_dual_board(
+                    &painter,
+                    xf,
+                    p_state.id,
+                    sim,
+                    assets,
+                    &pal,
+                    is_local,
+                    is_target,
+                    is_hovered_opp,
+                    input.ui_time,
+                );
+            }
         }
         GameMode::TugOfWar => {
-            draw_tug_board(&painter, xf, sim, assets, &pal, input.local_player);
+            draw_tug_board(&painter, xf, sim, assets, &pal, xf.local_player, input.ui_time);
         }
     }
 
     // 2. Selected Tower Range Highlight
     if let Some(sel_id) = input.selected_tower_id {
         if let Some(t) = sim.towers.iter().find(|t| t.id == sel_id) {
-            let center = xf.world_to_screen(t.owner, t.x, t.y);
+            let arena = t.owner;
+            let tile = xf.arena_tile(arena);
+            let center = xf.world_to_screen(arena, t.x, t.y);
             let stats = t.kind.stats(t.level);
-            let r_px = stats.range * xf.tile;
+            let r_px = stats.range * tile;
             let col = pal.tower_colors[t.kind.index()];
             painter.circle_filled(
                 center,
@@ -204,17 +411,35 @@ pub fn draw_battlefield(
 
     // 3. Towers (Unique Sprites + Level Aura + Rotating Turrets!)
     for tower in &sim.towers {
+        if xf.arena_slot(tower.owner).is_none() {
+            continue;
+        }
         let is_selected = input.selected_tower_id == Some(tower.id);
-        draw_tower(&painter, xf, tower, sim.theme, &pal, assets, is_selected, sim.elapsed);
+        draw_tower(
+            &painter,
+            xf,
+            tower,
+            sim.theme,
+            &pal,
+            assets,
+            is_selected,
+            sim.elapsed,
+        );
     }
 
     // 4. Units (Oriented Sprites along path + HP & Slow aura)
     for unit in &sim.units {
+        if xf.arena_slot(unit.target_player).is_none() {
+            continue;
+        }
         draw_unit(&painter, xf, unit, sim.theme, &pal, assets);
     }
 
     // 5. Styled Projectiles
     for proj in &sim.projectiles {
+        if xf.arena_slot(proj.target_arena).is_none() {
+            continue;
+        }
         draw_projectile(&painter, xf, proj, sim.theme, &pal);
     }
 
@@ -223,8 +448,12 @@ pub fn draw_battlefield(
         draw_effect(&painter, xf, eff, &pal);
     }
 
-    // 7. Floating Texts
+    // 7. Floating Texts (full on main arena, skip tiny text clutter on compact grids)
     for ft in &sim.floating_texts {
+        let tile = xf.arena_tile(ft.arena);
+        if ft.arena != xf.local_player && tile < 18.0 {
+            continue;
+        }
         let pos = xf.world_to_screen(ft.arena, ft.x, ft.y);
         let alpha = ((ft.ttl.min(0.6) / 0.6) * 255.0) as u8;
         let col = match ft.kind {
@@ -232,28 +461,58 @@ pub fn draw_battlefield(
             FloatingKind::Damage => Color32::from_rgba_unmultiplied(248, 113, 113, alpha),
             FloatingKind::Info => Color32::from_rgba_unmultiplied(125, 211, 252, alpha),
         };
+        let font_sz = (tile * 0.32).clamp(9.0, 16.0);
         painter.text(
             pos + Vec2::new(1.0, 1.0),
             Align2::CENTER_CENTER,
             &ft.text,
-            FontId::proportional((xf.tile * 0.34).clamp(11.0, 16.0)),
+            FontId::proportional(font_sz),
             Color32::from_rgba_unmultiplied(0, 0, 0, alpha / 2),
         );
         painter.text(
             pos,
             Align2::CENTER_CENTER,
             &ft.text,
-            FontId::proportional((xf.tile * 0.34).clamp(11.0, 16.0)),
+            FontId::proportional(font_sz),
             col,
         );
     }
 
-    // 8. Free-Placement Hover / Drag Ghost Preview (rendered ON TOP so always clearly visible!)
+    // 7b. Eliminated dim overlays in DualArena modes
+    if sim.mode != GameMode::TugOfWar {
+        for p_state in &sim.players {
+            if !p_state.eliminated {
+                continue;
+            }
+            if let Some((origin, tile, _)) = xf.arena_slot(p_state.id) {
+                let b_rect = Rect::from_min_size(
+                    origin,
+                    Vec2::new(tile * DUAL_COLS as f32, tile * DUAL_ROWS as f32),
+                );
+                painter.rect_filled(
+                    b_rect,
+                    6.0,
+                    Color32::from_rgba_unmultiplied(8, 12, 22, 165),
+                );
+                let sz = (tile * 0.72).clamp(12.0, 24.0);
+                painter.text(
+                    b_rect.center(),
+                    Align2::CENTER_CENTER,
+                    "ВЫБЫЛ",
+                    FontId::proportional(sz),
+                    Color32::from_rgb(248, 113, 113),
+                );
+            }
+        }
+    }
+
+    // 8. Free-Placement Hover / Drag Ghost Preview
     if let (Some(build_kind), Some((h_owner, wx, wy))) = (input.active_build, hovered_world) {
+        let tile = xf.arena_tile(h_owner);
         let center = xf.world_to_screen(h_owner, wx, wy);
-        let footprint_r = TOWER_RADIUS * xf.tile;
+        let footprint_r = TOWER_RADIUS * tile;
         let affordable = input.local_gold >= build_kind.build_cost();
-        let placement_res = if h_owner != input.local_player {
+        let placement_res = if h_owner != xf.local_player {
             Err("Территория соперника!")
         } else {
             check_free_placement(sim.mode, h_owner, wx, wy, &sim.towers)
@@ -265,9 +524,8 @@ pub fn draw_battlefield(
             Color32::from_rgb(248, 113, 113)
         };
 
-        // Range circle
         let stats = build_kind.stats(1);
-        let r_px = stats.range * xf.tile;
+        let r_px = stats.range * tile;
         painter.circle_filled(
             center,
             r_px,
@@ -276,10 +534,12 @@ pub fn draw_battlefield(
         painter.circle_stroke(
             center,
             r_px,
-            Stroke::new(1.6_f32, Color32::from_rgba_unmultiplied(ring_col.r(), ring_col.g(), ring_col.b(), 170)),
+            Stroke::new(
+                1.6_f32,
+                Color32::from_rgba_unmultiplied(ring_col.r(), ring_col.g(), ring_col.b(), 170),
+            ),
         );
 
-        // Circular footprint
         painter.circle_filled(
             center,
             footprint_r,
@@ -287,7 +547,6 @@ pub fn draw_battlefield(
         );
         painter.circle_stroke(center, footprint_r, Stroke::new(2.2_f32, ring_col));
 
-        // Ghost tower sprite
         let ghost_tint = if is_valid {
             Color32::from_rgba_unmultiplied(255, 255, 255, 200)
         } else {
@@ -297,12 +556,11 @@ pub fn draw_battlefield(
             &painter,
             assets.tower_icon(sim.theme, build_kind),
             center,
-            Vec2::splat(xf.tile * 0.92),
+            Vec2::splat(tile * 0.92),
             0.0,
             ghost_tint,
         );
 
-        // Clear status pill above cursor when invalid
         if let Err(reason) = placement_res {
             painter.text(
                 center - Vec2::new(0.0, footprint_r + 12.0),
@@ -325,14 +583,27 @@ pub fn draw_battlefield(
     // 9. Handle Click
     if response.clicked() {
         if let Some((owner, wx, wy)) = hovered_world {
-            let hit_r_sq = (TOWER_RADIUS + 0.08).powi(2);
-            let hit_tower = sim.towers.iter().find(|t| {
-                t.owner == owner && ((t.x - wx).powi(2) + (t.y - wy).powi(2) <= hit_r_sq)
-            });
-            if let Some(t) = hit_tower {
-                out.clicked_tower_id = Some(t.id);
+            if owner != xf.local_player
+                && sim.mode == GameMode::PvpSend
+                && input.active_build.is_none()
+            {
+                let is_alive = sim
+                    .players
+                    .get(owner.index())
+                    .map_or(false, |p| !p.eliminated);
+                if is_alive {
+                    out.clicked_opponent = Some(owner);
+                }
             } else {
-                out.clicked_world = Some((owner, wx, wy));
+                let hit_r_sq = (TOWER_RADIUS + 0.08).powi(2);
+                let hit_tower = sim.towers.iter().find(|t| {
+                    t.owner == owner && ((t.x - wx).powi(2) + (t.y - wy).powi(2) <= hit_r_sq)
+                });
+                if let Some(t) = hit_tower {
+                    out.clicked_tower_id = Some(t.id);
+                } else {
+                    out.clicked_world = Some((owner, wx, wy));
+                }
             }
         }
     }
@@ -340,6 +611,7 @@ pub fn draw_battlefield(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_dual_board(
     painter: &Painter,
     xf: ArenaTransform,
@@ -348,41 +620,62 @@ fn draw_dual_board(
     assets: &GameAssets,
     pal: &ThemePalette,
     is_local: bool,
+    is_target: bool,
+    is_hovered_opp: bool,
+    ui_time: f32,
 ) {
-    let origin = match arena {
-        PlayerId::P1 => xf.p1_origin,
-        PlayerId::P2 => xf.p2_origin,
+    let Some((origin, tile, is_main)) = xf.arena_slot(arena) else {
+        return;
     };
     let board_rect = Rect::from_min_size(
         origin,
-        Vec2::new(xf.tile * DUAL_COLS as f32, xf.tile * DUAL_ROWS as f32),
+        Vec2::new(tile * DUAL_COLS as f32, tile * DUAL_ROWS as f32),
     );
-    // Subtle outer frame shadow
     painter.rect_filled(
-        board_rect.expand(4.0),
-        8.0,
+        board_rect.expand(3.0),
+        7.0,
         Color32::from_rgba_unmultiplied(0, 0, 0, 90),
     );
     painter.rect_filled(board_rect, 6.0, pal.board_bg);
 
-    // Arena Header Tag
     let p_state = &sim.players[arena.index()];
-    let accent = if arena == PlayerId::P1 {
-        pal.p1_accent
-    } else {
-        pal.p2_accent
-    };
+    let accent = arena.color();
+
     let badge = if is_local {
-        format!("▶ {} (ВАША БАЗА)", p_state.name)
+        format!(
+            "▶ {} (ВЫ) • ♥{}/{}",
+            p_state.name, p_state.hp, p_state.max_hp
+        )
+    } else if p_state.eliminated {
+        format!("{} • ВЫБЫЛ", p_state.name)
+    } else if is_target {
+        format!(
+            "🎯 {} • ♥{}/{}",
+            p_state.name, p_state.hp, p_state.max_hp
+        )
     } else {
-        format!("{} (ПРОТИВНИК)", p_state.name)
+        format!(
+            "{} • ♥{}/{}",
+            p_state.name, p_state.hp, p_state.max_hp
+        )
+    };
+    let font_sz = if is_main {
+        13.5
+    } else {
+        (tile * 0.44).clamp(10.0, 12.5)
     };
     painter.text(
-        Pos2::new(board_rect.center().x, board_rect.top() - 14.0),
+        Pos2::new(board_rect.center().x, board_rect.top() - 9.0),
         Align2::CENTER_CENTER,
         badge,
-        FontId::proportional(14.0),
-        accent,
+        FontId::proportional(font_sz),
+        if is_target {
+            NEON_AMBER
+        } else if p_state.eliminated {
+            Color32::from_rgb(148, 163, 184)
+        } else {
+            accent
+        },
     );
 
     // Continuous natural terrain (NO square grid!)
@@ -404,15 +697,15 @@ fn draw_dual_board(
 
     // Animated Spawn Vortex Portal
     let spawn = xf.world_to_screen(arena, wps[0].0, wps[0].1);
-    draw_spawn_portal(painter, spawn, xf.tile * 0.34, sim.elapsed);
+    draw_spawn_portal(painter, spawn, tile * 0.34, sim.elapsed);
 
     // Detailed Citadel Sprite
-    let base = wps.last().copied().unwrap_or((8.5, 8.5));
+    let base = wps.last().copied().unwrap_or((8.5, 8.6));
     let base_pos = xf.world_to_screen(arena, base.0, base.1);
     draw_citadel(
         painter,
         base_pos,
-        xf.tile * 0.96,
+        tile * 0.96,
         accent,
         p_state.hp,
         p_state.max_hp,
@@ -421,16 +714,55 @@ fn draw_dual_board(
 
     // Animated neon arena border
     if is_local {
-        let pulse = 0.6 + 0.4 * (sim.elapsed * 2.8).sin();
+        let pulse = 0.6 + 0.4 * (ui_time * 2.8).sin();
         painter.rect_stroke(
             board_rect.expand(3.0),
             9.0_f32,
-            Stroke::new(4.0_f32, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), (38.0 * pulse) as u8)),
+            Stroke::new(
+                4.0_f32,
+                Color32::from_rgba_unmultiplied(
+                    accent.r(),
+                    accent.g(),
+                    accent.b(),
+                    (38.0 * pulse) as u8,
+                ),
+            ),
         );
-        painter.rect_stroke(board_rect, 6.0_f32, Stroke::new(2.4_f32, accent));
+        painter.rect_stroke(board_rect, 6.0_f32, Stroke::new(2.2_f32, accent));
+        draw_perimeter_comet(painter, board_rect, (ui_time * 0.16) % 1.0, accent);
         draw_corner_brackets(painter, board_rect, 16.0, accent);
+    } else if is_target {
+        let pulse = 0.65 + 0.35 * (ui_time * 4.0).sin();
+        painter.rect_stroke(
+            board_rect.expand(2.5),
+            7.0_f32,
+            Stroke::new(
+                3.0_f32,
+                Color32::from_rgba_unmultiplied(
+                    NEON_AMBER.r(),
+                    NEON_AMBER.g(),
+                    NEON_AMBER.b(),
+                    (75.0 * pulse) as u8,
+                ),
+            ),
+        );
+        painter.rect_stroke(board_rect, 6.0_f32, Stroke::new(2.0_f32, NEON_AMBER));
+        draw_corner_brackets(painter, board_rect, (tile * 0.45).clamp(6.0, 12.0), NEON_AMBER);
+    } else if is_hovered_opp && !p_state.eliminated {
+        painter.rect_stroke(
+            board_rect,
+            6.0_f32,
+            Stroke::new(1.8_f32, Color32::from_rgb(203, 213, 225)),
+        );
     } else {
-        painter.rect_stroke(board_rect, 6.0_f32, Stroke::new(1.5_f32, pal.panel_border));
+        painter.rect_stroke(
+            board_rect,
+            6.0_f32,
+            Stroke::new(
+                1.4_f32,
+                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 105),
+            ),
+        );
     }
 }
 
@@ -441,11 +773,13 @@ fn draw_tug_board(
     assets: &GameAssets,
     pal: &ThemePalette,
     local_player: PlayerId,
+    ui_time: f32,
 ) {
-    let origin = xf.p1_origin;
+    let origin = xf.tug_origin;
+    let tile = xf.tug_tile;
     let board_rect = Rect::from_min_size(
         origin,
-        Vec2::new(xf.tile * TUG_COLS as f32, xf.tile * TUG_ROWS as f32),
+        Vec2::new(tile * TUG_COLS as f32, tile * TUG_ROWS as f32),
     );
     painter.rect_filled(
         board_rect.expand(4.0),
@@ -454,43 +788,69 @@ fn draw_tug_board(
     );
     painter.rect_filled(board_rect, 6.0, pal.board_bg);
 
-    let p1 = &sim.players[0];
-    let p2 = &sim.players[1];
-    let p1_label = if local_player == PlayerId::P1 {
-        format!("▶ {} (ВЫ — ЛЕВАЯ БАЗА)", p1.name)
+    let left_names: Vec<&str> = sim
+        .players
+        .iter()
+        .filter(|p| p.id.tug_side() == 0)
+        .map(|p| p.name.as_str())
+        .collect();
+    let right_names: Vec<&str> = sim
+        .players
+        .iter()
+        .filter(|p| p.id.tug_side() == 1)
+        .map(|p| p.name.as_str())
+        .collect();
+
+    let p1_hp = sim
+        .players
+        .iter()
+        .find(|p| p.id.tug_side() == 0 && !p.eliminated)
+        .or_else(|| sim.players.iter().find(|p| p.id.tug_side() == 0))
+        .map(|p| (p.hp, p.max_hp))
+        .unwrap_or((0, 20));
+    let p2_hp = sim
+        .players
+        .iter()
+        .find(|p| p.id.tug_side() == 1 && !p.eliminated)
+        .or_else(|| sim.players.iter().find(|p| p.id.tug_side() == 1))
+        .map(|p| (p.hp, p.max_hp))
+        .unwrap_or((0, 20));
+
+    let p1_label = if local_player.tug_side() == 0 {
+        format!("▶ {} (ВАША СТОРОНА — ЛЕВО)", left_names.join(", "))
     } else {
-        format!("{} (ЛЕВАЯ БАЗА)", p1.name)
+        format!("{} (ЛЕВАЯ СТОРОНА)", left_names.join(", "))
     };
-    let p2_label = if local_player == PlayerId::P2 {
-        format!("▶ {} (ВЫ — ПРАВАЯ БАЗА)", p2.name)
+    let p2_label = if local_player.tug_side() == 1 {
+        format!("▶ {} (ВАША СТОРОНА — ПРАВО)", right_names.join(", "))
     } else {
-        format!("{} (ПРАВАЯ БАЗА)", p2.name)
+        format!("{} (ПРАВАЯ СТОРОНА)", right_names.join(", "))
     };
+
     painter.text(
-        Pos2::new(origin.x + xf.tile * 4.5, board_rect.top() - 14.0),
+        Pos2::new(origin.x + tile * 4.5, board_rect.top() - 14.0),
         Align2::CENTER_CENTER,
         p1_label,
-        FontId::proportional(13.5),
+        FontId::proportional(13.0),
         pal.p1_accent,
     );
     painter.text(
-        Pos2::new(origin.x + xf.tile * 13.5, board_rect.top() - 14.0),
+        Pos2::new(origin.x + tile * 13.5, board_rect.top() - 14.0),
         Align2::CENTER_CENTER,
         p2_label,
-        FontId::proportional(13.5),
+        FontId::proportional(13.0),
         pal.p2_accent,
     );
 
-    // Continuous TugOfWar terrain (NO square grid!) + subtle territory shading
-    let p1_half = Rect::from_min_size(origin, Vec2::new(xf.tile * 9.0, xf.tile * TUG_ROWS as f32));
+    let p1_half = Rect::from_min_size(origin, Vec2::new(tile * 9.0, tile * TUG_ROWS as f32));
     let p2_half = Rect::from_min_size(
-        Pos2::new(origin.x + xf.tile * 9.0, origin.y),
-        Vec2::new(xf.tile * 9.0, xf.tile * TUG_ROWS as f32),
+        Pos2::new(origin.x + tile * 9.0, origin.y),
+        Vec2::new(tile * 9.0, tile * TUG_ROWS as f32),
     );
     painter.rect_filled(
         p1_half,
         0.0,
-        if local_player == PlayerId::P1 {
+        if local_player.tug_side() == 0 {
             blend_tint(pal.tile_even, pal.p1_accent, 0.06)
         } else {
             pal.tile_even
@@ -499,17 +859,17 @@ fn draw_tug_board(
     painter.rect_filled(
         p2_half,
         0.0,
-        if local_player == PlayerId::P2 {
+        if local_player.tug_side() == 1 {
             blend_tint(pal.tile_even, pal.p2_accent, 0.06)
         } else {
             pal.tile_odd
         },
     );
-    // Citadel zones
-    let c1_zone = Rect::from_min_size(origin, Vec2::new(xf.tile * 1.0, xf.tile * TUG_ROWS as f32));
+
+    let c1_zone = Rect::from_min_size(origin, Vec2::new(tile * 1.0, tile * TUG_ROWS as f32));
     let c2_zone = Rect::from_min_size(
-        Pos2::new(origin.x + xf.tile * 17.0, origin.y),
-        Vec2::new(xf.tile * 1.0, xf.tile * TUG_ROWS as f32),
+        Pos2::new(origin.x + tile * 17.0, origin.y),
+        Vec2::new(tile * 1.0, tile * TUG_ROWS as f32),
     );
     painter.rect_filled(
         c1_zone,
@@ -539,21 +899,21 @@ fn draw_tug_board(
         draw_road_polyline(painter, xf, PlayerId::P1, &wps, sim.theme, pal, sim.elapsed);
     }
 
-    let mid_x = origin.x + 9.0 * xf.tile;
+    let mid_x = origin.x + 9.0 * tile;
     painter.line_segment(
         [Pos2::new(mid_x, origin.y), Pos2::new(mid_x, board_rect.bottom())],
         Stroke::new(2.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 95)),
     );
 
     painter.text(
-        Pos2::new(mid_x, origin.y + xf.tile * 2.15),
+        Pos2::new(mid_x, origin.y + tile * 2.15),
         Align2::CENTER_CENTER,
         "▲ ВЕРХНЯЯ ЛИНИЯ",
         FontId::proportional(11.5),
         Color32::from_rgba_unmultiplied(241, 245, 249, 180),
     );
     painter.text(
-        Pos2::new(mid_x, origin.y + xf.tile * 7.85),
+        Pos2::new(mid_x, origin.y + tile * 7.85),
         Align2::CENTER_CENTER,
         "▼ НИЖНЯЯ ЛИНИЯ",
         FontId::proportional(11.5),
@@ -563,24 +923,29 @@ fn draw_tug_board(
     let c1_pos = xf.world_to_screen(PlayerId::P1, 0.5, 5.0);
     let c2_pos = xf.world_to_screen(PlayerId::P1, 17.5, 5.0);
     let cit_tex = assets.citadel(sim.theme);
-    draw_citadel(painter, c1_pos, xf.tile * 1.15, pal.p1_accent, p1.hp, p1.max_hp, cit_tex);
-    draw_citadel(painter, c2_pos, xf.tile * 1.15, pal.p2_accent, p2.hp, p2.max_hp, cit_tex);
+    draw_citadel(painter, c1_pos, tile * 1.15, pal.p1_accent, p1_hp.0, p1_hp.1, cit_tex);
+    draw_citadel(painter, c2_pos, tile * 1.15, pal.p2_accent, p2_hp.0, p2_hp.1, cit_tex);
 
-    let accent = if local_player == PlayerId::P1 {
+    let accent = if local_player.tug_side() == 0 {
         pal.p1_accent
     } else {
         pal.p2_accent
     };
-    let pulse = 0.6 + 0.4 * (sim.elapsed * 2.6).sin();
+    let pulse = 0.6 + 0.4 * (ui_time * 2.6).sin();
     painter.rect_stroke(
         board_rect.expand(3.0),
         9.0_f32,
-        Stroke::new(3.5_f32, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), (32.0 * pulse) as u8)),
+        Stroke::new(
+            3.5_f32,
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), (32.0 * pulse) as u8),
+        ),
     );
     painter.rect_stroke(board_rect, 6.0_f32, Stroke::new(2.0_f32, pal.panel_border));
+    draw_perimeter_comet(painter, board_rect, (ui_time * 0.14) % 1.0, accent);
     draw_corner_brackets(painter, board_rect, 16.0, accent);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_continuous_terrain(
     painter: &Painter,
     xf: ArenaTransform,
@@ -592,8 +957,8 @@ fn draw_continuous_terrain(
     pal: &ThemePalette,
     elapsed: f32,
 ) {
-    // Soft organic terrain patches & scattered props avoiding the road
-    let count = (width_units * 3.5) as i32;
+    let tile = xf.arena_tile(arena);
+    let count = (width_units * 3.2) as i32;
     for i in 0..count {
         let seed1 = (i.wrapping_mul(2654435761_u32 as i32)).wrapping_add(1013904223);
         let seed2 = (i.wrapping_mul(1597334677)).wrapping_add(3812015801_u32 as i32);
@@ -604,9 +969,8 @@ fn draw_continuous_terrain(
         let wy = 0.55 + u2 * (height_units - 1.1);
         let pos = xf.world_to_screen(arena, wx, wy);
 
-        // Soft terrain glade/dune patch
         if i % 3 == 0 {
-            let patch_r = xf.tile * (0.65 + (i % 4) as f32 * 0.25);
+            let patch_r = tile * (0.65 + (i % 4) as f32 * 0.25);
             let patch_col = match theme {
                 VisualTheme::Fantasy => Color32::from_rgba_unmultiplied(46, 86, 42, 48),
                 VisualTheme::SciFi => Color32::from_rgba_unmultiplied(24, 38, 66, 52),
@@ -615,7 +979,6 @@ fn draw_continuous_terrain(
             painter.circle_filled(pos, patch_r, patch_col);
         }
 
-        // Props only outside road clearance
         if dist_to_roads(mode, arena, wx, wy) < ROAD_CLEARANCE + 0.12 {
             continue;
         }
@@ -627,40 +990,68 @@ fn draw_continuous_terrain(
         match theme {
             VisualTheme::Fantasy => {
                 if prop_kind == 0 || prop_kind == 3 {
-                    // Tree / bush cluster
-                    let r = xf.tile * 0.16;
-                    painter.circle_filled(pos + Vec2::new(2.0, 2.0), r * 1.1, Color32::from_rgba_unmultiplied(0, 0, 0, 55));
+                    let r = tile * 0.16;
+                    painter.circle_filled(
+                        pos + Vec2::new(1.5, 1.5),
+                        r * 1.1,
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 55),
+                    );
                     painter.circle_filled(pos, r, Color32::from_rgb(30, 82, 40));
-                    painter.circle_filled(pos - Vec2::new(2.0, 2.0), r * 0.65, Color32::from_rgb(56, 126, 62));
+                    painter.circle_filled(
+                        pos - Vec2::new(1.2, 1.2),
+                        r * 0.65,
+                        Color32::from_rgb(56, 126, 62),
+                    );
                 } else if prop_kind == 2 {
-                    // Mossy stones
-                    painter.circle_filled(pos, xf.tile * 0.06, Color32::from_rgb(108, 114, 102));
-                    painter.circle_filled(pos + Vec2::new(5.0, 3.0), xf.tile * 0.04, Color32::from_rgb(138, 144, 132));
+                    painter.circle_filled(pos, tile * 0.06, Color32::from_rgb(108, 114, 102));
+                    painter.circle_filled(
+                        pos + Vec2::new(tile * 0.12, tile * 0.08),
+                        tile * 0.04,
+                        Color32::from_rgb(138, 144, 132),
+                    );
                 } else if prop_kind == 5 {
-                    // Flickering torch
                     let pulse = 1.0 + 0.16 * (elapsed * 6.0 + i as f32).sin();
-                    painter.circle_filled(pos, xf.tile * 0.15 * pulse, Color32::from_rgba_unmultiplied(249, 115, 22, 42));
-                    painter.circle_filled(pos, xf.tile * 0.05, Color32::from_rgb(253, 224, 71));
+                    painter.circle_filled(
+                        pos,
+                        tile * 0.15 * pulse,
+                        Color32::from_rgba_unmultiplied(249, 115, 22, 42),
+                    );
+                    painter.circle_filled(pos, tile * 0.05, Color32::from_rgb(253, 224, 71));
                 }
             }
             VisualTheme::SciFi => {
                 if prop_kind == 1 || prop_kind == 4 {
-                    let s = xf.tile * 0.24;
+                    let s = tile * 0.24;
                     let col = Color32::from_rgba_unmultiplied(56, 189, 248, 38);
-                    painter.line_segment([pos, pos + Vec2::new(s, 0.0)], Stroke::new(1.2_f32, col));
-                    painter.line_segment([pos + Vec2::new(s, 0.0), pos + Vec2::new(s, s * 0.7)], Stroke::new(1.2_f32, col));
-                    painter.circle_filled(pos + Vec2::new(s, s * 0.7), 2.0, Color32::from_rgba_unmultiplied(56, 189, 248, 68));
+                    painter.line_segment([pos, pos + Vec2::new(s, 0.0)], Stroke::new(1.1_f32, col));
+                    painter.line_segment(
+                        [pos + Vec2::new(s, 0.0), pos + Vec2::new(s, s * 0.7)],
+                        Stroke::new(1.1_f32, col),
+                    );
+                    painter.circle_filled(
+                        pos + Vec2::new(s, s * 0.7),
+                        (tile * 0.05).max(1.2),
+                        Color32::from_rgba_unmultiplied(56, 189, 248, 68),
+                    );
                 }
             }
             VisualTheme::Military => {
                 if prop_kind == 1 || prop_kind == 5 {
-                    let r = Rect::from_center_size(pos, Vec2::new(xf.tile * 0.22, xf.tile * 0.10));
+                    let r = Rect::from_center_size(pos, Vec2::new(tile * 0.22, tile * 0.10));
                     painter.rect_filled(r, 2.0, Color32::from_rgba_unmultiplied(154, 138, 102, 72));
                 } else if prop_kind == 3 {
                     painter.circle_stroke(
                         pos,
-                        xf.tile * 0.20,
-                        Stroke::new(0.9_f32, Color32::from_rgba_unmultiplied(pal.grid_line.r(), pal.grid_line.g(), pal.grid_line.b(), 35)),
+                        tile * 0.20,
+                        Stroke::new(
+                            0.9_f32,
+                            Color32::from_rgba_unmultiplied(
+                                pal.grid_line.r(),
+                                pal.grid_line.g(),
+                                pal.grid_line.b(),
+                                35,
+                            ),
+                        ),
                     );
                 }
             }
@@ -677,6 +1068,7 @@ fn draw_road_polyline(
     pal: &ThemePalette,
     elapsed: f32,
 ) {
+    let tile = xf.arena_tile(arena);
     let pts: Vec<Pos2> = wps
         .iter()
         .map(|&(x, y)| xf.world_to_screen(arena, x, y))
@@ -685,21 +1077,19 @@ fn draw_road_polyline(
         return;
     }
 
-    // Drop shadow / curb
     painter.add(Shape::line(
         pts.clone(),
-        Stroke::new(xf.tile * 0.90, Color32::from_rgba_unmultiplied(0, 0, 0, 85)),
+        Stroke::new(tile * 0.90, Color32::from_rgba_unmultiplied(0, 0, 0, 85)),
     ));
     painter.add(Shape::line(
         pts.clone(),
-        Stroke::new(xf.tile * 0.84, pal.road_outer),
+        Stroke::new(tile * 0.84, pal.road_outer),
     ));
     painter.add(Shape::line(
         pts.clone(),
-        Stroke::new(xf.tile * 0.64, pal.road_inner),
+        Stroke::new(tile * 0.64, pal.road_inner),
     ));
 
-    // Animated directional flow markers
     let phase = (elapsed * 1.4) % 1.0;
     for w in wps.windows(2) {
         let dx = w[1].0 - w[0].0;
@@ -711,25 +1101,26 @@ fn draw_road_polyline(
         let ang = dy.atan2(dx);
         let dir = Vec2::new(ang.cos(), ang.sin());
         let perp = Vec2::new(-dir.y, dir.x);
-        let steps = (len / 1.1).floor() as i32;
+        let steps = (len / 1.15).floor() as i32;
         for s in 0..=steps {
             let t = ((s as f32 + phase) / (steps as f32 + 1.0)).clamp(0.0, 1.0);
             let p = xf.world_to_screen(arena, w[0].0 + dx * t, w[0].1 + dy * t);
+            let mark_w = (tile * 0.045).clamp(1.0, 2.0);
             match theme {
                 VisualTheme::SciFi => {
-                    let tip = p + dir * (xf.tile * 0.12);
-                    let l = p - dir * (xf.tile * 0.06) + perp * (xf.tile * 0.10);
-                    let r = p - dir * (xf.tile * 0.06) - perp * (xf.tile * 0.10);
-                    painter.line_segment([l, tip], Stroke::new(1.6_f32, pal.road_marking));
-                    painter.line_segment([r, tip], Stroke::new(1.6_f32, pal.road_marking));
+                    let tip = p + dir * (tile * 0.12);
+                    let l = p - dir * (tile * 0.06) + perp * (tile * 0.10);
+                    let r = p - dir * (tile * 0.06) - perp * (tile * 0.10);
+                    painter.line_segment([l, tip], Stroke::new(mark_w, pal.road_marking));
+                    painter.line_segment([r, tip], Stroke::new(mark_w, pal.road_marking));
                 }
                 VisualTheme::Military => {
-                    let a = p - dir * (xf.tile * 0.12);
-                    let b = p + dir * (xf.tile * 0.12);
-                    painter.line_segment([a, b], Stroke::new(2.2_f32, pal.road_marking));
+                    let a = p - dir * (tile * 0.12);
+                    let b = p + dir * (tile * 0.12);
+                    painter.line_segment([a, b], Stroke::new(mark_w * 1.2, pal.road_marking));
                 }
                 VisualTheme::Fantasy => {
-                    painter.circle_filled(p, xf.tile * 0.06, pal.road_marking);
+                    painter.circle_filled(p, (tile * 0.06).max(1.2), pal.road_marking);
                 }
             }
         }
@@ -747,7 +1138,7 @@ fn draw_spawn_portal(painter: &Painter, center: Pos2, radius: f32, elapsed: f32)
     painter.circle_stroke(
         center,
         radius * 0.95,
-        Stroke::new(2.2_f32, Color32::from_rgb(253, 224, 71)),
+        Stroke::new((radius * 0.18).clamp(1.2, 2.4), Color32::from_rgb(253, 224, 71)),
     );
     painter.circle_filled(center, radius * 0.42, Color32::from_rgb(254, 240, 138));
 }
@@ -767,32 +1158,43 @@ fn draw_citadel(
         Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 45),
     );
     draw_rotated_texture(painter, tex, center, Vec2::splat(size_px), 0.0, Color32::WHITE);
-    painter.circle_stroke(center, size_px * 0.49, Stroke::new(2.0_f32, accent));
+    painter.circle_stroke(
+        center,
+        size_px * 0.49,
+        Stroke::new((size_px * 0.05).clamp(1.2, 2.2), accent),
+    );
 
-    // HP badge below/above citadel
-    let bw = size_px * 1.05;
-    let bh = 13.0;
+    let bw = (size_px * 1.08).max(20.0);
+    let bh = (size_px * 0.30).clamp(9.0, 13.5);
     let bar_rect = Rect::from_center_size(
-        center - Vec2::new(0.0, size_px * 0.56 + 6.0),
+        center - Vec2::new(0.0, size_px * 0.56 + 4.0),
         Vec2::new(bw, bh),
     );
     painter.rect_filled(bar_rect, 3.0, Color32::from_rgb(12, 16, 24));
     let frac = (hp.max(0) as f32 / max_hp.max(1) as f32).clamp(0.0, 1.0);
     painter.rect_filled(
-        Rect::from_min_size(bar_rect.min + Vec2::splat(1.5), Vec2::new((bw - 3.0) * frac, bh - 3.0)),
+        Rect::from_min_size(
+            bar_rect.min + Vec2::splat(1.2),
+            Vec2::new((bw - 2.4) * frac, (bh - 2.4).max(2.0)),
+        ),
         2.0,
         accent,
     );
-    painter.rect_stroke(bar_rect, 3.0, Stroke::new(1.0_f32, Color32::from_rgb(203, 213, 225)));
+    painter.rect_stroke(
+        bar_rect,
+        3.0,
+        Stroke::new(0.9_f32, Color32::from_rgb(203, 213, 225)),
+    );
     painter.text(
         bar_rect.center(),
         Align2::CENTER_CENTER,
         format!("{}", hp),
-        FontId::proportional(10.5),
+        FontId::proportional((bh * 0.80).clamp(7.5, 10.5)),
         Color32::WHITE,
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_tower(
     painter: &Painter,
     xf: ArenaTransform,
@@ -803,33 +1205,24 @@ fn draw_tower(
     is_selected: bool,
     elapsed: f32,
 ) {
+    let tile = xf.arena_tile(tower.owner);
     let center = xf.world_to_screen(tower.owner, tower.x, tower.y);
-    let owner_col = if tower.owner == PlayerId::P1 {
-        pal.p1_accent
-    } else {
-        pal.p2_accent
-    };
+    let owner_col = tower.owner.color();
 
-    // Upgrade aura & selection ring
     if tower.level >= 2 {
         let ring_col = if tower.level >= 3 {
             Color32::from_rgba_unmultiplied(250, 204, 21, 180)
         } else {
             Color32::from_rgba_unmultiplied(186, 230, 253, 140)
         };
-        painter.circle_stroke(center, xf.tile * 0.45, Stroke::new(1.8_f32, ring_col));
+        painter.circle_stroke(center, tile * 0.45, Stroke::new(1.5_f32, ring_col));
     }
     if is_selected {
         let pulse = 1.0 + 0.06 * (elapsed * 6.0).sin();
-        painter.circle_stroke(
-            center,
-            xf.tile * 0.50 * pulse,
-            Stroke::new(2.4_f32, Color32::WHITE),
-        );
+        painter.circle_stroke(center, tile * 0.50 * pulse, Stroke::new(2.2_f32, Color32::WHITE));
     }
 
-    // 1. Unique Base Sprite
-    let base_size = Vec2::splat(xf.tile * 0.94);
+    let base_size = Vec2::splat(tile * 0.94);
     draw_rotated_texture(
         painter,
         assets.tower_base(theme, tower.kind),
@@ -839,14 +1232,15 @@ fn draw_tower(
         Color32::WHITE,
     );
 
-    // Subtle owner corner dot/border cue
     painter.circle_stroke(
         center,
-        xf.tile * 0.42,
-        Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(owner_col.r(), owner_col.g(), owner_col.b(), 140)),
+        tile * 0.42,
+        Stroke::new(
+            1.1_f32,
+            Color32::from_rgba_unmultiplied(owner_col.r(), owner_col.g(), owner_col.b(), 140),
+        ),
     );
 
-    // 2. Unique Turret / Spire Sprite (rotated or gently spinning aura)
     let scale_lv = match tower.level {
         1 => 0.90,
         2 => 0.96,
@@ -863,30 +1257,30 @@ fn draw_tower(
         painter,
         assets.tower_turret(theme, tower.kind),
         center,
-        Vec2::splat(xf.tile * scale_lv),
+        Vec2::splat(tile * scale_lv),
         turret_angle,
         Color32::WHITE,
     );
 
-    // 3. Muzzle flash on shot
     if tower.muzzle_flash > 0.0 {
         let dir = Vec2::new(tower.angle.cos(), tower.angle.sin());
-        let tip = center + dir * (xf.tile * 0.36);
+        let tip = center + dir * (tile * 0.36);
         let flash_col = pal.tower_colors[tower.kind.index()];
         painter.circle_filled(
             tip,
-            xf.tile * 0.19,
+            tile * 0.19,
             Color32::from_rgba_unmultiplied(flash_col.r(), flash_col.g(), flash_col.b(), 150),
         );
-        painter.circle_filled(tip, xf.tile * 0.10, Color32::from_rgb(255, 252, 210));
+        painter.circle_filled(tip, tile * 0.10, Color32::from_rgb(255, 252, 210));
     }
 
-    // 4. Crisp Level Stars below tower
+    let pip_spacing = (tile * 0.17).clamp(4.0, 7.5);
+    let pip_r = (tile * 0.065).clamp(1.6, 2.8);
     for lv in 0..tower.level {
-        let offset_x = (lv as f32 - (tower.level as f32 - 1.0) * 0.5) * 7.5;
-        let pip = Pos2::new(center.x + offset_x, center.y + xf.tile * 0.40);
-        painter.circle_filled(pip, 3.2, Color32::from_rgb(15, 23, 42));
-        painter.circle_filled(pip, 2.3, Color32::from_rgb(250, 204, 21));
+        let offset_x = (lv as f32 - (tower.level as f32 - 1.0) * 0.5) * pip_spacing;
+        let pip = Pos2::new(center.x + offset_x, center.y + tile * 0.40);
+        painter.circle_filled(pip, pip_r + 0.8, Color32::from_rgb(15, 23, 42));
+        painter.circle_filled(pip, pip_r, Color32::from_rgb(250, 204, 21));
     }
 }
 
@@ -898,10 +1292,10 @@ fn draw_unit(
     pal: &ThemePalette,
     assets: &GameAssets,
 ) {
+    let tile = xf.arena_tile(unit.target_player);
     let pos = xf.world_to_screen(unit.target_player, unit.x, unit.y);
-    let r = unit.radius * xf.tile;
+    let r = unit.radius * tile;
 
-    // Facing angle along path
     let pts = match xf.mode {
         GameMode::TugOfWar => tug_waypoints(unit.lane, unit.target_player),
         _ => dual_waypoints(unit.target_player),
@@ -909,7 +1303,6 @@ fn draw_unit(
     let (nx, ny, _) = sample_path(&pts, unit.path_dist + 0.18);
     let angle = (ny - unit.y).atan2(nx - unit.x);
 
-    // Subtle theme unit glow halo
     let u_col = pal.unit_colors[unit.kind.index()];
     painter.circle_filled(
         pos,
@@ -917,7 +1310,6 @@ fn draw_unit(
         Color32::from_rgba_unmultiplied(u_col.r(), u_col.g(), u_col.b(), 36),
     );
 
-    // Slow frost aura
     if unit.slow_timer > 0.0 {
         painter.circle_filled(
             pos,
@@ -927,18 +1319,17 @@ fn draw_unit(
         painter.circle_stroke(
             pos,
             r * 1.38,
-            Stroke::new(1.8_f32, Color32::from_rgb(125, 211, 252)),
+            Stroke::new(1.5_f32, Color32::from_rgb(125, 211, 252)),
         );
     }
 
-    // TugOfWar ownership ring
     if xf.mode == GameMode::TugOfWar {
-        let team_col = if unit.target_player == PlayerId::P2 {
+        let team_col = if unit.target_player.tug_side() == 1 {
             pal.p1_accent
         } else {
             pal.p2_accent
         };
-        painter.circle_stroke(pos, r * 1.25, Stroke::new(1.8_f32, team_col));
+        painter.circle_stroke(pos, r * 1.25, Stroke::new(1.6_f32, team_col));
     }
 
     let tint = if unit.hit_flash > 0.0 {
@@ -956,11 +1347,14 @@ fn draw_unit(
         tint,
     );
 
-    // HP Bar
-    if unit.hp < unit.max_hp || unit.kind == crate::model::UnitKind::Boss || unit.kind == crate::model::UnitKind::Tank {
-        let bw = (r * 2.5).max(18.0);
-        let bh = 4.5;
-        let bar_rect = Rect::from_center_size(pos - Vec2::new(0.0, r * 1.35 + 4.0), Vec2::new(bw, bh));
+    if unit.hp < unit.max_hp
+        || unit.kind == crate::model::UnitKind::Boss
+        || unit.kind == crate::model::UnitKind::Tank
+    {
+        let bw = (r * 2.5).max(12.0);
+        let bh = (tile * 0.10).clamp(2.5, 4.5);
+        let bar_rect =
+            Rect::from_center_size(pos - Vec2::new(0.0, r * 1.35 + 3.0), Vec2::new(bw, bh));
         painter.rect_filled(bar_rect, 1.5, Color32::from_rgb(12, 16, 24));
         let frac = (unit.hp / unit.max_hp.max(1.0)).clamp(0.0, 1.0);
         let hp_col = if frac > 0.5 {
@@ -971,7 +1365,10 @@ fn draw_unit(
             Color32::from_rgb(248, 113, 113)
         };
         painter.rect_filled(
-            Rect::from_min_size(bar_rect.min + Vec2::splat(0.6), Vec2::new((bw - 1.2) * frac, bh - 1.2)),
+            Rect::from_min_size(
+                bar_rect.min + Vec2::splat(0.5),
+                Vec2::new((bw - 1.0) * frac, (bh - 1.0).max(1.2)),
+            ),
             1.0,
             hp_col,
         );
@@ -985,6 +1382,7 @@ fn draw_projectile(
     theme: VisualTheme,
     pal: &ThemePalette,
 ) {
+    let tile = xf.arena_tile(proj.target_arena);
     let pos = xf.world_to_screen(proj.target_arena, proj.x, proj.y);
     let target = xf.world_to_screen(proj.target_arena, proj.last_tx, proj.last_ty);
     let diff = target - pos;
@@ -997,41 +1395,70 @@ fn draw_projectile(
 
     match (theme, proj.kind) {
         (VisualTheme::Fantasy, TowerKind::Rapid) => {
-            // Feathered wooden arrow
-            let tail = pos - dir * (xf.tile * 0.22);
-            let tip = pos + dir * (xf.tile * 0.14);
-            painter.line_segment([tail, tip], Stroke::new(2.2_f32, Color32::from_rgb(236, 253, 245)));
-            painter.circle_filled(tip, 2.4, col);
+            let tail = pos - dir * (tile * 0.22);
+            let tip = pos + dir * (tile * 0.14);
+            painter.line_segment(
+                [tail, tip],
+                Stroke::new((tile * 0.05).clamp(1.2, 2.2), Color32::from_rgb(236, 253, 245)),
+            );
+            painter.circle_filled(tip, (tile * 0.06).max(1.5), col);
         }
         (VisualTheme::Fantasy, TowerKind::Splash) => {
-            // Blazing fireball
-            painter.circle_filled(pos, xf.tile * 0.19, Color32::from_rgba_unmultiplied(239, 68, 68, 95));
-            painter.circle_filled(pos, xf.tile * 0.12, Color32::from_rgb(251, 146, 60));
-            painter.circle_filled(pos, xf.tile * 0.06, Color32::from_rgb(254, 249, 195));
+            painter.circle_filled(
+                pos,
+                tile * 0.19,
+                Color32::from_rgba_unmultiplied(239, 68, 68, 95),
+            );
+            painter.circle_filled(pos, tile * 0.12, Color32::from_rgb(251, 146, 60));
+            painter.circle_filled(pos, tile * 0.06, Color32::from_rgb(254, 249, 195));
         }
         (VisualTheme::Military, TowerKind::Splash) => {
-            // Rocket with smoke trail
-            let tail = pos - dir * (xf.tile * 0.26);
-            painter.line_segment([tail, pos], Stroke::new(4.0_f32, Color32::from_rgba_unmultiplied(226, 232, 240, 140)));
-            painter.circle_filled(pos, xf.tile * 0.10, Color32::from_rgb(239, 68, 68));
-            painter.circle_filled(pos - dir * (xf.tile * 0.08), xf.tile * 0.07, Color32::from_rgb(253, 224, 71));
+            let tail = pos - dir * (tile * 0.26);
+            painter.line_segment(
+                [tail, pos],
+                Stroke::new(
+                    (tile * 0.09).clamp(1.8, 4.0),
+                    Color32::from_rgba_unmultiplied(226, 232, 240, 140),
+                ),
+            );
+            painter.circle_filled(pos, tile * 0.10, Color32::from_rgb(239, 68, 68));
+            painter.circle_filled(
+                pos - dir * (tile * 0.08),
+                tile * 0.07,
+                Color32::from_rgb(253, 224, 71),
+            );
         }
         _ => {
             let rad = match proj.kind {
-                TowerKind::Splash => xf.tile * 0.15,
-                TowerKind::Slow => xf.tile * 0.13,
-                _ => xf.tile * 0.09,
+                TowerKind::Splash => tile * 0.15,
+                TowerKind::Slow => tile * 0.13,
+                _ => tile * 0.09,
             };
-            let tail = pos - dir * (xf.tile * 0.18);
-            painter.line_segment([tail, pos], Stroke::new(2.5_f32, Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 140)));
-            painter.circle_filled(pos, rad * 1.5, Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 80));
+            let tail = pos - dir * (tile * 0.18);
+            painter.line_segment(
+                [tail, pos],
+                Stroke::new(
+                    (tile * 0.06).clamp(1.2, 2.5),
+                    Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 140),
+                ),
+            );
+            painter.circle_filled(
+                pos,
+                rad * 1.5,
+                Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 80),
+            );
             painter.circle_filled(pos, rad, Color32::WHITE);
-            painter.circle_stroke(pos, rad, Stroke::new(1.4_f32, col));
+            painter.circle_stroke(pos, rad, Stroke::new(1.1_f32, col));
         }
     }
 }
 
-fn draw_effect(painter: &Painter, xf: ArenaTransform, eff: &crate::model::VisualEffect, pal: &ThemePalette) {
+fn draw_effect(
+    painter: &Painter,
+    xf: ArenaTransform,
+    eff: &crate::model::VisualEffect,
+    pal: &ThemePalette,
+) {
     let alpha_f = (eff.ttl / eff.max_ttl).clamp(0.0, 1.0);
     let alpha = (alpha_f * 235.0) as u8;
     match eff.kind {
@@ -1042,20 +1469,30 @@ fn draw_effect(painter: &Painter, xf: ArenaTransform, eff: &crate::model::Visual
             y2,
             arena,
         } => {
+            if xf.arena_slot(arena).is_none() {
+                return;
+            }
+            let tile = xf.arena_tile(arena);
+            let scale = (tile / 44.0).clamp(0.45, 1.15);
             let p1 = xf.world_to_screen(arena, x1, y1);
             let p2 = xf.world_to_screen(arena, x2, y2);
             let base_col = pal.tower_colors[eff.color_idx as usize % 4];
             painter.line_segment(
                 [p1, p2],
                 Stroke::new(
-                    5.0 * alpha_f + 1.0,
-                    Color32::from_rgba_unmultiplied(base_col.r(), base_col.g(), base_col.b(), alpha / 2),
+                    (5.0 * alpha_f + 1.0) * scale,
+                    Color32::from_rgba_unmultiplied(
+                        base_col.r(),
+                        base_col.g(),
+                        base_col.b(),
+                        alpha / 2,
+                    ),
                 ),
             );
             painter.line_segment(
                 [p1, p2],
                 Stroke::new(
-                    2.2 * alpha_f + 0.5,
+                    (2.2 * alpha_f + 0.5) * scale,
                     Color32::from_rgba_unmultiplied(255, 255, 255, alpha),
                 ),
             );
@@ -1066,9 +1503,13 @@ fn draw_effect(painter: &Painter, xf: ArenaTransform, eff: &crate::model::Visual
             radius,
             arena,
         } => {
+            if xf.arena_slot(arena).is_none() {
+                return;
+            }
+            let tile = xf.arena_tile(arena);
             let center = xf.world_to_screen(arena, x, y);
             let expand = 1.0 - alpha_f * 0.45;
-            let r_px = radius * xf.tile * expand;
+            let r_px = radius * tile * expand;
             painter.circle_filled(
                 center,
                 r_px,
@@ -1077,7 +1518,10 @@ fn draw_effect(painter: &Painter, xf: ArenaTransform, eff: &crate::model::Visual
             painter.circle_stroke(
                 center,
                 r_px,
-                Stroke::new(2.4_f32, Color32::from_rgba_unmultiplied(253, 186, 116, alpha)),
+                Stroke::new(
+                    (tile * 0.055).clamp(1.2, 2.4),
+                    Color32::from_rgba_unmultiplied(253, 186, 116, alpha),
+                ),
             );
         }
         EffectKind::FrostRing {
@@ -1086,9 +1530,13 @@ fn draw_effect(painter: &Painter, xf: ArenaTransform, eff: &crate::model::Visual
             radius,
             arena,
         } => {
+            if xf.arena_slot(arena).is_none() {
+                return;
+            }
+            let tile = xf.arena_tile(arena);
             let center = xf.world_to_screen(arena, x, y);
             let expand = 1.0 - alpha_f * 0.35;
-            let r_px = radius * xf.tile * expand;
+            let r_px = radius * tile * expand;
             painter.circle_filled(
                 center,
                 r_px,
@@ -1097,20 +1545,24 @@ fn draw_effect(painter: &Painter, xf: ArenaTransform, eff: &crate::model::Visual
             painter.circle_stroke(
                 center,
                 r_px,
-                Stroke::new(2.0_f32, Color32::from_rgba_unmultiplied(147, 197, 253, alpha)),
+                Stroke::new(
+                    (tile * 0.045).clamp(1.1, 2.0),
+                    Color32::from_rgba_unmultiplied(147, 197, 253, alpha),
+                ),
             );
         }
         EffectKind::ClashSpark { x, y } => {
             let center = xf.world_to_screen(PlayerId::P1, x, y);
-            let r = xf.tile * 0.25 * (1.2 - alpha_f * 0.5);
+            let tile = xf.tug_tile;
+            let r = tile * 0.25 * (1.2 - alpha_f * 0.5);
             let c = Color32::from_rgba_unmultiplied(253, 224, 71, alpha);
             painter.line_segment(
                 [center - Vec2::new(r, 0.0), center + Vec2::new(r, 0.0)],
-                Stroke::new(2.0_f32, c),
+                Stroke::new(1.8_f32, c),
             );
             painter.line_segment(
                 [center - Vec2::new(0.0, r), center + Vec2::new(0.0, r)],
-                Stroke::new(2.0_f32, c),
+                Stroke::new(1.8_f32, c),
             );
         }
     }
@@ -1127,7 +1579,8 @@ fn draw_rotated_texture(
     let hw = size.x * 0.5;
     let hh = size.y * 0.5;
     let (sin, cos) = angle.sin_cos();
-    let rot = |dx: f32, dy: f32| Pos2::new(center.x + dx * cos - dy * sin, center.y + dx * sin + dy * cos);
+    let rot =
+        |dx: f32, dy: f32| Pos2::new(center.x + dx * cos - dy * sin, center.y + dx * sin + dy * cos);
 
     let mut mesh = Mesh::with_texture(tex.id());
     mesh.vertices.push(Vertex {

@@ -12,9 +12,9 @@ pub const ROAD_HALF_WIDTH: f32 = 0.40;
 pub const ROAD_CLEARANCE: f32 = TOWER_RADIUS + ROAD_HALF_WIDTH; // 0.75
 pub const TOWER_MIN_SPACING: f32 = TOWER_RADIUS * 2.02; // ~0.707
 
-/// Waypoints in local arena world space for DualArena modes.
-pub fn dual_waypoints(player: PlayerId) -> Vec<(f32, f32)> {
-    let p1 = [
+/// Waypoints in local arena world space for DualArena modes (consistent for all 2..10 players).
+pub fn dual_waypoints(_player: PlayerId) -> Vec<(f32, f32)> {
+    vec![
         (0.0, 1.5),
         (7.5, 1.5),
         (7.5, 4.5),
@@ -22,11 +22,7 @@ pub fn dual_waypoints(player: PlayerId) -> Vec<(f32, f32)> {
         (2.5, 7.5),
         (8.5, 7.5),
         (8.5, 8.6),
-    ];
-    match player {
-        PlayerId::P1 => p1.to_vec(),
-        PlayerId::P2 => p1.iter().map(|&(x, y)| (DUAL_COLS as f32 - x, y)).collect(),
-    }
+    ]
 }
 
 /// Waypoints for TugOfWar.
@@ -48,7 +44,7 @@ pub fn tug_waypoints(lane: u8, march_toward: PlayerId) -> Vec<(f32, f32)> {
             .map(|&(x, y)| (x, TUG_ROWS as f32 - y))
             .collect()
     };
-    if march_toward == PlayerId::P1 {
+    if march_toward.tug_side() == 0 {
         pts.reverse();
     }
     pts
@@ -155,9 +151,10 @@ pub fn check_free_placement(
             if y < 0.42 || y > TUG_ROWS as f32 - 0.42 {
                 return Err("Выход за границы карты");
             }
-            let valid_x = match owner {
-                PlayerId::P1 => (1.12..=8.62).contains(&x),
-                PlayerId::P2 => (9.38..=16.88).contains(&x),
+            let valid_x = if owner.tug_side() == 0 {
+                (1.12..=8.62).contains(&x)
+            } else {
+                (9.38..=16.88).contains(&x)
             };
             if !valid_x {
                 return Err("Нельзя строить на чужой территории или у цитадели!");
@@ -191,10 +188,13 @@ pub fn check_free_placement(
 pub fn bot_candidate_spots(mode: GameMode, owner: PlayerId) -> Vec<(f32, f32)> {
     let mut out = Vec::new();
     let (x_min, x_max) = match mode {
-        GameMode::TugOfWar => match owner {
-            PlayerId::P1 => (1.3, 8.4),
-            PlayerId::P2 => (9.6, 16.7),
-        },
+        GameMode::TugOfWar => {
+            if owner.tug_side() == 0 {
+                (1.3, 8.4)
+            } else {
+                (9.6, 16.7)
+            }
+        }
         _ => (0.6, DUAL_COLS as f32 - 0.6),
     };
     let mut y = 0.65_f32;

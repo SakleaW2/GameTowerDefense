@@ -4,7 +4,7 @@ use crate::map::{
 use crate::model::{
     EffectKind, EnemyUnit, FloatingKind, FloatingText, GameMode, MatchConfig, PlayerAction,
     PlayerId, PlayerState, Projectile, SimSnapshot, TargetPriority, Tower, TowerKind, UnitKind,
-    VisualEffect,
+    VisualEffect, MAX_PLAYERS,
 };
 
 const INCOME_INTERVAL: f32 = 6.0;
@@ -27,7 +27,7 @@ pub struct GameSim {
     pub wave_timer: f32,
     pub income_timer: f32,
     pub call_wave_cooldown: f32,
-    pub players: [PlayerState; 2],
+    pub players: Vec<PlayerState>,
     pub towers: Vec<Tower>,
     pub units: Vec<EnemyUnit>,
     pub projectiles: Vec<Projectile>,
@@ -60,30 +60,31 @@ impl GameSim {
             _ => 6.0,
         };
 
-        let p1 = PlayerState {
-            id: PlayerId::P1,
-            name: config.p1_name.clone(),
-            gold: starting_gold,
-            income: starting_income,
-            hp: starting_hp,
-            max_hp: starting_hp,
-            towers_built: 0,
-            units_sent: 0,
-            enemies_killed: 0,
-            total_damage_dealt: 0,
-        };
-        let p2 = PlayerState {
-            id: PlayerId::P2,
-            name: config.p2_name.clone(),
-            gold: starting_gold,
-            income: starting_income,
-            hp: starting_hp,
-            max_hp: starting_hp,
-            towers_built: 0,
-            units_sent: 0,
-            enemies_killed: 0,
-            total_damage_dealt: 0,
-        };
+        let mut names = config.player_names.clone();
+        while names.len() < 2 {
+            names.push(format!("Игрок {}", names.len() + 1));
+        }
+        if names.len() > MAX_PLAYERS {
+            names.truncate(MAX_PLAYERS);
+        }
+
+        let players: Vec<PlayerState> = names
+            .into_iter()
+            .enumerate()
+            .map(|(idx, name)| PlayerState {
+                id: PlayerId(idx as u8),
+                name,
+                gold: starting_gold,
+                income: starting_income,
+                hp: starting_hp,
+                max_hp: starting_hp,
+                eliminated: false,
+                towers_built: 0,
+                units_sent: 0,
+                enemies_killed: 0,
+                total_damage_dealt: 0,
+            })
+            .collect();
 
         Self {
             config,
@@ -92,7 +93,7 @@ impl GameSim {
             wave_timer: prep_time,
             income_timer: INCOME_INTERVAL,
             call_wave_cooldown: 0.0,
-            players: [p1, p2],
+            players,
             towers: Vec::new(),
             units: Vec::new(),
             projectiles: Vec::new(),
@@ -151,6 +152,9 @@ impl GameSim {
         if self.paused_by.is_some() {
             return Err("Игра на паузе");
         }
+        if self.players.get(actor.index()).map_or(true, |p| p.eliminated) {
+            return Err("Вы выбыли из игры");
+        }
         match action {
             PlayerAction::BuildTower { x, y, kind } => {
                 self.try_build_tower(actor, x, y, kind)
@@ -169,7 +173,9 @@ impl GameSim {
                     Err("Башня не найдена")
                 }
             }
-            PlayerAction::SendUnit { kind, lane } => self.try_send_unit(actor, kind, lane),
+            PlayerAction::SendUnit { kind, target, lane } => {
+                self.try_send_unit(actor, kind, target, lane)
+            }
             PlayerAction::CallNextWave => self.try_call_next_wave(actor),
         }
     }
@@ -257,15 +263,46 @@ impl GameSim {
         Ok(())
     }
 
+    fn next_alive_opponent(&self, actor: PlayerId) -> Option<PlayerId> {
+        let n = self.players.len();
+        for offset in 1..n {
+            let idx = (actor.index() + offset) % n;
+            if !self.players[idx].eliminated {
+                return Some(self.players[idx].id);
+            }
+        }
+        None
+    }
+
     fn try_send_unit(
         &mut self,
         actor: PlayerId,
         kind: UnitKind,
+        target: Option<PlayerId>,
         lane: u8,
     ) -> Result<(), &'static str> {
         if self.config.mode == GameMode::RaceSurvival {
             return Err("В режиме выживания нельзя отправлять врагов");
         }
+        let target_player = if self.config.mode == GameMode::TugOfWar {
+            if actor.tug_side() == 0 {
+                PlayerId::P2
+            } else {
+                PlayerId::P1
+            }
+        } else {
+            let explicit_valid = target.filter(|&tid| {
+                tid != actor
+                    && self
+                        .players
+                        .get(tid.index())
+                        .map_or(false, |p| !p.eliminated)
+            });
+            explicit_valid
+                .or_else(|| self.next_alive_opponent(actor))
+                .ok_or("Нет активных соперников")?
+        };
+
         let cost = kind.send_cost();
         if self.players[actor.index()].gold < cost {
             return Err("Недостаточно золота");
@@ -275,7 +312,6 @@ impl GameSim {
         self.players[actor.index()].income += income_gain;
         self.players[actor.index()].units_sent += kind.spawn_count() as u32;
 
-        let target_player = actor.other();
         let lane = if self.config.mode == GameMode::TugOfWar {
             lane.min(1)
         } else {
@@ -299,7 +335,7 @@ impl GameSim {
 
         let (fx, fy) = match self.config.mode {
             GameMode::TugOfWar => {
-                let x = if actor == PlayerId::P1 { 1.1 } else { 16.9 };
+                let x = if actor.tug_side() == 0 { 1.1 } else { 16.9 };
                 let y = if lane == 0 { 2.5 } else { 7.5 };
                 (x, y)
             }
@@ -352,20 +388,29 @@ impl GameSim {
         self.call_wave_cooldown = (self.call_wave_cooldown - dt).max(0.0);
         self.clash_spark_cd = (self.clash_spark_cd - dt).max(0.0);
 
-        // 1. Income ticks
+        // 1. Income ticks (all living players)
         self.income_timer -= dt;
         if self.income_timer <= 0.0 {
             self.income_timer += INCOME_INTERVAL;
-            for p_idx in 0..2 {
+            for p_idx in 0..self.players.len() {
+                if self.players[p_idx].eliminated {
+                    continue;
+                }
                 let inc = self.players[p_idx].income;
                 self.players[p_idx].gold += inc;
-                let (fx, fy) = match (self.config.mode, p_idx) {
-                    (GameMode::TugOfWar, 0) => (1.5, 5.0),
-                    (GameMode::TugOfWar, _) => (16.5, 5.0),
-                    (_, _) => (5.0, 9.2),
+                let pid = self.players[p_idx].id;
+                let (fx, fy) = match self.config.mode {
+                    GameMode::TugOfWar => {
+                        if pid.tug_side() == 0 {
+                            (1.5, 5.0)
+                        } else {
+                            (16.5, 5.0)
+                        }
+                    }
+                    _ => (5.0, 9.2),
                 };
                 self.floating_texts.push(FloatingText {
-                    arena: if p_idx == 0 { PlayerId::P1 } else { PlayerId::P2 },
+                    arena: pid,
                     x: fx,
                     y: fy,
                     text: format!("+{}", inc),
@@ -410,8 +455,11 @@ impl GameSim {
             GameMode::RaceSurvival => {
                 self.wave_timer = 19.0;
                 let wave_gold = 22 + (self.wave as i32) * 5;
-                self.players[0].gold += wave_gold;
-                self.players[1].gold += wave_gold;
+                for p in &mut self.players {
+                    if !p.eliminated {
+                        p.gold += wave_gold;
+                    }
+                }
                 self.queue_mirror_wave(true);
             }
             GameMode::TugOfWar => {
@@ -477,11 +525,18 @@ impl GameSim {
             list.push((kind, i as f32 * 0.62));
         }
 
+        let alive_ids: Vec<PlayerId> = self
+            .players
+            .iter()
+            .filter(|p| !p.eliminated)
+            .map(|p| p.id)
+            .collect();
+
         for &(kind, delay) in &list {
             let sub_count = kind.spawn_count();
             for s in 0..sub_count {
                 let d = delay + s as f32 * 0.22;
-                for &player in &[PlayerId::P1, PlayerId::P2] {
+                for &player in &alive_ids {
                     self.pending_spawns.push(PendingSpawn {
                         delay: d,
                         target_player: player,
@@ -510,6 +565,14 @@ impl GameSim {
         self.pending_spawns = remaining;
 
         for sp in ready {
+            if self.config.mode != GameMode::TugOfWar
+                && self
+                    .players
+                    .get(sp.target_player.index())
+                    .map_or(true, |p| p.eliminated)
+            {
+                continue;
+            }
             let pts = match self.config.mode {
                 GameMode::TugOfWar => tug_waypoints(sp.lane, sp.target_player),
                 _ => dual_waypoints(sp.target_player),
@@ -564,7 +627,9 @@ impl GameSim {
                         continue;
                     }
                     let uj = &self.units[j];
-                    if ui.target_player == uj.target_player || ui.lane != uj.lane {
+                    if ui.target_player.tug_side() == uj.target_player.tug_side()
+                        || ui.lane != uj.lane
+                    {
                         continue;
                     }
                     let dx = ui.x - uj.x;
@@ -673,8 +738,17 @@ impl GameSim {
         self.units.retain(|u| u.hp > 0.0);
 
         for (target_player, dmg, lx, ly) in leaks {
-            let p = &mut self.players[target_player.index()];
-            p.hp = (p.hp - dmg).max(0);
+            if self.config.mode == GameMode::TugOfWar {
+                let side = target_player.tug_side();
+                for p in &mut self.players {
+                    if p.id.tug_side() == side {
+                        p.hp = (p.hp - dmg).max(0);
+                    }
+                }
+            } else {
+                let p = &mut self.players[target_player.index()];
+                p.hp = (p.hp - dmg).max(0);
+            }
             self.floating_texts.push(FloatingText {
                 arena: target_player,
                 x: lx,
@@ -697,14 +771,28 @@ impl GameSim {
         }
     }
 
+    fn tower_can_shoot(mode: GameMode, tower_owner: PlayerId, unit_target: PlayerId) -> bool {
+        match mode {
+            GameMode::TugOfWar => tower_owner.tug_side() == unit_target.tug_side(),
+            _ => tower_owner == unit_target,
+        }
+    }
+
     fn update_towers(&mut self, dt: f32) {
         let mut sniper_hits: Vec<(u32, PlayerId, u32, f32)> = Vec::new();
         let mut new_projectiles: Vec<Projectile> = Vec::new();
         let mut new_effects: Vec<VisualEffect> = Vec::new();
         let mut allocated_ids = Vec::new();
 
-        // Pre-reserve ids lazily after loop or inline via next_id
+        let mode = self.config.mode;
         for tower in &mut self.towers {
+            if self
+                .players
+                .get(tower.owner.index())
+                .map_or(true, |p| p.eliminated)
+            {
+                continue;
+            }
             tower.cooldown = (tower.cooldown - dt).max(0.0);
             tower.muzzle_flash = (tower.muzzle_flash - dt).max(0.0);
             if tower.cooldown > 0.0 {
@@ -715,7 +803,7 @@ impl GameSim {
 
             let mut best_target: Option<(u32, f32, f32, f32)> = None;
             for u in &self.units {
-                if u.target_player != tower.owner || u.hp <= 0.0 {
+                if !Self::tower_can_shoot(mode, tower.owner, u.target_player) || u.hp <= 0.0 {
                     continue;
                 }
                 let dx = u.x - tower.x;
@@ -866,11 +954,12 @@ impl GameSim {
                     max_ttl: 0.28,
                 });
 
+                let mode = self.config.mode;
                 let r_sq = imp.splash_radius * imp.splash_radius;
                 let victim_ids: Vec<u32> = self
                     .units
                     .iter()
-                    .filter(|u| u.target_player == imp.target_arena && u.hp > 0.0)
+                    .filter(|u| Self::tower_can_shoot(mode, imp.owner, u.target_player) && u.hp > 0.0)
                     .filter(|u| {
                         let dx = u.x - imp.x;
                         let dy = u.y - imp.y;
@@ -967,19 +1056,56 @@ impl GameSim {
     }
 
     fn check_winner(&mut self) {
-        let p1_hp = self.players[0].hp;
-        let p2_hp = self.players[1].hp;
-        if p1_hp <= 0 && p2_hp <= 0 {
-            // Sudden tiebreak by kills/gold
-            if self.players[0].enemies_killed >= self.players[1].enemies_killed {
-                self.winner = Some(PlayerId::P1);
-            } else {
-                self.winner = Some(PlayerId::P2);
+        if self.config.mode == GameMode::TugOfWar {
+            let left_hp = self.players.iter().find(|p| p.id.tug_side() == 0).map_or(0, |p| p.hp);
+            let right_hp = self.players.iter().find(|p| p.id.tug_side() == 1).map_or(0, |p| p.hp);
+            if left_hp <= 0 || right_hp <= 0 {
+                for p in &mut self.players {
+                    if p.hp <= 0 {
+                        p.eliminated = true;
+                    }
+                }
+                if left_hp <= 0 && right_hp <= 0 {
+                    self.winner = Some(PlayerId::P1);
+                } else if left_hp <= 0 {
+                    self.winner = Some(PlayerId::P2);
+                } else {
+                    self.winner = Some(PlayerId::P1);
+                }
             }
-        } else if p1_hp <= 0 {
-            self.winner = Some(PlayerId::P2);
-        } else if p2_hp <= 0 {
-            self.winner = Some(PlayerId::P1);
+            return;
+        }
+
+        // Eliminate any player whose HP dropped to 0
+        let mut newly_eliminated = Vec::new();
+        for p in &mut self.players {
+            if !p.eliminated && p.hp <= 0 {
+                p.eliminated = true;
+                newly_eliminated.push(p.id);
+            }
+        }
+        if !newly_eliminated.is_empty() {
+            self.units
+                .retain(|u| !newly_eliminated.contains(&u.target_player));
+            self.pending_spawns
+                .retain(|sp| !newly_eliminated.contains(&sp.target_player));
+        }
+
+        let alive: Vec<PlayerId> = self
+            .players
+            .iter()
+            .filter(|p| !p.eliminated)
+            .map(|p| p.id)
+            .collect();
+        if alive.len() == 1 {
+            self.winner = Some(alive[0]);
+        } else if alive.is_empty() {
+            // Sudden tiebreak among newly eliminated by kills
+            let best = newly_eliminated
+                .into_iter()
+                .max_by_key(|pid| self.players[pid.index()].enemies_killed)
+                .unwrap_or(PlayerId::P1);
+            self.winner = Some(best);
         }
     }
 }
@@ -993,8 +1119,7 @@ mod tests {
         MatchConfig {
             mode,
             theme: VisualTheme::SciFi,
-            p1_name: "P1".to_string(),
-            p2_name: "P2".to_string(),
+            player_names: vec!["P1".to_string(), "P2".to_string()],
             starting_gold: 300,
             starting_hp: 20,
         }
@@ -1064,6 +1189,7 @@ mod tests {
                 PlayerId::P1,
                 PlayerAction::SendUnit {
                     kind: UnitKind::Swarm,
+                    target: None,
                     lane: 0
                 }
             )
@@ -1112,6 +1238,7 @@ mod tests {
                 PlayerId::P1,
                 PlayerAction::SendUnit {
                     kind: UnitKind::Tank,
+                    target: None,
                     lane: 0
                 }
             )
@@ -1121,6 +1248,7 @@ mod tests {
                 PlayerId::P2,
                 PlayerAction::SendUnit {
                     kind: UnitKind::Scout,
+                    target: None,
                     lane: 0
                 }
             )
@@ -1192,6 +1320,7 @@ mod tests {
                 PlayerId::P1,
                 PlayerAction::SendUnit {
                     kind: UnitKind::Scout,
+                    target: None,
                     lane: 0
                 }
             )
@@ -1200,5 +1329,56 @@ mod tests {
         assert!(sim.paused_by.is_none());
         sim.step(0.5);
         assert!(sim.elapsed > t_before);
+    }
+
+    #[test]
+    fn test_multiplayer_4_and_10_players() {
+        let mut cfg = MatchConfig {
+            mode: GameMode::PvpSend,
+            theme: VisualTheme::SciFi,
+            player_names: (1..=10).map(|i| format!("Игрок {}", i)).collect(),
+            starting_gold: 300,
+            starting_hp: 20,
+        };
+        let mut sim = GameSim::new(cfg.clone());
+        assert_eq!(sim.players.len(), 10);
+
+        // P1 sends units explicitly to Player 5 (index 4)
+        let p5 = PlayerId(4);
+        assert!(sim
+            .apply_action(
+                PlayerId::P1,
+                PlayerAction::SendUnit {
+                    kind: UnitKind::Swarm,
+                    target: Some(p5),
+                    lane: 0
+                }
+            )
+            .is_ok());
+        for _ in 0..60 {
+            sim.step(1.0 / 60.0);
+        }
+        assert_eq!(
+            sim.units.iter().filter(|u| u.target_player == p5).count(),
+            3
+        );
+
+        // Eliminate 8 players in a 10-player game, 2 remain alive -> game continues
+        for i in 2..10 {
+            sim.players[i].hp = 0;
+        }
+        sim.step(1.0 / 60.0);
+        assert!(sim.winner.is_none());
+        assert!(sim.players[2].eliminated);
+
+        // Eliminate P2 -> P1 wins!
+        sim.players[1].hp = 0;
+        sim.step(1.0 / 60.0);
+        assert_eq!(sim.winner, Some(PlayerId::P1));
+
+        // Also check 4 players
+        cfg.player_names = (1..=4).map(|i| format!("P{}", i)).collect();
+        let sim4 = GameSim::new(cfg);
+        assert_eq!(sim4.players.len(), 4);
     }
 }
