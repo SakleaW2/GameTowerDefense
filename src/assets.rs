@@ -5,7 +5,6 @@ use crate::theme::VisualTheme;
 
 pub struct GameAssets {
     pub menu_banner: TextureHandle,
-    pub showcase_art: TextureHandle,
     citadels: [TextureHandle; 3],
     tower_bases: [[TextureHandle; 4]; 3],
     tower_turrets: [[TextureHandle; 4]; 3],
@@ -16,7 +15,6 @@ pub struct GameAssets {
 impl GameAssets {
     pub fn load(ctx: &egui::Context) -> Self {
         let menu_banner = load_png(ctx, "menu_banner", include_bytes!("../assets/menu_banner.png"));
-        let showcase_art = load_png(ctx, "showcase_art", include_bytes!("../assets/theme_military.png"));
 
         let citadels = [
             load_png(ctx, "cit_scifi", include_bytes!("../assets/sprites/citadel_scifi.png")),
@@ -113,7 +111,6 @@ impl GameAssets {
 
         Self {
             menu_banner,
-            showcase_art,
             citadels,
             tower_bases,
             tower_turrets,

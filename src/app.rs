@@ -11,6 +11,10 @@ use crate::bot::BotController;
 use crate::model::{
     BotDifficulty, GameMode, MatchConfig, PlayerAction, PlayerId, SimSnapshot, TowerKind, UnitKind,
 };
+use crate::neon_ui::{
+    draw_animated_neon_backdrop, draw_radar_scanner, neon_button, neon_card, NEON_AMBER,
+    NEON_BLUE, NEON_CYAN, NEON_GREEN, NEON_MAGENTA, NEON_PURPLE,
+};
 use crate::net::{
     default_player_name, detect_local_ip, spawn_lan_scan, ClientNet, ClientNetEvent,
     DiscoveredLobby, DiscoveredLobbyEntry, HostNet, HostNetEvent, LobbyStateView, NetPacket,
@@ -36,7 +40,6 @@ enum MatchDriver {
         sim: GameSim,
         bot: BotController,
         speed: f32,
-        paused: bool,
     },
     LanHost {
         sim: GameSim,
@@ -79,6 +82,7 @@ pub struct BastionApp {
     // Active Match
     match_driver: Option<MatchDriver>,
     sim_accum: f32,
+    ui_time: f32,
     selected_build: Option<TowerKind>,
     dragging_build: Option<TowerKind>,
     selected_tower_id: Option<u32>,
@@ -114,7 +118,8 @@ impl BastionApp {
             chat_input: String::new(),
             match_driver: None,
             sim_accum: 0.0,
-            selected_build: Some(TowerKind::Rapid),
+            ui_time: 0.0,
+            selected_build: None,
             dragging_build: None,
             selected_tower_id: None,
             selected_lane: 0,
@@ -135,6 +140,7 @@ impl BastionApp {
         }
         self.lobby_state = None;
         self.match_driver = None;
+        self.show_help = false;
     }
 
     fn start_solo_match(&mut self) {
@@ -158,7 +164,6 @@ impl BastionApp {
             sim,
             bot,
             speed: 1.0,
-            paused: false,
         });
         self.sim_accum = 0.0;
         self.selected_build = None;
@@ -437,14 +442,8 @@ impl BastionApp {
 
         if let Some(driver) = &mut self.match_driver {
             match driver {
-                MatchDriver::Solo {
-                    sim,
-                    bot,
-                    speed,
-                    paused,
-                    ..
-                } => {
-                    if !*paused {
+                MatchDriver::Solo { sim, bot, speed } => {
+                    if sim.paused_by.is_none() {
                         let clamped = frame_dt.min(0.1) * *speed;
                         self.sim_accum += clamped;
                         while self.sim_accum >= FIXED_DT {
@@ -460,15 +459,26 @@ impl BastionApp {
                     lobby,
                     snap_accum_ticks,
                 } => {
+                    let mut force_snap = false;
                     for ev in net.poll_events() {
                         match ev {
                             HostNetEvent::GuestLeft => {
+                                sim.paused_by = None;
                                 if sim.winner.is_none() {
                                     sim.winner = Some(PlayerId::P1);
                                 }
                                 lobby.guest_name = None;
                                 lobby.guest_ready = false;
                                 toast_to_set = Some("Соперник отключился — победа засчитана!".to_string());
+                                force_snap = true;
+                            }
+                            HostNetEvent::Packet(NetPacket::TogglePause) => {
+                                let gname = lobby
+                                    .guest_name
+                                    .clone()
+                                    .unwrap_or_else(|| "Соперник".to_string());
+                                sim.toggle_pause(&gname);
+                                force_snap = true;
                             }
                             HostNetEvent::Packet(NetPacket::Action(act)) => {
                                 if let Err(reason) = sim.apply_action(PlayerId::P2, act) {
@@ -481,18 +491,20 @@ impl BastionApp {
                         }
                     }
 
-                    let clamped = frame_dt.min(0.1);
-                    self.sim_accum += clamped;
-                    while self.sim_accum >= FIXED_DT {
-                        self.sim_accum -= FIXED_DT;
-                        sim.step(FIXED_DT);
-                        *snap_accum_ticks += 1;
-                        if *snap_accum_ticks >= 3 {
-                            *snap_accum_ticks = 0;
-                            net.send_to_guest(NetPacket::Snapshot(sim.snapshot()));
+                    if sim.paused_by.is_none() {
+                        let clamped = frame_dt.min(0.1);
+                        self.sim_accum += clamped;
+                        while self.sim_accum >= FIXED_DT {
+                            self.sim_accum -= FIXED_DT;
+                            sim.step(FIXED_DT);
+                            *snap_accum_ticks += 1;
+                            if *snap_accum_ticks >= 3 {
+                                *snap_accum_ticks = 0;
+                                force_snap = true;
+                            }
                         }
                     }
-                    if sim.winner.is_some() && *snap_accum_ticks > 0 {
+                    if force_snap || (sim.winner.is_some() && *snap_accum_ticks > 0) {
                         *snap_accum_ticks = 0;
                         net.send_to_guest(NetPacket::Snapshot(sim.snapshot()));
                     }
@@ -570,6 +582,25 @@ impl BastionApp {
         }
     }
 
+    fn toggle_local_pause(&mut self) {
+        let Some(driver) = &mut self.match_driver else {
+            return;
+        };
+        match driver {
+            MatchDriver::Solo { sim, .. } => {
+                let name = sim.players[0].name.clone();
+                sim.toggle_pause(&name);
+            }
+            MatchDriver::LanHost { sim, net, lobby, .. } => {
+                sim.toggle_pause(&lobby.host_name);
+                net.send_to_guest(NetPacket::Snapshot(sim.snapshot()));
+            }
+            MatchDriver::LanGuest { net, .. } => {
+                net.send(NetPacket::TogglePause);
+            }
+        }
+    }
+
     fn return_host_match_to_lobby(&mut self) {
         if let Some(MatchDriver::LanHost { net, mut lobby, .. }) = self.match_driver.take() {
             lobby.in_match = false;
@@ -594,6 +625,7 @@ impl BastionApp {
 impl eframe::App for BastionApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let dt = ctx.input(|i| i.unstable_dt).clamp(0.001, 0.05);
+        self.ui_time += dt;
         self.poll_network_and_step(ctx, dt);
 
         match self.screen {
@@ -605,335 +637,510 @@ impl eframe::App for BastionApp {
             AppScreen::InGame => self.ui_in_game(ctx),
         }
 
-        if self.show_help {
+        if self.show_help && matches!(self.screen, AppScreen::InGame) {
             self.ui_help_modal(ctx);
         }
+
+        // Smooth 60 FPS neon animation across all screens
+        ctx.request_repaint();
     }
 }
 
 impl BastionApp {
     fn ui_main_menu(&mut self, ctx: &egui::Context) {
+        let t = self.ui_time;
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(Color32::from_rgb(12, 17, 29)).inner_margin(24.0))
+            .frame(egui::Frame::none().inner_margin(24.0))
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.set_max_width(1060.0);
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new("BASTION CLASH 1v1")
-                            .size(38.0)
-                            .strong()
-                            .color(Color32::from_rgb(56, 189, 248)),
-                    );
-                    ui.label(
-                        RichText::new("Тактический Tower Defense 1 на 1 — Сетевая игра (LAN) и Схватка с ИИ")
-                            .size(16.0)
-                            .color(Color32::from_rgb(148, 163, 184)),
-                    );
-                    ui.add_space(18.0);
+                draw_animated_neon_backdrop(
+                    ui.painter(),
+                    ctx.screen_rect(),
+                    t,
+                    NEON_CYAN,
+                    NEON_MAGENTA,
+                );
 
-                    egui::Frame::none()
-                        .fill(Color32::from_rgb(20, 29, 48))
-                        .stroke(Stroke::new(1.2_f32, Color32::from_rgb(51, 65, 85)))
-                        .rounding(12.0)
-                        .inner_margin(18.0)
-                        .show(ui, |ui| {
-                            ui.columns(2, |cols| {
-                                // Left: Key-art Banner
-                                cols[0].vertical_centered(|ui| {
-                                    egui::Frame::none()
-                                        .stroke(Stroke::new(1.5_f32, Color32::from_rgb(56, 189, 248)))
-                                        .rounding(8.0)
-                                        .show(ui, |ui| {
-                                            ui.add(
-                                                egui::Image::new(&self.assets.menu_banner)
-                                                    .fit_to_exact_size(Vec2::new(496.0, 279.0))
-                                                    .rounding(8.0),
-                                            );
-                                        });
-                                    ui.add_space(8.0);
-                                    ui.label(
-                                        RichText::new("3 режима 1v1  •  3 стиля оформления  •  LAN-лобби без установки")
-                                            .size(12.5)
-                                            .color(Color32::from_rgb(148, 163, 184)),
-                                    );
-                                });
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.set_max_width(1080.0);
 
-                                // Right: Controls
-                                cols[1].vertical(|ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new("Ваш позывной:").size(16.0).strong());
-                                        ui.add(
-                                            egui::TextEdit::singleline(&mut self.player_name)
-                                                .desired_width(240.0)
-                                                .char_limit(18),
+                            // Top Hub Header Card
+                            neon_card(ui, t, NEON_CYAN, false, 14.0, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            RichText::new("NEXUS LAN ARCADE")
+                                                .size(26.0)
+                                                .strong()
+                                                .color(NEON_CYAN),
+                                        );
+                                        ui.label(
+                                            RichText::new("Игровой хаб для локальной сети колледжа  •  Выберите игру")
+                                                .size(13.0)
+                                                .color(Color32::from_rgb(148, 163, 184)),
                                         );
                                     });
-                                    ui.add_space(14.0);
-
-                                    let btn_size = Vec2::new(470.0, 50.0);
-                                    if ui
-                                        .add_sized(
-                                            btn_size,
-                                            egui::Button::new(
-                                                RichText::new("▶  Играть 1 на 1 против ИИ (тест и тренировка)")
-                                                    .size(16.5)
-                                                    .strong(),
-                                            )
-                                            .fill(Color32::from_rgb(14, 116, 144)),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.screen = AppScreen::SoloSetup;
-                                    }
-                                    ui.add_space(10.0);
-
-                                    if ui
-                                        .add_sized(
-                                            btn_size,
-                                            egui::Button::new(
-                                                RichText::new("★  Создать лобби (LAN 1 на 1)")
-                                                    .size(16.5)
-                                                    .strong(),
-                                            )
-                                            .fill(Color32::from_rgb(30, 64, 175)),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.start_hosting_lobby();
-                                    }
-                                    ui.add_space(10.0);
-
-                                    if ui
-                                        .add_sized(
-                                            btn_size,
-                                            egui::Button::new(
-                                                RichText::new("🔍  Поиск лобби (Локальная сеть)")
-                                                    .size(16.5)
-                                                    .strong(),
-                                            )
-                                            .fill(Color32::from_rgb(51, 65, 85)),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.status_msg = None;
-                                        self.scan_rx = Some(spawn_lan_scan());
-                                        self.screen = AppScreen::LobbyBrowser;
-                                    }
-                                    ui.add_space(10.0);
-
-                                    if ui
-                                        .add_sized(
-                                            Vec2::new(470.0, 40.0),
-                                            egui::Button::new(
-                                                RichText::new("?  Как играть / Башни, Юниты и Горячие клавиши")
-                                                    .size(14.0),
-                                            ),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.show_help = true;
-                                    }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new(format!("LAN IP: {}", detect_local_ip()))
+                                                .size(13.5)
+                                                .strong()
+                                                .color(NEON_AMBER),
+                                        );
+                                        ui.separator();
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.player_name)
+                                                .desired_width(190.0)
+                                                .char_limit(18),
+                                        );
+                                        ui.label(RichText::new("Позывной:").size(14.5).strong());
+                                    });
                                 });
                             });
+
+                            ui.add_space(16.0);
+
+                            // Main Game Hub (Card 1: Tower Defense 1v1 + Card 2: Future Game Slot)
+                            let avail_w = ui.available_width().min(1080.0);
+                            let left_w = (avail_w * 0.65).max(520.0);
+                            let right_w = (avail_w - left_w - 18.0).max(260.0);
+
+                            ui.horizontal_top(|ui| {
+                                // GAME 1: BASTION CLASH 1v1 (TOWER DEFENSE)
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(left_w, 460.0),
+                                    Layout::top_down(Align::LEFT),
+                                    |ui| {
+                                        neon_card(ui, t, NEON_CYAN, true, 18.0, |ui| {
+                                            ui.set_min_width(left_w - 36.0);
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new("ИГРА #1  •  TOWER DEFENSE 1v1")
+                                                        .size(12.5)
+                                                        .strong()
+                                                        .color(NEON_GREEN),
+                                                );
+                                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                    ui.label(
+                                                        RichText::new("3 режима • 3 стиля • Drag & Drop")
+                                                            .size(12.0)
+                                                            .color(NEON_CYAN),
+                                                    );
+                                                });
+                                            });
+                                            ui.label(
+                                                RichText::new("BASTION CLASH 1v1")
+                                                    .size(30.0)
+                                                    .strong()
+                                                    .color(Color32::WHITE),
+                                            );
+                                            ui.add_space(6.0);
+
+                                            let img_w = (left_w - 40.0).min(640.0);
+                                            let img_h = (img_w * 0.42).min(245.0);
+                                            egui::Frame::none()
+                                                .stroke(Stroke::new(1.5_f32, NEON_CYAN))
+                                                .rounding(8.0)
+                                                .show(ui, |ui| {
+                                                    ui.add(
+                                                        egui::Image::new(&self.assets.menu_banner)
+                                                            .fit_to_exact_size(Vec2::new(img_w, img_h))
+                                                            .rounding(8.0),
+                                                    );
+                                                });
+
+                                            ui.add_space(12.0);
+                                            let btn_w = (left_w - 40.0).max(300.0);
+
+                                            if neon_button(
+                                                ui,
+                                                t,
+                                                "▶   ИГРАТЬ 1 НА 1 ПРОТИВ ИИ",
+                                                NEON_CYAN,
+                                                Vec2::new(btn_w, 48.0),
+                                                true,
+                                            )
+                                            .clicked()
+                                            {
+                                                self.screen = AppScreen::SoloSetup;
+                                            }
+                                            ui.add_space(8.0);
+
+                                            ui.horizontal(|ui| {
+                                                let half_w = (btn_w - 10.0) * 0.5;
+                                                if neon_button(
+                                                    ui,
+                                                    t,
+                                                    "★  СОЗДАТЬ ЛОББИ (LAN)",
+                                                    NEON_BLUE,
+                                                    Vec2::new(half_w, 48.0),
+                                                    true,
+                                                )
+                                                .clicked()
+                                                {
+                                                    self.start_hosting_lobby();
+                                                }
+                                                if neon_button(
+                                                    ui,
+                                                    t,
+                                                    "🔍  ПОИСК ЛОББИ (LAN)",
+                                                    NEON_MAGENTA,
+                                                    Vec2::new(half_w, 48.0),
+                                                    true,
+                                                )
+                                                .clicked()
+                                                {
+                                                    self.status_msg = None;
+                                                    self.scan_rx = Some(spawn_lan_scan());
+                                                    self.screen = AppScreen::LobbyBrowser;
+                                                }
+                                            });
+                                        });
+                                    },
+                                );
+
+                                ui.add_space(10.0);
+
+                                // GAME 2: FUTURE GAME SLOT
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(right_w, 460.0),
+                                    Layout::top_down(Align::LEFT),
+                                    |ui| {
+                                        neon_card(ui, t, NEON_PURPLE, false, 18.0, |ui| {
+                                            ui.set_min_width(right_w - 36.0);
+                                            ui.set_min_height(438.0);
+                                            ui.label(
+                                                RichText::new("ИГРА #2  •  МОДУЛЬ РАСШИРЕНИЯ")
+                                                    .size(12.0)
+                                                    .strong()
+                                                    .color(NEON_PURPLE),
+                                            );
+                                            ui.label(
+                                                RichText::new("НОВАЯ ИГРА")
+                                                    .size(26.0)
+                                                    .strong()
+                                                    .color(Color32::from_rgb(226, 232, 240)),
+                                            );
+                                            ui.add_space(16.0);
+
+                                            // Animated glowing Cyber Core icon
+                                            let core_sz = Vec2::new(right_w - 40.0, 170.0);
+                                            let (core_rect, _) =
+                                                ui.allocate_exact_size(core_sz, egui::Sense::hover());
+                                            let cp = ui.painter_at(core_rect);
+                                            let cc = core_rect.center();
+                                            cp.rect_filled(
+                                                core_rect,
+                                                8.0_f32,
+                                                Color32::from_rgba_unmultiplied(15, 18, 36, 200),
+                                            );
+                                            cp.rect_stroke(
+                                                core_rect,
+                                                8.0_f32,
+                                                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(168, 85, 247, 90)),
+                                            );
+                                            let pulse = 0.7 + 0.3 * (t * 2.5).sin();
+                                            cp.circle_stroke(
+                                                cc,
+                                                52.0 * pulse,
+                                                Stroke::new(2.0_f32, Color32::from_rgba_unmultiplied(168, 85, 247, 130)),
+                                            );
+                                            cp.circle_stroke(
+                                                cc,
+                                                36.0,
+                                                Stroke::new(2.2_f32, NEON_CYAN),
+                                            );
+                                            for i in 0..4 {
+                                                let a = t * 1.4 + (i as f32) * std::f32::consts::FRAC_PI_2;
+                                                let op = cc + Vec2::new(a.cos(), a.sin()) * 46.0;
+                                                cp.circle_filled(op, 4.0, NEON_MAGENTA);
+                                            }
+                                            cp.text(
+                                                cc,
+                                                egui::Align2::CENTER_CENTER,
+                                                "+",
+                                                egui::FontId::proportional(34.0),
+                                                Color32::WHITE,
+                                            );
+
+                                            ui.add_space(16.0);
+                                            ui.label(
+                                                RichText::new(
+                                                    "Слот главного меню для следующей LAN-игры.\n\
+                                                     Сюда легко подключить вторую игру для запуска в одной программе.",
+                                                )
+                                                .size(13.5)
+                                                .color(Color32::from_rgb(148, 163, 184)),
+                                            );
+                                            ui.add_space(22.0);
+                                            let _ = neon_button(
+                                                ui,
+                                                t,
+                                                "СКОРО  •  СЛЕДУЮЩИЙ ПРОЕКТ",
+                                                NEON_PURPLE,
+                                                Vec2::new(right_w - 40.0, 44.0),
+                                                false,
+                                            );
+                                        });
+                                    },
+                                );
+                            });
+
+                            if let Some((msg, is_err)) = &self.status_msg {
+                                ui.add_space(12.0);
+                                let col = if *is_err {
+                                    Color32::from_rgb(248, 113, 113)
+                                } else {
+                                    NEON_CYAN
+                                };
+                                ui.label(RichText::new(msg).color(col).size(14.0).strong());
+                            }
                         });
-
-                    if let Some((msg, is_err)) = &self.status_msg {
-                        ui.add_space(12.0);
-                        let col = if *is_err {
-                            Color32::from_rgb(248, 113, 113)
-                        } else {
-                            Color32::from_rgb(125, 211, 252)
-                        };
-                        ui.label(RichText::new(msg).color(col).size(14.0));
-                    }
-
-                    ui.add_space(16.0);
-                    ui.label(
-                        RichText::new(format!(
-                            "Ваш локальный IP: {}  |  3 режима игры  |  3 визуальных стиля на выбор в лобби",
-                            detect_local_ip()
-                        ))
-                        .size(12.5)
-                        .color(Color32::from_rgb(100, 116, 139)),
-                    );
-                });
-                });
+                    });
             });
     }
 
     fn ui_solo_setup(&mut self, ctx: &egui::Context) {
+        let t = self.ui_time;
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(Color32::from_rgb(12, 17, 29)).inner_margin(24.0))
+            .frame(egui::Frame::none().inner_margin(24.0))
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.set_max_width(860.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("← Назад").clicked() {
-                            self.screen = AppScreen::MainMenu;
-                        }
-                        ui.add_space(12.0);
-                        ui.label(
-                            RichText::new("Настройка матча 1 на 1 против ИИ")
-                                .size(26.0)
-                                .strong()
-                                .color(Color32::from_rgb(56, 189, 248)),
-                        );
-                    });
-                    ui.add_space(16.0);
-
-                    self.ui_mode_and_theme_picker(ui, true);
-
-                    ui.add_space(14.0);
-                    egui::Frame::none()
-                        .fill(Color32::from_rgb(20, 29, 48))
-                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(51, 65, 85)))
-                        .rounding(8.0)
-                        .inner_margin(14.0)
-                        .show(ui, |ui| {
+                draw_animated_neon_backdrop(
+                    ui.painter(),
+                    ctx.screen_rect(),
+                    t,
+                    NEON_CYAN,
+                    NEON_BLUE,
+                );
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.set_max_width(920.0);
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("Сложность ИИ:").strong());
-                                for diff in BotDifficulty::ALL {
-                                    ui.selectable_value(
-                                        &mut self.draft_difficulty,
-                                        diff,
-                                        diff.display_name(),
-                                    );
+                                if neon_button(
+                                    ui,
+                                    t,
+                                    "← Назад",
+                                    NEON_CYAN,
+                                    Vec2::new(112.0, 36.0),
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    self.screen = AppScreen::MainMenu;
                                 }
-                                ui.add_space(28.0);
-                                ui.label(RichText::new("Стартовое золото:").strong());
-                                ui.selectable_value(&mut self.draft_starting_gold, 220, "220 (Стандарт)");
-                                ui.selectable_value(&mut self.draft_starting_gold, 360, "360 (Быстрый старт)");
+                                ui.add_space(14.0);
+                                ui.label(
+                                    RichText::new("НАСТРОЙКА МАТЧА 1 НА 1 ПРОТИВ ИИ")
+                                        .size(25.0)
+                                        .strong()
+                                        .color(NEON_CYAN),
+                                );
                             });
-                        });
+                            ui.add_space(14.0);
 
-                    ui.add_space(18.0);
-                    if ui
-                        .add_sized(
-                            Vec2::new(320.0, 48.0),
-                            egui::Button::new(
-                                RichText::new("▶  НАЧАТЬ БОЙ 1 НА 1").size(18.0).strong(),
+                            self.ui_mode_and_theme_picker(ui, true);
+
+                            ui.add_space(12.0);
+                            neon_card(ui, t, NEON_CYAN, false, 14.0, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Сложность ИИ:").size(14.5).strong());
+                                    for diff in BotDifficulty::ALL {
+                                        ui.selectable_value(
+                                            &mut self.draft_difficulty,
+                                            diff,
+                                            diff.display_name(),
+                                        );
+                                    }
+                                    ui.add_space(28.0);
+                                    ui.label(RichText::new("Стартовое золото:").size(14.5).strong());
+                                    ui.selectable_value(
+                                        &mut self.draft_starting_gold,
+                                        220,
+                                        "220 (Стандарт)",
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.draft_starting_gold,
+                                        360,
+                                        "360 (Быстрый старт)",
+                                    );
+                                });
+                            });
+
+                            ui.add_space(16.0);
+                            if neon_button(
+                                ui,
+                                t,
+                                "▶   НАЧАТЬ БОЙ 1 НА 1",
+                                NEON_GREEN,
+                                Vec2::new(340.0, 50.0),
+                                true,
                             )
-                            .fill(Color32::from_rgb(22, 163, 74)),
-                        )
-                        .clicked()
-                    {
-                        self.start_solo_match();
-                    }
-                });
-                });
+                            .clicked()
+                            {
+                                self.start_solo_match();
+                            }
+                        });
+                    });
             });
     }
 
     fn ui_lobby_browser(&mut self, ctx: &egui::Context) {
+        let t = self.ui_time;
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(Color32::from_rgb(12, 17, 29)).inner_margin(24.0))
+            .frame(egui::Frame::none().inner_margin(24.0))
             .show(ctx, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.set_max_width(820.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("← Назад").clicked() {
-                            self.cleanup_network();
-                            self.screen = AppScreen::MainMenu;
-                        }
-                        ui.add_space(12.0);
-                        ui.label(
-                            RichText::new("Поиск лобби в локальной сети (LAN)")
-                                .size(25.0)
-                                .strong()
-                                .color(Color32::from_rgb(56, 189, 248)),
-                        );
-                    });
-                    ui.add_space(14.0);
-
-                    // Controls row
-                    egui::Frame::none()
-                        .fill(Color32::from_rgb(20, 29, 48))
-                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(51, 65, 85)))
-                        .rounding(8.0)
-                        .inner_margin(12.0)
-                        .show(ui, |ui| {
+                draw_animated_neon_backdrop(
+                    ui.painter(),
+                    ctx.screen_rect(),
+                    t,
+                    NEON_MAGENTA,
+                    NEON_CYAN,
+                );
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.set_max_width(880.0);
                             ui.horizontal(|ui| {
-                                let scanning = self.scan_rx.is_some();
-                                let scan_btn = ui.add_enabled(
-                                    !scanning,
-                                    egui::Button::new(if scanning {
-                                        "Сканирование LAN..."
-                                    } else {
-                                        "⟳  Обновить поиск LAN"
-                                    }),
-                                );
-                                if scan_btn.clicked() {
-                                    self.scan_rx = Some(spawn_lan_scan());
+                                if neon_button(
+                                    ui,
+                                    t,
+                                    "← Назад",
+                                    NEON_CYAN,
+                                    Vec2::new(112.0, 36.0),
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    self.cleanup_network();
+                                    self.screen = AppScreen::MainMenu;
                                 }
-
-                                ui.separator();
-                                ui.label("Прямое подключение (IP:Порт):");
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.manual_ip)
-                                        .desired_width(180.0),
+                                ui.add_space(14.0);
+                                ui.label(
+                                    RichText::new("ПОИСК ЛОББИ В ЛОКАЛЬНОЙ СЕТИ (LAN)")
+                                        .size(24.0)
+                                        .strong()
+                                        .color(NEON_CYAN),
                                 );
-                                if ui.button("Подключиться").clicked() {
-                                    let target = self.manual_ip.trim().to_string();
-                                    if !target.is_empty() {
-                                        let with_port = if target.contains(':') {
-                                            target
-                                        } else {
-                                            format!("{}:{}", target, DEFAULT_TCP_PORT)
-                                        };
-                                        self.connect_to_lobby(with_port);
-                                    }
-                                }
                             });
-                        });
+                            ui.add_space(14.0);
 
-                    if let Some((msg, is_err)) = &self.status_msg {
-                        ui.add_space(8.0);
-                        let col = if *is_err {
-                            Color32::from_rgb(248, 113, 113)
-                        } else {
-                            Color32::from_rgb(125, 211, 252)
-                        };
-                        ui.label(RichText::new(msg).color(col).size(14.0));
-                    }
-
-                    ui.add_space(14.0);
-
-                    // Lobby list
-                    let mut join_addr: Option<String> = None;
-                    egui::Frame::none()
-                        .fill(Color32::from_rgb(16, 23, 38))
-                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(45, 60, 88)))
-                        .rounding(8.0)
-                        .inner_margin(14.0)
-                        .show(ui, |ui| {
-                            ui.set_min_height(300.0);
-                            if self.discovered_lobbies.is_empty() {
-                                ui.centered_and_justified(|ui| {
-                                    ui.label(
-                                        RichText::new(
-                                            "Открытых лобби пока не найдено.\n\
-                                             Запустите 'Создать лобби' на другом ПК в сети (или во втором окне на этом ПК) и нажмите 'Обновить поиск LAN'.",
-                                        )
-                                        .color(Color32::from_rgb(148, 163, 184))
-                                        .size(14.5),
+                            // Controls + Live Radar
+                            neon_card(ui, t, NEON_CYAN, false, 14.0, |ui| {
+                                let scanning = self.scan_rx.is_some();
+                                ui.horizontal(|ui| {
+                                    draw_radar_scanner(
+                                        ui,
+                                        t,
+                                        scanning,
+                                        self.discovered_lobbies.len(),
                                     );
+                                    ui.add_space(10.0);
+                                    ui.vertical(|ui| {
+                                        ui.horizontal(|ui| {
+                                            if neon_button(
+                                                ui,
+                                                t,
+                                                if scanning {
+                                                    "Сканирование..."
+                                                } else {
+                                                    "⟳  Обновить поиск LAN"
+                                                },
+                                                NEON_CYAN,
+                                                Vec2::new(205.0, 36.0),
+                                                !scanning,
+                                            )
+                                            .clicked()
+                                            {
+                                                self.scan_rx = Some(spawn_lan_scan());
+                                            }
+                                            ui.add_space(12.0);
+                                            ui.label(
+                                                RichText::new("Прямое подключение (IP:Порт):")
+                                                    .size(13.5),
+                                            );
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut self.manual_ip)
+                                                    .desired_width(175.0),
+                                            );
+                                            if neon_button(
+                                                ui,
+                                                t,
+                                                "Подключиться",
+                                                NEON_GREEN,
+                                                Vec2::new(135.0, 36.0),
+                                                true,
+                                            )
+                                            .clicked()
+                                            {
+                                                let target = self.manual_ip.trim().to_string();
+                                                if !target.is_empty() {
+                                                    let with_port = if target.contains(':') {
+                                                        target
+                                                    } else {
+                                                        format!("{}:{}", target, DEFAULT_TCP_PORT)
+                                                    };
+                                                    self.connect_to_lobby(with_port);
+                                                }
+                                            }
+                                        });
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            RichText::new(if scanning {
+                                                "Отправка UDP-сигналов по сети (порты 41234–41238)..."
+                                            } else {
+                                                "Автопоиск ищет открытые комнаты по локальной сети или в соседнем окне."
+                                            })
+                                            .size(12.0)
+                                            .color(Color32::from_rgb(148, 163, 184)),
+                                        );
+                                    });
                                 });
-                            } else {
-                                for entry in &self.discovered_lobbies {
-                                    egui::Frame::none()
-                                        .fill(Color32::from_rgb(26, 37, 59))
-                                        .rounding(6.0)
-                                        .inner_margin(10.0)
-                                        .show(ui, |ui| {
+                            });
+
+                            if let Some((msg, is_err)) = &self.status_msg {
+                                ui.add_space(8.0);
+                                let col = if *is_err {
+                                    Color32::from_rgb(248, 113, 113)
+                                } else {
+                                    NEON_CYAN
+                                };
+                                ui.label(RichText::new(msg).color(col).size(14.0).strong());
+                            }
+
+                            ui.add_space(14.0);
+
+                            // Lobby list
+                            let mut join_addr: Option<String> = None;
+                            let lobbies = self.discovered_lobbies.clone();
+                            neon_card(ui, t, NEON_BLUE, true, 16.0, |ui| {
+                                ui.set_min_height(280.0);
+                                ui.set_min_width(840.0);
+                                if lobbies.is_empty() {
+                                    ui.centered_and_justified(|ui| {
+                                        ui.label(
+                                            RichText::new(
+                                                "Открытых лобби пока не найдено.\n\
+                                                 Запустите «Создать лобби (LAN)» на другом ПК в сети (или во втором окне) и нажмите «Обновить поиск LAN».",
+                                            )
+                                            .color(Color32::from_rgb(148, 163, 184))
+                                            .size(14.5),
+                                        );
+                                    });
+                                } else {
+                                    for entry in &lobbies {
+                                        neon_card(ui, t, NEON_CYAN, false, 12.0, |ui| {
                                             ui.horizontal(|ui| {
                                                 ui.vertical(|ui| {
                                                     ui.label(
                                                         RichText::new(&entry.info.lobby_name)
-                                                            .size(16.0)
-                                                            .strong(),
+                                                            .size(16.5)
+                                                            .strong()
+                                                            .color(Color32::WHITE),
                                                     );
                                                     ui.label(
                                                         RichText::new(format!(
@@ -953,16 +1160,20 @@ impl BastionApp {
                                                     |ui| {
                                                         let full = entry.info.player_count >= 2
                                                             || entry.info.in_match;
-                                                        let btn = ui.add_enabled(
-                                                            !full,
-                                                            egui::Button::new(if full {
+                                                        if neon_button(
+                                                            ui,
+                                                            t,
+                                                            if full {
                                                                 "Занято (2/2)"
                                                             } else {
                                                                 "Войти (1/2)"
-                                                            })
-                                                            .fill(Color32::from_rgb(22, 163, 74)),
-                                                        );
-                                                        if btn.clicked() {
+                                                            },
+                                                            NEON_GREEN,
+                                                            Vec2::new(135.0, 38.0),
+                                                            !full,
+                                                        )
+                                                        .clicked()
+                                                        {
                                                             join_addr = Some(format!(
                                                                 "{}:{}",
                                                                 entry.addr_ip, entry.info.tcp_port
@@ -972,15 +1183,16 @@ impl BastionApp {
                                                 );
                                             });
                                         });
-                                    ui.add_space(6.0);
+                                        ui.add_space(8.0);
+                                    }
                                 }
+                            });
+
+                            if let Some(addr) = join_addr {
+                                self.connect_to_lobby(addr);
                             }
                         });
-
-                    if let Some(addr) = join_addr {
-                        self.connect_to_lobby(addr);
-                    }
-                });
+                    });
             });
     }
 
@@ -989,6 +1201,7 @@ impl BastionApp {
         let mut close_clicked = false;
         let mut kick_clicked = false;
         let mut settings_changed = false;
+        let t = self.ui_time;
 
         let (ip_port, lobby_name_title) = match (&self.host_net, &self.lobby_state) {
             (Some(n), Some(l)) => (format!("{}:{}", n.local_ip, n.tcp_port), l.lobby_name.clone()),
@@ -996,207 +1209,218 @@ impl BastionApp {
         };
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(Color32::from_rgb(12, 17, 29)).inner_margin(20.0))
+            .frame(egui::Frame::none().inner_margin(20.0))
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.set_max_width(920.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("← Закрыть лобби").clicked() {
-                            close_clicked = true;
-                        }
-                        ui.add_space(12.0);
-                        ui.label(
-                            RichText::new(format!("Лобби: {}", lobby_name_title))
-                                .size(24.0)
-                                .strong()
-                                .color(Color32::from_rgb(56, 189, 248)),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(format!("IP для подключения: {}", ip_port))
-                                    .size(14.5)
-                                    .strong()
-                                    .color(Color32::from_rgb(250, 204, 21)),
-                            );
-                        });
-                    });
-                    ui.add_space(12.0);
-
-                    // Mode & Visual Style Picker (after lobby launch!)
-                    let lobby_snapshot_vals = self.lobby_state.as_ref().map(|l| {
-                        (l.mode, l.theme, l.starting_gold, l.lobby_name.clone())
-                    });
-                    if let Some((prev_mode, prev_theme, prev_gold, mut edit_name)) =
-                        lobby_snapshot_vals
-                    {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Название комнаты:").strong());
-                            let r = ui.add(
-                                egui::TextEdit::singleline(&mut edit_name)
-                                    .desired_width(240.0)
-                                    .char_limit(24),
-                            );
-                            if r.changed() {
-                                if let Some(lobby) = &mut self.lobby_state {
-                                    lobby.lobby_name = edit_name;
-                                    settings_changed = true;
+                draw_animated_neon_backdrop(
+                    ui.painter(),
+                    ctx.screen_rect(),
+                    t,
+                    NEON_BLUE,
+                    NEON_CYAN,
+                );
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.set_max_width(940.0);
+                            ui.horizontal(|ui| {
+                                if neon_button(
+                                    ui,
+                                    t,
+                                    "← Закрыть",
+                                    NEON_MAGENTA,
+                                    Vec2::new(124.0, 36.0),
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    close_clicked = true;
                                 }
-                            }
-                        });
-                        ui.add_space(6.0);
-
-                        self.draft_mode = prev_mode;
-                        self.draft_theme = prev_theme;
-                        self.ui_mode_and_theme_picker(ui, true);
-
-                        let mut new_gold = prev_gold;
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Стартовое золото:").strong());
-                            ui.selectable_value(&mut new_gold, 220, "220 (Стандарт)");
-                            ui.selectable_value(&mut new_gold, 360, "360 (Ускоренный)");
-                        });
-
-                        if let Some(lobby) = &mut self.lobby_state {
-                            lobby.mode = self.draft_mode;
-                            lobby.theme = self.draft_theme;
-                            lobby.starting_gold = new_gold;
-                            if lobby.mode != prev_mode
-                                || lobby.theme != prev_theme
-                                || lobby.starting_gold != prev_gold
-                            {
-                                settings_changed = true;
-                            }
-                        }
-                    }
-
-                    ui.add_space(12.0);
-
-                    // Players + Chat row
-                    let guest_present = self
-                        .lobby_state
-                        .as_ref()
-                        .and_then(|l| l.guest_name.as_ref())
-                        .is_some();
-                    let guest_ready = self.lobby_state.as_ref().map(|l| l.guest_ready).unwrap_or(false);
-
-                    ui.columns(2, |cols| {
-                        // Left: Players
-                        egui::Frame::none()
-                            .fill(Color32::from_rgb(20, 29, 48))
-                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(51, 65, 85)))
-                            .rounding(8.0)
-                            .inner_margin(12.0)
-                            .show(&mut cols[0], |ui| {
-                                ui.set_min_height(155.0);
-                                ui.label(RichText::new("Игроки (1 на 1)").size(16.0).strong());
-                                ui.separator();
-                                if let Some(lobby) = &self.lobby_state {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(format!("1. {} (Хост)", lobby.host_name))
-                                                .color(Color32::from_rgb(56, 189, 248))
-                                                .strong(),
-                                        );
-                                        ui.label(RichText::new("[Готов]").color(Color32::from_rgb(74, 222, 128)));
-                                    });
-                                    ui.add_space(8.0);
-                                    if let Some(g) = &lobby.guest_name {
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(format!("2. {} (Гость)", g))
-                                                    .color(Color32::from_rgb(248, 113, 113))
-                                                    .strong(),
-                                            );
-                                            if lobby.guest_ready {
-                                                ui.label(RichText::new("[Готов]").color(Color32::from_rgb(74, 222, 128)));
-                                            } else {
-                                                ui.label(RichText::new("[Выбирает...]").color(Color32::from_rgb(250, 204, 21)));
-                                            }
-                                            if ui.small_button("Кик").clicked() {
-                                                kick_clicked = true;
-                                            }
-                                        });
-                                    } else {
-                                        ui.label(
-                                            RichText::new("2. Ожидание подключения второго игрока по LAN...")
-                                                .color(Color32::from_rgb(148, 163, 184)),
-                                        );
-                                    }
-                                }
+                                ui.add_space(12.0);
+                                ui.label(
+                                    RichText::new(format!("ЛОББИ: {}", lobby_name_title))
+                                        .size(24.0)
+                                        .strong()
+                                        .color(NEON_CYAN),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(format!("IP для подключения: {}", ip_port))
+                                            .size(14.5)
+                                            .strong()
+                                            .color(NEON_AMBER),
+                                    );
+                                });
                             });
+                            ui.add_space(12.0);
 
-                        // Right: Chat
-                        egui::Frame::none()
-                            .fill(Color32::from_rgb(20, 29, 48))
-                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(51, 65, 85)))
-                            .rounding(8.0)
-                            .inner_margin(12.0)
-                            .show(&mut cols[1], |ui| {
-                                ui.set_min_height(155.0);
-                                ui.label(RichText::new("Чат лобби").size(16.0).strong());
-                                ui.separator();
-                                egui::ScrollArea::vertical()
-                                    .max_height(88.0)
-                                    .stick_to_bottom(true)
-                                    .show(ui, |ui| {
-                                        if let Some(lobby) = &self.lobby_state {
-                                            for line in &lobby.chat {
-                                                ui.label(RichText::new(line).size(12.5));
+                            // Mode & Visual Style Picker (after lobby launch!)
+                            let lobby_snapshot_vals = self.lobby_state.as_ref().map(|l| {
+                                (l.mode, l.theme, l.starting_gold, l.lobby_name.clone())
+                            });
+                            if let Some((prev_mode, prev_theme, prev_gold, mut edit_name)) =
+                                lobby_snapshot_vals
+                            {
+                                neon_card(ui, t, NEON_CYAN, false, 10.0, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new("Название комнаты:").strong());
+                                        let r = ui.add(
+                                            egui::TextEdit::singleline(&mut edit_name)
+                                                .desired_width(240.0)
+                                                .char_limit(24),
+                                        );
+                                        if r.changed() {
+                                            if let Some(lobby) = &mut self.lobby_state {
+                                                lobby.lobby_name = edit_name;
+                                                settings_changed = true;
+                                            }
+                                        }
+                                        ui.add_space(20.0);
+                                        let mut new_gold = prev_gold;
+                                        ui.label(RichText::new("Стартовое золото:").strong());
+                                        ui.selectable_value(&mut new_gold, 220, "220 (Стандарт)");
+                                        ui.selectable_value(&mut new_gold, 360, "360 (Ускоренный)");
+                                        if let Some(lobby) = &mut self.lobby_state {
+                                            if lobby.starting_gold != new_gold {
+                                                lobby.starting_gold = new_gold;
+                                                settings_changed = true;
                                             }
                                         }
                                     });
-                                ui.horizontal(|ui| {
-                                    let resp = ui.add(
-                                        egui::TextEdit::singleline(&mut self.chat_input)
-                                            .desired_width(300.0)
-                                            .hint_text("Сообщение сопернику..."),
-                                    );
-                                    let enter = resp.lost_focus()
-                                        && ui.input(|i| i.key_pressed(Key::Enter));
-                                    if (ui.button("Отпр.").clicked() || enter)
-                                        && !self.chat_input.trim().is_empty()
-                                    {
-                                        if let Some(lobby) = &mut self.lobby_state {
-                                            let msg = format!(
-                                                "{}: {}",
-                                                lobby.host_name,
-                                                self.chat_input.trim()
+                                });
+                                ui.add_space(10.0);
+
+                                self.draft_mode = prev_mode;
+                                self.draft_theme = prev_theme;
+                                self.ui_mode_and_theme_picker(ui, true);
+
+                                if let Some(lobby) = &mut self.lobby_state {
+                                    lobby.mode = self.draft_mode;
+                                    lobby.theme = self.draft_theme;
+                                    if lobby.mode != prev_mode || lobby.theme != prev_theme {
+                                        settings_changed = true;
+                                    }
+                                }
+                            }
+
+                            ui.add_space(12.0);
+
+                            let guest_present = self
+                                .lobby_state
+                                .as_ref()
+                                .and_then(|l| l.guest_name.as_ref())
+                                .is_some();
+                            let guest_ready = self
+                                .lobby_state
+                                .as_ref()
+                                .map(|l| l.guest_ready)
+                                .unwrap_or(false);
+
+                            ui.columns(2, |cols| {
+                                neon_card(&mut cols[0], t, NEON_BLUE, false, 12.0, |ui| {
+                                    ui.set_min_height(150.0);
+                                    ui.label(RichText::new("Игроки (1 на 1)").size(16.0).strong());
+                                    ui.separator();
+                                    if let Some(lobby) = &self.lobby_state {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(format!("1. {} (Хост)", lobby.host_name))
+                                                    .color(NEON_CYAN)
+                                                    .strong(),
                                             );
-                                            lobby.chat.push(msg);
-                                            if lobby.chat.len() > 40 {
-                                                lobby.chat.remove(0);
-                                            }
-                                            self.chat_input.clear();
-                                            settings_changed = true;
+                                            ui.label(RichText::new("[Готов]").color(NEON_GREEN));
+                                        });
+                                        ui.add_space(8.0);
+                                        if let Some(g) = &lobby.guest_name {
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(format!("2. {} (Гость)", g))
+                                                        .color(NEON_MAGENTA)
+                                                        .strong(),
+                                                );
+                                                if lobby.guest_ready {
+                                                    ui.label(RichText::new("[Готов]").color(NEON_GREEN));
+                                                } else {
+                                                    ui.label(RichText::new("[Выбирает...]").color(NEON_AMBER));
+                                                }
+                                                if ui.small_button("Кик").clicked() {
+                                                    kick_clicked = true;
+                                                }
+                                            });
+                                        } else {
+                                            ui.label(
+                                                RichText::new("2. Ожидание подключения второго игрока по LAN...")
+                                                    .color(Color32::from_rgb(148, 163, 184)),
+                                            );
                                         }
                                     }
                                 });
-                            });
-                    });
 
-                    ui.add_space(16.0);
-                    let btn_text = if !guest_present {
-                        "Ожидание второго игрока..."
-                    } else if !guest_ready {
-                        "ЗАПУСТИТЬ ИГРУ (соперник ещё не нажал Готов)"
-                    } else {
-                        "▶  ЗАПУСТИТЬ ИГРУ 1 НА 1"
-                    };
-                    if ui
-                        .add_enabled(
-                            guest_present,
-                            egui::Button::new(RichText::new(btn_text).size(17.0).strong())
-                                .min_size(Vec2::new(360.0, 46.0))
-                                .fill(Color32::from_rgb(22, 163, 74)),
-                        )
-                        .clicked()
-                    {
-                        launch_clicked = true;
-                    }
-                });
-                });
+                                neon_card(&mut cols[1], t, NEON_CYAN, false, 12.0, |ui| {
+                                    ui.set_min_height(150.0);
+                                    ui.label(RichText::new("Чат лобби").size(16.0).strong());
+                                    ui.separator();
+                                    egui::ScrollArea::vertical()
+                                        .max_height(84.0)
+                                        .stick_to_bottom(true)
+                                        .show(ui, |ui| {
+                                            if let Some(lobby) = &self.lobby_state {
+                                                for line in &lobby.chat {
+                                                    ui.label(RichText::new(line).size(12.5));
+                                                }
+                                            }
+                                        });
+                                    ui.horizontal(|ui| {
+                                        let resp = ui.add(
+                                            egui::TextEdit::singleline(&mut self.chat_input)
+                                                .desired_width(300.0)
+                                                .hint_text("Сообщение сопернику..."),
+                                        );
+                                        let enter = resp.lost_focus()
+                                            && ui.input(|i| i.key_pressed(Key::Enter));
+                                        if (ui.button("Отпр.").clicked() || enter)
+                                            && !self.chat_input.trim().is_empty()
+                                        {
+                                            if let Some(lobby) = &mut self.lobby_state {
+                                                let msg = format!(
+                                                    "{}: {}",
+                                                    lobby.host_name,
+                                                    self.chat_input.trim()
+                                                );
+                                                lobby.chat.push(msg);
+                                                if lobby.chat.len() > 40 {
+                                                    lobby.chat.remove(0);
+                                                }
+                                                self.chat_input.clear();
+                                                settings_changed = true;
+                                            }
+                                        }
+                                    });
+                                });
+                            });
+
+                            ui.add_space(16.0);
+                            let btn_text = if !guest_present {
+                                "Ожидание второго игрока..."
+                            } else if !guest_ready {
+                                "▶  ЗАПУСТИТЬ (соперник ещё не нажал Готов)"
+                            } else {
+                                "▶   ЗАПУСТИТЬ ИГРУ 1 НА 1"
+                            };
+                            if neon_button(
+                                ui,
+                                t,
+                                btn_text,
+                                NEON_GREEN,
+                                Vec2::new(380.0, 48.0),
+                                guest_present,
+                            )
+                            .clicked()
+                            {
+                                launch_clicked = true;
+                            }
+                        });
+                    });
             });
 
         if close_clicked {
@@ -1227,130 +1451,143 @@ impl BastionApp {
         let mut leave_clicked = false;
         let mut ready_toggle: Option<bool> = None;
         let mut chat_to_send: Option<String> = None;
+        let t = self.ui_time;
 
         let Some(lobby) = self.lobby_state.clone() else {
             return;
         };
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(Color32::from_rgb(12, 17, 29)).inner_margin(20.0))
+            .frame(egui::Frame::none().inner_margin(20.0))
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.set_max_width(920.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("← Выйти из лобби").clicked() {
-                            leave_clicked = true;
-                        }
-                        ui.add_space(12.0);
-                        ui.label(
-                            RichText::new(format!("Лобби: {}", lobby.lobby_name))
-                                .size(24.0)
-                                .strong()
-                                .color(Color32::from_rgb(56, 189, 248)),
-                        );
-                    });
-                    ui.add_space(12.0);
-
-                    // Read-only preview of Mode & Visual Theme chosen in Lobby
-                    self.draft_mode = lobby.mode;
-                    self.draft_theme = lobby.theme;
-                    self.ui_mode_and_theme_picker(ui, false);
-
-                    ui.add_space(12.0);
-                    ui.columns(2, |cols| {
-                        egui::Frame::none()
-                            .fill(Color32::from_rgb(20, 29, 48))
-                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(51, 65, 85)))
-                            .rounding(8.0)
-                            .inner_margin(12.0)
-                            .show(&mut cols[0], |ui| {
-                                ui.set_min_height(145.0);
-                                ui.label(RichText::new("Участники").size(16.0).strong());
-                                ui.separator();
+                draw_animated_neon_backdrop(
+                    ui.painter(),
+                    ctx.screen_rect(),
+                    t,
+                    NEON_CYAN,
+                    NEON_PURPLE,
+                );
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.set_max_width(940.0);
+                            ui.horizontal(|ui| {
+                                if neon_button(
+                                    ui,
+                                    t,
+                                    "← Выйти",
+                                    NEON_MAGENTA,
+                                    Vec2::new(112.0, 36.0),
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    leave_clicked = true;
+                                }
+                                ui.add_space(12.0);
                                 ui.label(
-                                    RichText::new(format!("1. {} (Хост) — [Готов]", lobby.host_name))
-                                        .color(Color32::from_rgb(56, 189, 248)),
+                                    RichText::new(format!("ЛОББИ: {}", lobby.lobby_name))
+                                        .size(24.0)
+                                        .strong()
+                                        .color(NEON_CYAN),
                                 );
-                                ui.add_space(6.0);
-                                let g_name = lobby.guest_name.as_deref().unwrap_or("Вы");
-                                let ready_str = if lobby.guest_ready {
-                                    "[ГОТОВ]"
-                                } else {
-                                    "[Не готов]"
-                                };
-                                ui.label(
-                                    RichText::new(format!("2. {} (Вы) — {}", g_name, ready_str))
-                                        .color(Color32::from_rgb(248, 113, 113))
-                                        .strong(),
-                                );
-                                ui.add_space(6.0);
-                                ui.label(
-                                    RichText::new(format!("Стартовое золото: {}", lobby.starting_gold))
+                            });
+                            ui.add_space(12.0);
+
+                            self.draft_mode = lobby.mode;
+                            self.draft_theme = lobby.theme;
+                            self.ui_mode_and_theme_picker(ui, false);
+
+                            ui.add_space(12.0);
+                            ui.columns(2, |cols| {
+                                neon_card(&mut cols[0], t, NEON_BLUE, false, 12.0, |ui| {
+                                    ui.set_min_height(145.0);
+                                    ui.label(RichText::new("Участники").size(16.0).strong());
+                                    ui.separator();
+                                    ui.label(
+                                        RichText::new(format!("1. {} (Хост) — [Готов]", lobby.host_name))
+                                            .color(NEON_CYAN),
+                                    );
+                                    ui.add_space(6.0);
+                                    let g_name = lobby.guest_name.as_deref().unwrap_or("Вы");
+                                    let ready_str = if lobby.guest_ready {
+                                        "[ГОТОВ]"
+                                    } else {
+                                        "[Не готов]"
+                                    };
+                                    ui.label(
+                                        RichText::new(format!("2. {} (Вы) — {}", g_name, ready_str))
+                                            .color(NEON_MAGENTA)
+                                            .strong(),
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Стартовое золото: {}",
+                                            lobby.starting_gold
+                                        ))
                                         .size(12.5)
                                         .color(Color32::from_rgb(148, 163, 184)),
-                                );
-                            });
+                                    );
+                                });
 
-                        egui::Frame::none()
-                            .fill(Color32::from_rgb(20, 29, 48))
-                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(51, 65, 85)))
-                            .rounding(8.0)
-                            .inner_margin(12.0)
-                            .show(&mut cols[1], |ui| {
-                                ui.set_min_height(145.0);
-                                ui.label(RichText::new("Чат лобби").size(16.0).strong());
-                                ui.separator();
-                                egui::ScrollArea::vertical()
-                                    .max_height(82.0)
-                                    .stick_to_bottom(true)
-                                    .show(ui, |ui| {
-                                        for line in &lobby.chat {
-                                            ui.label(RichText::new(line).size(12.5));
+                                neon_card(&mut cols[1], t, NEON_CYAN, false, 12.0, |ui| {
+                                    ui.set_min_height(145.0);
+                                    ui.label(RichText::new("Чат лобби").size(16.0).strong());
+                                    ui.separator();
+                                    egui::ScrollArea::vertical()
+                                        .max_height(82.0)
+                                        .stick_to_bottom(true)
+                                        .show(ui, |ui| {
+                                            for line in &lobby.chat {
+                                                ui.label(RichText::new(line).size(12.5));
+                                            }
+                                        });
+                                    ui.horizontal(|ui| {
+                                        let resp = ui.add(
+                                            egui::TextEdit::singleline(&mut self.chat_input)
+                                                .desired_width(300.0)
+                                                .hint_text("Написать хосту..."),
+                                        );
+                                        let enter = resp.lost_focus()
+                                            && ui.input(|i| i.key_pressed(Key::Enter));
+                                        if (ui.button("Отпр.").clicked() || enter)
+                                            && !self.chat_input.trim().is_empty()
+                                        {
+                                            chat_to_send = Some(self.chat_input.trim().to_string());
+                                            self.chat_input.clear();
                                         }
                                     });
-                                ui.horizontal(|ui| {
-                                    let resp = ui.add(
-                                        egui::TextEdit::singleline(&mut self.chat_input)
-                                            .desired_width(300.0)
-                                            .hint_text("Написать хосту..."),
-                                    );
-                                    let enter = resp.lost_focus()
-                                        && ui.input(|i| i.key_pressed(Key::Enter));
-                                    if (ui.button("Отпр.").clicked() || enter)
-                                        && !self.chat_input.trim().is_empty()
-                                    {
-                                        chat_to_send = Some(self.chat_input.trim().to_string());
-                                        self.chat_input.clear();
-                                    }
                                 });
                             });
-                    });
 
-                    ui.add_space(16.0);
-                    let next_ready = !lobby.guest_ready;
-                    let btn_label = if lobby.guest_ready {
-                        "✓  Вы готовы (ожидание запуска хостом)"
-                    } else {
-                        "▶  НАЖАТЬ «ГОТОВ»"
-                    };
-                    let btn_col = if lobby.guest_ready {
-                        Color32::from_rgb(22, 163, 74)
-                    } else {
-                        Color32::from_rgb(37, 99, 235)
-                    };
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new(btn_label).size(17.0).strong())
-                                .min_size(Vec2::new(360.0, 46.0))
-                                .fill(btn_col),
-                        )
-                        .clicked()
-                    {
-                        ready_toggle = Some(next_ready);
-                    }
-                });
-                });
+                            ui.add_space(16.0);
+                            let next_ready = !lobby.guest_ready;
+                            let btn_label = if lobby.guest_ready {
+                                "✓  ВЫ ГОТОВЫ (ОЖИДАНИЕ ХОСТА)"
+                            } else {
+                                "▶   НАЖАТЬ «ГОТОВ»"
+                            };
+                            let btn_col = if lobby.guest_ready {
+                                NEON_GREEN
+                            } else {
+                                NEON_CYAN
+                            };
+                            if neon_button(
+                                ui,
+                                t,
+                                btn_label,
+                                btn_col,
+                                Vec2::new(360.0, 48.0),
+                                true,
+                            )
+                            .clicked()
+                            {
+                                ready_toggle = Some(next_ready);
+                            }
+                        });
+                    });
             });
 
         if leave_clicked {
@@ -1371,104 +1608,95 @@ impl BastionApp {
     }
 
     fn ui_mode_and_theme_picker(&mut self, ui: &mut egui::Ui, editable: bool) {
+        let t = self.ui_time;
         // 1. Game Mode (all 3)
-        egui::Frame::none()
-            .fill(Color32::from_rgb(18, 26, 44))
-            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(45, 65, 96)))
-            .rounding(8.0)
-            .inner_margin(12.0)
-            .show(ui, |ui| {
-                ui.label(RichText::new("Режим игры (1 на 1):").size(15.5).strong());
-                ui.add_space(6.0);
-                ui.columns(3, |cols| {
-                    for (idx, mode) in GameMode::ALL.iter().enumerate() {
-                        let selected = self.draft_mode == *mode;
-                        let fill = if selected {
-                            Color32::from_rgb(14, 90, 128)
-                        } else {
-                            Color32::from_rgb(26, 36, 56)
-                        };
-                        let stroke = if selected {
-                            Stroke::new(2.0_f32, Color32::from_rgb(56, 189, 248))
-                        } else {
-                            Stroke::new(1.0_f32, Color32::from_rgb(51, 65, 85))
-                        };
-                        let resp = egui::Frame::none()
-                            .fill(fill)
-                            .stroke(stroke)
-                            .rounding(6.0)
-                            .inner_margin(10.0)
-                            .show(&mut cols[idx], |ui| {
-                                ui.set_min_height(78.0);
-                                ui.label(RichText::new(mode.display_name()).size(14.0).strong());
-                                ui.add_space(4.0);
-                                ui.label(
-                                    RichText::new(mode.short_desc())
-                                        .size(12.0)
-                                        .color(Color32::from_rgb(203, 213, 225)),
-                                );
-                            })
-                            .response;
-                        if editable && resp.interact(egui::Sense::click()).clicked() {
-                            self.draft_mode = *mode;
-                        }
+        neon_card(ui, t, NEON_CYAN, false, 12.0, |ui| {
+            ui.label(RichText::new("Режим игры (1 на 1):").size(15.5).strong());
+            ui.add_space(6.0);
+            ui.columns(3, |cols| {
+                for (idx, mode) in GameMode::ALL.iter().enumerate() {
+                    let selected = self.draft_mode == *mode;
+                    let fill = if selected {
+                        Color32::from_rgb(12, 68, 108)
+                    } else {
+                        Color32::from_rgb(18, 26, 44)
+                    };
+                    let stroke = if selected {
+                        Stroke::new(2.2_f32, NEON_CYAN)
+                    } else {
+                        Stroke::new(1.0_f32, Color32::from_rgb(45, 65, 96))
+                    };
+                    let resp = egui::Frame::none()
+                        .fill(fill)
+                        .stroke(stroke)
+                        .rounding(8.0)
+                        .inner_margin(10.0)
+                        .show(&mut cols[idx], |ui| {
+                            ui.set_min_height(78.0);
+                            ui.label(RichText::new(mode.display_name()).size(14.0).strong());
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(mode.short_desc())
+                                    .size(12.0)
+                                    .color(Color32::from_rgb(203, 213, 225)),
+                            );
+                        })
+                        .response;
+                    if editable && resp.interact(egui::Sense::click()).clicked() {
+                        self.draft_mode = *mode;
                     }
-                });
+                }
             });
+        });
 
         ui.add_space(10.0);
 
         // 2. Visual Theme (all 3)
-        egui::Frame::none()
-            .fill(Color32::from_rgb(18, 26, 44))
-            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(45, 65, 96)))
-            .rounding(8.0)
-            .inner_margin(12.0)
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new("Визуальный стиль карты, башен и юнитов:")
-                        .size(15.5)
-                        .strong(),
-                );
-                ui.add_space(6.0);
-                ui.columns(3, |cols| {
-                    for (idx, theme) in VisualTheme::ALL.iter().enumerate() {
-                        let selected = self.draft_theme == *theme;
-                        let pal = theme.palette();
-                        let stroke = if selected {
-                            Stroke::new(2.2_f32, pal.p1_accent)
-                        } else {
-                            Stroke::new(1.0_f32, Color32::from_rgb(51, 65, 85))
-                        };
-                        let resp = egui::Frame::none()
-                            .fill(pal.board_bg)
-                            .stroke(stroke)
-                            .rounding(6.0)
-                            .inner_margin(10.0)
-                            .show(&mut cols[idx], |ui| {
-                                ui.set_min_height(146.0);
-                                draw_theme_mini_preview(&self.assets, ui, *theme);
-                                ui.add_space(6.0);
-                                ui.horizontal(|ui| {
-                                    ui.colored_label(pal.p1_accent, "■");
-                                    ui.colored_label(pal.tower_colors[1], "■");
-                                    ui.colored_label(pal.p2_accent, "■");
-                                    ui.label(RichText::new(theme.display_name()).size(14.0).strong());
-                                });
-                                ui.add_space(3.0);
-                                ui.label(
-                                    RichText::new(theme.short_desc())
-                                        .size(12.0)
-                                        .color(Color32::from_rgb(203, 213, 225)),
-                                );
-                            })
-                            .response;
-                        if editable && resp.interact(egui::Sense::click()).clicked() {
-                            self.draft_theme = *theme;
-                        }
+        neon_card(ui, t, NEON_BLUE, false, 12.0, |ui| {
+            ui.label(
+                RichText::new("Визуальный стиль карты, башен и юнитов:")
+                    .size(15.5)
+                    .strong(),
+            );
+            ui.add_space(6.0);
+            ui.columns(3, |cols| {
+                for (idx, theme) in VisualTheme::ALL.iter().enumerate() {
+                    let selected = self.draft_theme == *theme;
+                    let pal = theme.palette();
+                    let stroke = if selected {
+                        Stroke::new(2.4_f32, pal.p1_accent)
+                    } else {
+                        Stroke::new(1.0_f32, Color32::from_rgb(45, 65, 96))
+                    };
+                    let resp = egui::Frame::none()
+                        .fill(pal.board_bg)
+                        .stroke(stroke)
+                        .rounding(8.0)
+                        .inner_margin(10.0)
+                        .show(&mut cols[idx], |ui| {
+                            ui.set_min_height(146.0);
+                            draw_theme_mini_preview(&self.assets, ui, *theme);
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.colored_label(pal.p1_accent, "■");
+                                ui.colored_label(pal.tower_colors[1], "■");
+                                ui.colored_label(pal.p2_accent, "■");
+                                ui.label(RichText::new(theme.display_name()).size(14.0).strong());
+                            });
+                            ui.add_space(3.0);
+                            ui.label(
+                                RichText::new(theme.short_desc())
+                                    .size(12.0)
+                                    .color(Color32::from_rgb(203, 213, 225)),
+                            );
+                        })
+                        .response;
+                    if editable && resp.interact(egui::Sense::click()).clicked() {
+                        self.draft_theme = *theme;
                     }
-                });
+                }
             });
+        });
     }
 
     fn ui_in_game(&mut self, ctx: &egui::Context) {
@@ -1476,42 +1704,53 @@ impl BastionApp {
             return;
         };
 
-        let (snap, local_player, is_solo, solo_paused, solo_speed) = match driver {
-            MatchDriver::Solo {
-                sim,
-                paused,
-                speed,
-                ..
-            } => (sim.snapshot(), PlayerId::P1, true, *paused, *speed),
-            MatchDriver::LanHost { sim, .. } => (sim.snapshot(), PlayerId::P1, false, false, 1.0),
+        let (snap, local_player, is_solo, solo_speed) = match driver {
+            MatchDriver::Solo { sim, speed, .. } => (sim.snapshot(), PlayerId::P1, true, *speed),
+            MatchDriver::LanHost { sim, .. } => (sim.snapshot(), PlayerId::P1, false, 1.0),
             MatchDriver::LanGuest { snapshot, .. } => {
-                (snapshot.clone(), PlayerId::P2, false, false, 1.0)
+                (snapshot.clone(), PlayerId::P2, false, 1.0)
             }
         };
+        let is_paused = snap.paused_by.is_some();
+
+        let mut toggle_pause = false;
 
         // Handle Keyboard Hotkeys
         if !ctx.wants_keyboard_input() && snap.winner.is_none() {
             ctx.input(|i| {
-                if i.key_pressed(Key::Num1) {
-                    self.selected_build = Some(TowerKind::Rapid);
-                } else if i.key_pressed(Key::Num2) {
-                    self.selected_build = Some(TowerKind::Splash);
-                } else if i.key_pressed(Key::Num3) {
-                    self.selected_build = Some(TowerKind::Slow);
-                } else if i.key_pressed(Key::Num4) {
-                    self.selected_build = Some(TowerKind::Sniper);
+                if i.key_pressed(Key::P) {
+                    toggle_pause = true;
                 } else if i.key_pressed(Key::Escape) {
-                    self.selected_build = None;
-                    self.dragging_build = None;
-                    self.selected_tower_id = None;
-                } else if i.key_pressed(Key::Tab) && snap.mode == GameMode::TugOfWar {
-                    self.selected_lane = 1 - self.selected_lane;
+                    if self.show_help {
+                        self.show_help = false;
+                    } else if self.selected_build.is_some()
+                        || self.dragging_build.is_some()
+                        || self.selected_tower_id.is_some()
+                    {
+                        self.selected_build = None;
+                        self.dragging_build = None;
+                        self.selected_tower_id = None;
+                    } else {
+                        toggle_pause = true;
+                    }
+                } else if !is_paused {
+                    if i.key_pressed(Key::Num1) {
+                        self.selected_build = Some(TowerKind::Rapid);
+                    } else if i.key_pressed(Key::Num2) {
+                        self.selected_build = Some(TowerKind::Splash);
+                    } else if i.key_pressed(Key::Num3) {
+                        self.selected_build = Some(TowerKind::Slow);
+                    } else if i.key_pressed(Key::Num4) {
+                        self.selected_build = Some(TowerKind::Sniper);
+                    } else if i.key_pressed(Key::Tab) && snap.mode == GameMode::TugOfWar {
+                        self.selected_lane = 1 - self.selected_lane;
+                    }
                 }
             });
         }
 
         let mut pending_actions: Vec<PlayerAction> = Vec::new();
-        if !ctx.wants_keyboard_input() && snap.winner.is_none() {
+        if !ctx.wants_keyboard_input() && snap.winner.is_none() && !is_paused {
             ctx.input(|i| {
                 if snap.mode != GameMode::RaceSurvival {
                     if i.key_pressed(Key::Q) {
@@ -1565,7 +1804,6 @@ impl BastionApp {
         let mut exit_to_menu = false;
         let mut rematch_solo = false;
         let mut host_to_lobby = false;
-        let mut toggle_pause = false;
         let mut toggle_speed = false;
 
         // TOP HUD BAR (Tactical Player Cards + Wave Progress)
@@ -1658,16 +1896,41 @@ impl BastionApp {
                             {
                                 exit_to_menu = true;
                             }
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(if is_paused { "▶" } else { "⏸" }).size(13.0),
+                                    )
+                                    .fill(if is_paused {
+                                        Color32::from_rgb(21, 128, 61)
+                                    } else {
+                                        Color32::from_rgb(30, 41, 59)
+                                    }),
+                                )
+                                .on_hover_text("Пауза / Продолжить [P или Esc]")
+                                .clicked()
+                            {
+                                toggle_pause = true;
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("? Справка").size(12.0).strong(),
+                                    )
+                                    .fill(Color32::from_rgb(18, 56, 88)),
+                                )
+                                .on_hover_text("Башни, юниты и горячие клавиши")
+                                .clicked()
+                            {
+                                self.show_help = !self.show_help;
+                            }
                             if is_solo {
                                 if ui
-                                    .button(RichText::new(if solo_paused { "▶" } else { "⏸" }).size(13.0))
-                                    .on_hover_text("Пауза / Продолжить")
-                                    .clicked()
-                                {
-                                    toggle_pause = true;
-                                }
-                                if ui
-                                    .button(RichText::new(if solo_speed > 1.5 { "2x" } else { "1x" }).size(12.5).strong())
+                                    .button(
+                                        RichText::new(if solo_speed > 1.5 { "2x" } else { "1x" })
+                                            .size(12.5)
+                                            .strong(),
+                                    )
                                     .on_hover_text("Скорость игры")
                                     .clicked()
                                 {
@@ -2165,74 +2428,174 @@ impl BastionApp {
                     &self.assets,
                     &CanvasInput {
                         local_player,
-                        active_build,
+                        active_build: if is_paused { None } else { active_build },
                         selected_tower_id: self.selected_tower_id,
                         local_gold: my_gold,
                         pointer_pos,
+                        ui_time: self.ui_time,
                     },
                 );
 
                 // Floating icon while dragging over bottom HUD before entering battlefield
-                if let (Some(drag_kind), Some(ppos)) = (self.dragging_build, pointer_pos) {
-                    if canvas_out.hovered_world.is_none() {
-                        let painter = ctx.layer_painter(egui::LayerId::new(
-                            egui::Order::Tooltip,
-                            egui::Id::new("drag_ghost"),
-                        ));
-                        let rect = egui::Rect::from_center_size(ppos, Vec2::splat(46.0));
-                        let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0));
-                        painter.image(
-                            self.assets.tower_icon(snap.theme, drag_kind).id(),
-                            rect,
-                            uv,
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 210),
-                        );
+                if !is_paused {
+                    if let (Some(drag_kind), Some(ppos)) = (self.dragging_build, pointer_pos) {
+                        if canvas_out.hovered_world.is_none() {
+                            let painter = ctx.layer_painter(egui::LayerId::new(
+                                egui::Order::Tooltip,
+                                egui::Id::new("drag_ghost"),
+                            ));
+                            let rect = egui::Rect::from_center_size(ppos, Vec2::splat(46.0));
+                            let uv = egui::Rect::from_min_max(
+                                egui::Pos2::ZERO,
+                                egui::Pos2::new(1.0, 1.0),
+                            );
+                            painter.image(
+                                self.assets.tower_icon(snap.theme, drag_kind).id(),
+                                rect,
+                                uv,
+                                Color32::from_rgba_unmultiplied(255, 255, 255, 210),
+                            );
+                        }
                     }
-                }
 
-                // Handle Drop from Drag & Drop
-                if let Some(drag_kind) = self.dragging_build {
-                    if ctx.input(|i| i.pointer.any_released()) {
-                        if let Some((owner, wx, wy)) = canvas_out.hovered_world {
-                            if owner == local_player {
+                    // Handle Drop from Drag & Drop
+                    if let Some(drag_kind) = self.dragging_build {
+                        if ctx.input(|i| i.pointer.any_released()) {
+                            if let Some((owner, wx, wy)) = canvas_out.hovered_world {
+                                if owner == local_player {
+                                    pending_actions.push(PlayerAction::BuildTower {
+                                        x: wx,
+                                        y: wy,
+                                        kind: drag_kind,
+                                    });
+                                    self.selected_tower_id = None;
+                                } else {
+                                    self.set_toast("Нельзя строить на территории соперника!");
+                                }
+                            }
+                            self.dragging_build = None;
+                        }
+                    }
+
+                    if canvas_out.right_clicked {
+                        self.selected_build = None;
+                        self.dragging_build = None;
+                        self.selected_tower_id = None;
+                    }
+                    if let Some(tid) = canvas_out.clicked_tower_id {
+                        self.selected_tower_id = Some(tid);
+                    } else if let Some((owner, wx, wy)) = canvas_out.clicked_world {
+                        if owner == local_player {
+                            if let Some(kind) = self.selected_build {
                                 pending_actions.push(PlayerAction::BuildTower {
                                     x: wx,
                                     y: wy,
-                                    kind: drag_kind,
+                                    kind,
                                 });
                                 self.selected_tower_id = None;
                             } else {
-                                self.set_toast("Нельзя строить на территории соперника!");
+                                self.selected_tower_id = None;
                             }
-                        }
-                        self.dragging_build = None;
-                    }
-                }
-
-                if canvas_out.right_clicked {
-                    self.selected_build = None;
-                    self.dragging_build = None;
-                    self.selected_tower_id = None;
-                }
-                if let Some(tid) = canvas_out.clicked_tower_id {
-                    self.selected_tower_id = Some(tid);
-                } else if let Some((owner, wx, wy)) = canvas_out.clicked_world {
-                    if owner == local_player {
-                        if let Some(kind) = self.selected_build {
-                            pending_actions.push(PlayerAction::BuildTower {
-                                x: wx,
-                                y: wy,
-                                kind,
-                            });
-                            self.selected_tower_id = None;
                         } else {
-                            self.selected_tower_id = None;
+                            self.set_toast("Строить можно только на своей территории!");
                         }
-                    } else {
-                        self.set_toast("Строить можно только на своей территории!");
                     }
                 }
             });
+
+        // PAUSE OVERLAY (Works in Solo & LAN!)
+        if let Some(paused_name) = &snap.paused_by {
+            if snap.winner.is_none() && !self.show_help {
+                let screen_rect = ctx.screen_rect();
+                ctx.layer_painter(egui::LayerId::new(
+                    egui::Order::Middle,
+                    egui::Id::new("pause_dim"),
+                ))
+                .rect_filled(screen_rect, 0.0_f32, Color32::from_rgba_unmultiplied(4, 8, 16, 175));
+
+                let t = self.ui_time;
+                egui::Area::new(egui::Id::new("pause_overlay"))
+                    .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                    .order(egui::Order::Foreground)
+                    .show(ctx, |ui| {
+                        neon_card(ui, t, NEON_CYAN, true, 24.0, |ui| {
+                            ui.set_min_width(360.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    RichText::new("⏸   ИГРА НА ПАУЗЕ")
+                                        .size(26.0)
+                                        .strong()
+                                        .color(NEON_CYAN),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(format!("Пауза поставлена: {}", paused_name))
+                                        .size(13.5)
+                                        .color(Color32::from_rgb(148, 163, 184)),
+                                );
+                                ui.add_space(16.0);
+
+                                if neon_button(
+                                    ui,
+                                    t,
+                                    "▶   ПРОДОЛЖИТЬ БОЙ",
+                                    NEON_GREEN,
+                                    Vec2::new(320.0, 44.0),
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    toggle_pause = true;
+                                }
+                                ui.add_space(8.0);
+
+                                if neon_button(
+                                    ui,
+                                    t,
+                                    "?   БАШНИ, ЮНИТЫ И КЛАВИШИ",
+                                    NEON_CYAN,
+                                    Vec2::new(320.0, 44.0),
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    self.show_help = true;
+                                }
+                                ui.add_space(8.0);
+
+                                if is_solo {
+                                    if neon_button(
+                                        ui,
+                                        t,
+                                        "↻   НАЧАТЬ ЗАНОВО",
+                                        NEON_AMBER,
+                                        Vec2::new(320.0, 42.0),
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        rematch_solo = true;
+                                    }
+                                    ui.add_space(8.0);
+                                }
+
+                                if neon_button(
+                                    ui,
+                                    t,
+                                    "ВЫЙТИ В ГЛАВНОЕ МЕНЮ",
+                                    NEON_MAGENTA,
+                                    Vec2::new(320.0, 42.0),
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    exit_to_menu = true;
+                                }
+                            });
+                        });
+                    });
+            }
+        }
 
         // POST-MATCH OVERLAY
         if let Some(winner) = snap.winner {
@@ -2335,10 +2698,10 @@ impl BastionApp {
             self.dispatch_local_action(act);
         }
 
-        if let Some(MatchDriver::Solo { paused, speed, .. }) = &mut self.match_driver {
-            if toggle_pause {
-                *paused = !*paused;
-            }
+        if toggle_pause {
+            self.toggle_local_pause();
+        }
+        if let Some(MatchDriver::Solo { speed, .. }) = &mut self.match_driver {
             if toggle_speed {
                 *speed = if *speed > 1.5 { 1.0 } else { 2.0 };
             }
@@ -2355,63 +2718,107 @@ impl BastionApp {
     }
 
     fn ui_help_modal(&mut self, ctx: &egui::Context) {
+        let active_theme = match &self.match_driver {
+            Some(MatchDriver::Solo { sim, .. }) | Some(MatchDriver::LanHost { sim, .. }) => {
+                sim.config.theme
+            }
+            Some(MatchDriver::LanGuest { snapshot, .. }) => snapshot.theme,
+            None => self.draft_theme,
+        };
         let mut open = self.show_help;
-        egui::Window::new("Как играть в Bastion Clash 1v1")
+        egui::Window::new("Справка: Башни, Юниты и Управление")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.set_max_width(560.0);
-                ui.vertical_centered(|ui| {
-                    ui.add(
-                        egui::Image::new(&self.assets.showcase_art)
-                            .fit_to_exact_size(Vec2::new(360.0, 202.0))
-                            .rounding(6.0),
-                    );
-                });
-                ui.add_space(6.0);
+                ui.set_max_width(580.0);
                 ui.label(
-                    RichText::new(format!("Башни стиля «{}»:", self.draft_theme.display_name()))
+                    RichText::new(format!("Башни стиля «{}»:", active_theme.display_name()))
                         .strong()
-                        .size(14.5),
+                        .size(14.5)
+                        .color(NEON_CYAN),
                 );
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     for kind in TowerKind::ALL {
                         egui::Frame::none()
-                            .fill(Color32::from_rgb(20, 29, 46))
-                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(51, 65, 85)))
+                            .fill(Color32::from_rgb(16, 24, 42))
+                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(56, 189, 248)))
                             .rounding(6.0)
                             .inner_margin(6.0)
                             .show(ui, |ui| {
-                                ui.set_min_width(126.0);
+                                ui.set_min_width(130.0);
                                 ui.vertical_centered(|ui| {
                                     ui.add(
-                                        egui::Image::new(self.assets.tower_icon(self.draft_theme, kind))
+                                        egui::Image::new(self.assets.tower_icon(active_theme, kind))
                                             .fit_to_exact_size(Vec2::splat(42.0)),
                                     );
-                                    ui.label(RichText::new(self.draft_theme.tower_name(kind)).size(11.5).strong());
-                                    ui.label(RichText::new(format!("{} • {} зол.", kind.role_tag(), kind.build_cost())).size(10.5));
+                                    ui.label(
+                                        RichText::new(active_theme.tower_name(kind))
+                                            .size(11.5)
+                                            .strong(),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} • {} зол.",
+                                            kind.role_tag(),
+                                            kind.build_cost()
+                                        ))
+                                        .size(10.5)
+                                        .color(NEON_AMBER),
+                                    );
                                 });
                             });
                     }
                 });
                 ui.add_space(8.0);
-                ui.label(RichText::new("3 режима игры 1 на 1:").strong().size(15.0));
-                ui.label("• PvP: Отправка волн — строй оборону на своей половине и отправляй врагов сопернику [Q-F]. Отправка повышает твой доход каждые 6 сек!");
-                ui.label("• Выживание наперегонки — оба игрока получают одинаковые усиленные волны. Можно ускорять волну [Space] за бонус золота.");
-                ui.label("• Встречный штурм (2 линии) — общая карта: башни на вашей половине стреляют по врагам, а ваши отряды сходятся в бою в центре и ломают цитадель соперника!");
+                ui.label(
+                    RichText::new(format!("Юниты стиля «{}»:", active_theme.display_name()))
+                        .strong()
+                        .size(14.5)
+                        .color(NEON_MAGENTA),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    for kind in UnitKind::ALL {
+                        egui::Frame::none()
+                            .fill(Color32::from_rgb(28, 18, 36))
+                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(168, 85, 247)))
+                            .rounding(6.0)
+                            .inner_margin(5.0)
+                            .show(ui, |ui| {
+                                ui.set_min_width(102.0);
+                                ui.vertical_centered(|ui| {
+                                    ui.add(
+                                        egui::Image::new(self.assets.unit_sprite(active_theme, kind))
+                                            .fit_to_exact_size(Vec2::splat(30.0)),
+                                    );
+                                    ui.label(
+                                        RichText::new(active_theme.unit_name(kind))
+                                            .size(10.5)
+                                            .strong(),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} зол. (+{})",
+                                            kind.send_cost(),
+                                            kind.income_bonus()
+                                        ))
+                                        .size(10.0)
+                                        .color(NEON_GREEN),
+                                    );
+                                });
+                            });
+                    }
+                });
                 ui.add_space(8.0);
-                ui.label(RichText::new("Горячие клавиши:").strong().size(15.0));
-                ui.label("• [1] [2] [3] [4] — выбор башни для постройки (ПКМ или Esc — отмена)");
-                ui.label("• [Q] [W] [E] [R] [F] — отправка юнитов");
-                ui.label("• [Tab] — переключить Верхнюю / Нижнюю линию (в режиме Встречный штурм)");
-                ui.label("• [U] — улучшить выбранную башню, [T] — сменить приоритет цели, [X] — продать (70%)");
-                ui.add_space(8.0);
-                ui.label(RichText::new("Игра по локальной сети в колледже:").strong().size(15.0));
-                ui.label("1) Один игрок жмёт «Создать лобби» -> в лобби выбирает режим и один из 3 визуальных стилей.");
-                ui.label("2) Второй игрок жмёт «Поиск лобби (LAN)» (или вводит IP:Порт хоста, если в сети закрыт UDP broadcast).");
-                ui.label("3) Нажмите «Готов» и запускайте бой!");
+                ui.label(RichText::new("Горячие клавиши и управление:").strong().size(14.5));
+                ui.label("• Перетащите карточку башни мышкой на карту (или [1]–[4] + ЛКМ).");
+                ui.label("• Нельзя строить на дороге, другой башне или чужой территории.");
+                ui.label("• [Q] [W] [E] [R] [F] — отправка юнитов  |  [Tab] — смена линии (Встречный штурм)");
+                ui.label("• [U] — улучшить, [T] — приоритет цели, [X] — продать (70%)");
+                ui.label("• [P] или [Esc] — Пауза  |  [Space] — досрочная волна (Выживание)");
             });
         self.show_help = open;
     }
@@ -2546,17 +2953,17 @@ fn draw_theme_mini_preview(assets: &GameAssets, ui: &mut egui::Ui, theme: Visual
     let (rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
     let p = ui.painter_at(rect);
 
-    p.rect_filled(rect, 5.0_f32, pal.bg_outer);
-
-    let step = 20.0_f32;
-    let mut x = rect.left();
-    while x < rect.right() {
-        p.line_segment(
-            [egui::Pos2::new(x, rect.top()), egui::Pos2::new(x, rect.bottom())],
-            Stroke::new(0.6_f32, pal.grid_line),
-        );
-        x += step;
-    }
+    p.rect_filled(rect, 6.0_f32, pal.tile_even);
+    p.circle_filled(
+        egui::Pos2::new(rect.left() + rect.width() * 0.25, rect.top() + 18.0),
+        22.0,
+        Color32::from_rgba_unmultiplied(pal.tile_odd.r(), pal.tile_odd.g(), pal.tile_odd.b(), 140),
+    );
+    p.circle_filled(
+        egui::Pos2::new(rect.right() - rect.width() * 0.24, rect.bottom() - 16.0),
+        24.0,
+        Color32::from_rgba_unmultiplied(pal.tile_odd.r(), pal.tile_odd.g(), pal.tile_odd.b(), 140),
+    );
 
     let pts = vec![
         egui::Pos2::new(rect.left() + 6.0, rect.center().y),

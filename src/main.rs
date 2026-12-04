@@ -5,6 +5,7 @@ mod assets;
 mod bot;
 mod map;
 mod model;
+mod neon_ui;
 mod net;
 mod render;
 mod sim;

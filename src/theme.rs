@@ -25,7 +25,7 @@ impl VisualTheme {
 
     pub fn short_desc(self) -> &'static str {
         match self {
-            VisualTheme::SciFi => "Лазерные турели, плазма, дроны и неоновая тактическая сетка",
+            VisualTheme::SciFi => "Лазерные турели, плазма, дроны и неоновая тактическая арена",
             VisualTheme::Fantasy => "Лучники, огненные маги, ледяные обелиски, орки и драконы",
             VisualTheme::Military => "ДОТы, ракетницы, танки, БТР и камуфляжное поле боя",
         }

@@ -11,6 +11,7 @@ use crate::map::{
 use crate::model::{
     EffectKind, EnemyUnit, FloatingKind, GameMode, PlayerId, SimSnapshot, Tower, TowerKind,
 };
+use crate::neon_ui::draw_corner_brackets;
 use crate::theme::{ThemePalette, VisualTheme};
 
 pub struct CanvasInput {
@@ -19,6 +20,7 @@ pub struct CanvasInput {
     pub selected_tower_id: Option<u32>,
     pub local_gold: i32,
     pub pointer_pos: Option<Pos2>,
+    pub ui_time: f32,
 }
 
 #[derive(Default)]
@@ -133,8 +135,20 @@ pub fn draw_battlefield(
     let rect = response.rect;
     let pal = sim.theme.palette();
 
-    // Rich outer backdrop with subtle vignette stripes
+    // Rich animated outer backdrop with subtle neon ambient glows
     painter.rect_filled(rect, 0.0, pal.bg_outer);
+    let pulse = 0.5 + 0.5 * (input.ui_time * 1.4).sin();
+    let glow_r = rect.height() * 0.55;
+    painter.circle_filled(
+        Pos2::new(rect.left() + rect.width() * 0.22, rect.center().y),
+        glow_r,
+        Color32::from_rgba_unmultiplied(pal.p1_accent.r(), pal.p1_accent.g(), pal.p1_accent.b(), (10.0 + pulse * 10.0) as u8),
+    );
+    painter.circle_filled(
+        Pos2::new(rect.right() - rect.width() * 0.22, rect.center().y),
+        glow_r,
+        Color32::from_rgba_unmultiplied(pal.p2_accent.r(), pal.p2_accent.g(), pal.p2_accent.b(), (10.0 + (1.0 - pulse) * 10.0) as u8),
+    );
 
     let xf = ArenaTransform::from_rect(sim.mode, rect);
     let hover_pos = response.hover_pos().or(input.pointer_pos);
@@ -405,13 +419,19 @@ fn draw_dual_board(
         assets.citadel(sim.theme),
     );
 
-    // Arena border
-    let border_stroke = if is_local {
-        Stroke::new(2.6_f32, accent)
+    // Animated neon arena border
+    if is_local {
+        let pulse = 0.6 + 0.4 * (sim.elapsed * 2.8).sin();
+        painter.rect_stroke(
+            board_rect.expand(3.0),
+            9.0_f32,
+            Stroke::new(4.0_f32, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), (38.0 * pulse) as u8)),
+        );
+        painter.rect_stroke(board_rect, 6.0_f32, Stroke::new(2.4_f32, accent));
+        draw_corner_brackets(painter, board_rect, 16.0, accent);
     } else {
-        Stroke::new(1.3_f32, pal.panel_border)
-    };
-    painter.rect_stroke(board_rect, 6.0, border_stroke);
+        painter.rect_stroke(board_rect, 6.0_f32, Stroke::new(1.5_f32, pal.panel_border));
+    }
 }
 
 fn draw_tug_board(
@@ -546,7 +566,19 @@ fn draw_tug_board(
     draw_citadel(painter, c1_pos, xf.tile * 1.15, pal.p1_accent, p1.hp, p1.max_hp, cit_tex);
     draw_citadel(painter, c2_pos, xf.tile * 1.15, pal.p2_accent, p2.hp, p2.max_hp, cit_tex);
 
-    painter.rect_stroke(board_rect, 6.0, Stroke::new(1.8_f32, pal.panel_border));
+    let accent = if local_player == PlayerId::P1 {
+        pal.p1_accent
+    } else {
+        pal.p2_accent
+    };
+    let pulse = 0.6 + 0.4 * (sim.elapsed * 2.6).sin();
+    painter.rect_stroke(
+        board_rect.expand(3.0),
+        9.0_f32,
+        Stroke::new(3.5_f32, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), (32.0 * pulse) as u8)),
+    );
+    painter.rect_stroke(board_rect, 6.0_f32, Stroke::new(2.0_f32, pal.panel_border));
+    draw_corner_brackets(painter, board_rect, 16.0, accent);
 }
 
 fn draw_continuous_terrain(

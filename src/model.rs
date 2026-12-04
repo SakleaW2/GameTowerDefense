@@ -628,5 +628,6 @@ pub struct SimSnapshot {
     pub effects: Vec<VisualEffect>,
     pub floating_texts: Vec<FloatingText>,
     pub winner: Option<PlayerId>,
+    pub paused_by: Option<String>,
     pub tick: u64,
 }

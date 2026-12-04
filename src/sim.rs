@@ -34,6 +34,7 @@ pub struct GameSim {
     pub effects: Vec<VisualEffect>,
     pub floating_texts: Vec<FloatingText>,
     pub winner: Option<PlayerId>,
+    pub paused_by: Option<String>,
     pub tick: u64,
     next_id: u32,
     pending_spawns: Vec<PendingSpawn>,
@@ -98,6 +99,7 @@ impl GameSim {
             effects: Vec::new(),
             floating_texts: Vec::new(),
             winner: None,
+            paused_by: None,
             tick: 0,
             next_id: 1,
             pending_spawns: Vec::new(),
@@ -126,13 +128,28 @@ impl GameSim {
             effects: self.effects.clone(),
             floating_texts: self.floating_texts.clone(),
             winner: self.winner,
+            paused_by: self.paused_by.clone(),
             tick: self.tick,
+        }
+    }
+
+    pub fn toggle_pause(&mut self, who: &str) {
+        if self.winner.is_some() {
+            return;
+        }
+        if self.paused_by.is_some() {
+            self.paused_by = None;
+        } else {
+            self.paused_by = Some(who.to_string());
         }
     }
 
     pub fn apply_action(&mut self, actor: PlayerId, action: PlayerAction) -> Result<(), &'static str> {
         if self.winner.is_some() {
             return Err("Матч уже завершён");
+        }
+        if self.paused_by.is_some() {
+            return Err("Игра на паузе");
         }
         match action {
             PlayerAction::BuildTower { x, y, kind } => {
@@ -322,6 +339,9 @@ impl GameSim {
     }
 
     pub fn step(&mut self, dt: f32) {
+        if self.paused_by.is_some() {
+            return;
+        }
         if self.winner.is_some() {
             // Keep visual effects fading smoothly even right after win
             self.update_effects(dt);
@@ -1160,5 +1180,25 @@ mod tests {
                 }
             )
             .is_ok());
+
+        // Pause freezes time and blocks actions until resumed
+        sim.toggle_pause("P1");
+        assert_eq!(sim.paused_by.as_deref(), Some("P1"));
+        let t_before = sim.elapsed;
+        sim.step(0.5);
+        assert_eq!(sim.elapsed, t_before);
+        assert!(sim
+            .apply_action(
+                PlayerId::P1,
+                PlayerAction::SendUnit {
+                    kind: UnitKind::Scout,
+                    lane: 0
+                }
+            )
+            .is_err());
+        sim.toggle_pause("P1");
+        assert!(sim.paused_by.is_none());
+        sim.step(0.5);
+        assert!(sim.elapsed > t_before);
     }
 }

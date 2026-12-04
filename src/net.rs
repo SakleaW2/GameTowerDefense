@@ -54,6 +54,7 @@ pub enum NetPacket {
     SetReady { ready: bool },
     Chat { text: String },
     Action(PlayerAction),
+    TogglePause,
     Leave,
 
     LobbyState(LobbyStateView),
