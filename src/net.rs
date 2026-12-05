@@ -133,16 +133,25 @@ pub fn spawn_lan_scan() -> mpsc::Receiver<Vec<DiscoveredLobbyEntry>> {
                 targets.push(Ipv4Addr::new(oct[0], oct[1], oct[2], 255));
             }
 
-            for ip in targets {
-                for port in DISCOVERY_PORT_START..=DISCOVERY_PORT_END {
-                    let addr = SocketAddr::new(IpAddr::V4(ip), port);
-                    let _ = sock.send_to(DISCOVER_MAGIC, addr);
+            let send_probes = |s: &UdpSocket, list: &[Ipv4Addr]| {
+                for &ip in list {
+                    for port in DISCOVERY_PORT_START..=DISCOVERY_PORT_END {
+                        let addr = SocketAddr::new(IpAddr::V4(ip), port);
+                        let _ = s.send_to(DISCOVER_MAGIC, addr);
+                    }
                 }
-            }
+            };
 
-            let deadline = Instant::now() + Duration::from_millis(480);
+            send_probes(&sock, &targets);
+            let mut resent = false;
+            let start_t = Instant::now();
+            let deadline = start_t + Duration::from_millis(520);
             let mut buf = [0u8; 2048];
             while Instant::now() < deadline {
+                if !resent && start_t.elapsed() >= Duration::from_millis(160) {
+                    send_probes(&sock, &targets);
+                    resent = true;
+                }
                 match sock.recv_from(&mut buf) {
                     Ok((len, src)) => {
                         if let Ok(info) = serde_json::from_slice::<DiscoveredLobby>(&buf[..len]) {
@@ -200,22 +209,19 @@ impl HostNet {
         let next_client_id = Arc::new(AtomicU32::new(1));
         let (ev_tx, ev_rx) = mpsc::channel();
 
-        // UDP discovery responder thread
-        {
+        // Bind UDP discovery socket synchronously before returning so scans immediately succeed
+        let mut udp_sock = None;
+        for port in DISCOVERY_PORT_START..=DISCOVERY_PORT_END {
+            if let Ok(s) = UdpSocket::bind(("0.0.0.0", port)) {
+                let _ = s.set_read_timeout(Some(Duration::from_millis(120)));
+                udp_sock = Some(s);
+                break;
+            }
+        }
+        if let Some(sock) = udp_sock {
             let stop_udp = Arc::clone(&stop);
             let banner_udp = Arc::clone(&banner);
             thread::spawn(move || {
-                let mut udp_sock = None;
-                for port in DISCOVERY_PORT_START..=DISCOVERY_PORT_END {
-                    if let Ok(s) = UdpSocket::bind(("0.0.0.0", port)) {
-                        let _ = s.set_read_timeout(Some(Duration::from_millis(120)));
-                        udp_sock = Some(s);
-                        break;
-                    }
-                }
-                let Some(sock) = udp_sock else {
-                    return;
-                };
                 let mut buf = [0u8; 512];
                 while !stop_udp.load(Ordering::Relaxed) {
                     if let Ok((len, src)) = sock.recv_from(&mut buf) {
