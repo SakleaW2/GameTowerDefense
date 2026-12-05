@@ -1750,6 +1750,27 @@ fn draw_unit(
         );
     }
 
+    if unit.poison_timer > 0.0 {
+        painter.circle_filled(
+            pos,
+            r * 1.32,
+            Color32::from_rgba_unmultiplied(34, 197, 94, 48),
+        );
+        painter.circle_stroke(
+            pos,
+            r * 1.26,
+            Stroke::new(1.4_f32, Color32::from_rgb(74, 222, 128)),
+        );
+    }
+
+    if unit.kind == crate::model::UnitKind::Specter {
+        painter.circle_stroke(
+            pos,
+            r * 1.28,
+            Stroke::new(1.3_f32, Color32::from_rgba_unmultiplied(56, 189, 248, 170)),
+        );
+    }
+
     if xf.mode == GameMode::TugOfWar {
         let team_col = if unit.target_player.tug_side() == 1 {
             pal.p1_accent
@@ -1761,6 +1782,8 @@ fn draw_unit(
 
     let tint = if unit.hit_flash > 0.0 {
         Color32::from_rgb(255, 210, 210)
+    } else if unit.poison_timer > 0.0 {
+        Color32::from_rgb(187, 247, 208)
     } else {
         Color32::WHITE
     };
@@ -1777,6 +1800,8 @@ fn draw_unit(
     if unit.hp < unit.max_hp
         || unit.kind == crate::model::UnitKind::Boss
         || unit.kind == crate::model::UnitKind::Tank
+        || unit.kind == crate::model::UnitKind::Specter
+        || unit.kind == crate::model::UnitKind::Healer
     {
         let bw = (r * 2.5).max(12.0);
         let bh = (tile * 0.10).clamp(2.5, 4.5);
@@ -1855,10 +1880,29 @@ fn draw_projectile(
                 Color32::from_rgb(253, 224, 71),
             );
         }
+        (_, TowerKind::Venom) => {
+            let rad = tile * 0.13;
+            let tail = pos - dir * (tile * 0.22);
+            painter.line_segment(
+                [tail, pos],
+                Stroke::new(
+                    (tile * 0.065).clamp(1.3, 2.6),
+                    Color32::from_rgba_unmultiplied(52, 211, 153, 155),
+                ),
+            );
+            painter.circle_filled(
+                pos,
+                rad * 1.55,
+                Color32::from_rgba_unmultiplied(16, 185, 129, 95),
+            );
+            painter.circle_filled(pos, rad, Color32::from_rgb(134, 239, 172));
+            painter.circle_stroke(pos, rad, Stroke::new(1.1_f32, Color32::from_rgb(22, 163, 74)));
+        }
         _ => {
             let rad = match proj.kind {
                 TowerKind::Splash => tile * 0.15,
                 TowerKind::Slow => tile * 0.13,
+                TowerKind::Tesla => tile * 0.11,
                 _ => tile * 0.09,
             };
             let tail = pos - dir * (tile * 0.18);
@@ -1888,8 +1932,8 @@ fn draw_effect(
 ) {
     let alpha_f = (eff.ttl / eff.max_ttl).clamp(0.0, 1.0);
     let alpha = (alpha_f * 235.0) as u8;
-    match eff.kind {
-        EffectKind::Beam {
+    match &eff.kind {
+        &EffectKind::Beam {
             x1,
             y1,
             x2,
@@ -1903,7 +1947,7 @@ fn draw_effect(
             let scale = (tile / 44.0).clamp(0.45, 1.15);
             let p1 = xf.world_to_screen(arena, x1, y1);
             let p2 = xf.world_to_screen(arena, x2, y2);
-            let base_col = pal.tower_colors[eff.color_idx as usize % 4];
+            let base_col = pal.tower_colors[eff.color_idx as usize % 6];
             painter.line_segment(
                 [p1, p2],
                 Stroke::new(
@@ -1924,7 +1968,37 @@ fn draw_effect(
                 ),
             );
         }
-        EffectKind::Explosion {
+        EffectKind::ChainBolt { points, arena } => {
+            let arena = *arena;
+            if points.len() < 2 || xf.arena_slot(arena).is_none() {
+                return;
+            }
+            let tile = xf.arena_tile(arena);
+            let scale = (tile / 44.0).clamp(0.45, 1.15);
+            let arc_col = pal.tower_colors[TowerKind::Tesla.index()];
+            let glow_col = Color32::from_rgba_unmultiplied(
+                arc_col.r(),
+                arc_col.g(),
+                arc_col.b(),
+                (alpha as f32 * 0.65) as u8,
+            );
+            let core_col = Color32::from_rgba_unmultiplied(224, 242, 254, alpha);
+            for win in points.windows(2) {
+                let p1 = xf.world_to_screen(arena, win[0].0, win[0].1);
+                let p2 = xf.world_to_screen(arena, win[1].0, win[1].1);
+                let delta = p2 - p1;
+                let len = delta.length().max(1.0);
+                let perp = Vec2::new(-delta.y, delta.x) / len;
+                let jitter = (len * 0.14).clamp(2.5, 9.0) * ((eff.ttl * 60.0).sin());
+                let mid = p1 + delta * 0.5 + perp * jitter;
+                painter.line_segment([p1, mid], Stroke::new((4.8 * alpha_f + 1.0) * scale, glow_col));
+                painter.line_segment([mid, p2], Stroke::new((4.8 * alpha_f + 1.0) * scale, glow_col));
+                painter.line_segment([p1, mid], Stroke::new((1.9 * alpha_f + 0.5) * scale, core_col));
+                painter.line_segment([mid, p2], Stroke::new((1.9 * alpha_f + 0.5) * scale, core_col));
+                painter.circle_filled(p2, (3.2 * alpha_f + 1.0) * scale, core_col);
+            }
+        }
+        &EffectKind::Explosion {
             x,
             y,
             radius,
@@ -1951,7 +2025,34 @@ fn draw_effect(
                 ),
             );
         }
-        EffectKind::FrostRing {
+        &EffectKind::AcidPool {
+            x,
+            y,
+            radius,
+            arena,
+        } => {
+            if xf.arena_slot(arena).is_none() {
+                return;
+            }
+            let tile = xf.arena_tile(arena);
+            let center = xf.world_to_screen(arena, x, y);
+            let expand = 1.0 - alpha_f * 0.35;
+            let r_px = radius * tile * expand;
+            painter.circle_filled(
+                center,
+                r_px,
+                Color32::from_rgba_unmultiplied(34, 197, 94, alpha / 3),
+            );
+            painter.circle_stroke(
+                center,
+                r_px,
+                Stroke::new(
+                    (tile * 0.05).clamp(1.1, 2.2),
+                    Color32::from_rgba_unmultiplied(134, 239, 172, alpha),
+                ),
+            );
+        }
+        &EffectKind::FrostRing {
             x,
             y,
             radius,
@@ -1978,7 +2079,34 @@ fn draw_effect(
                 ),
             );
         }
-        EffectKind::ClashSpark { x, y } => {
+        &EffectKind::HealPulse {
+            x,
+            y,
+            radius,
+            arena,
+        } => {
+            if xf.arena_slot(arena).is_none() {
+                return;
+            }
+            let tile = xf.arena_tile(arena);
+            let center = xf.world_to_screen(arena, x, y);
+            let expand = 1.0 - alpha_f * 0.4;
+            let r_px = radius * tile * expand;
+            painter.circle_filled(
+                center,
+                r_px,
+                Color32::from_rgba_unmultiplied(52, 211, 153, alpha / 5),
+            );
+            painter.circle_stroke(
+                center,
+                r_px,
+                Stroke::new(
+                    (tile * 0.042).clamp(1.0, 1.9),
+                    Color32::from_rgba_unmultiplied(110, 231, 183, alpha),
+                ),
+            );
+        }
+        &EffectKind::ClashSpark { x, y } => {
             let center = xf.world_to_screen(PlayerId::P1, x, y);
             let tile = xf.tug_tile;
             let r = tile * 0.25 * (1.2 - alpha_f * 0.5);

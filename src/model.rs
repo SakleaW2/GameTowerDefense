@@ -145,6 +145,118 @@ pub fn base_repair_cost(wave: u32) -> i32 {
     95 + (wave.min(40) as i32) * 3
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResearchNode {
+    pub tier: u8,
+    pub title: &'static str,
+    pub subtitle: &'static str,
+    pub cost: i32,
+    pub unlocks_tower: Option<TowerKind>,
+    pub unlocks_max_level: Option<u8>,
+    pub income_bonus: i32,
+}
+
+pub const RESEARCH_TREE: [ResearchNode; 6] = [
+    ResearchNode {
+        tier: 1,
+        title: "❄ Крио-контур",
+        subtitle: "Открывает Крио/Лёд/ЭМИ [2] + Апгрейды до Ур.2 + +3 дохода",
+        cost: 75,
+        unlocks_tower: Some(TowerKind::Slow),
+        unlocks_max_level: Some(2),
+        income_bonus: 3,
+    },
+    ResearchNode {
+        tier: 2,
+        title: "💥 Плазменный заряд",
+        subtitle: "Открывает Сплеш-пушку [3] + +10% к урону всех башен",
+        cost: 115,
+        unlocks_tower: Some(TowerKind::Splash),
+        unlocks_max_level: None,
+        income_bonus: 0,
+    },
+    ResearchNode {
+        tier: 3,
+        title: "⚡ Дуговой генератор",
+        subtitle: "Открывает Тесла-башню [4] + Апгрейды до Ур.3 + +8% скор.",
+        cost: 165,
+        unlocks_tower: Some(TowerKind::Tesla),
+        unlocks_max_level: Some(3),
+        income_bonus: 0,
+    },
+    ResearchNode {
+        tier: 4,
+        title: "🎯 Тяжёлая баллистика",
+        subtitle: "Открывает Снайпер/САУ [5] + Апгрейды до Ур.4 + +10% дальн.",
+        cost: 235,
+        unlocks_tower: Some(TowerKind::Sniper),
+        unlocks_max_level: Some(4),
+        income_bonus: 0,
+    },
+    ResearchNode {
+        tier: 5,
+        title: "☣ Термитный синтез",
+        subtitle: "Открывает Био-отравитель [6] + Апгрейды до Ур.5 + +7 дох.",
+        cost: 320,
+        unlocks_tower: Some(TowerKind::Venom),
+        unlocks_max_level: Some(5),
+        income_bonus: 7,
+    },
+    ResearchNode {
+        tier: 6,
+        title: "👑 Доктрина Оверлорд",
+        subtitle: "+18% урон и скорость всех башен, −20% КД навыков, +12 дохода",
+        cost: 450,
+        unlocks_tower: None,
+        unlocks_max_level: None,
+        income_bonus: 12,
+    },
+];
+
+pub fn research_node_cost(tier: u8, mode: GameMode) -> Option<i32> {
+    let idx = tier.checked_sub(1)? as usize;
+    let base = RESEARCH_TREE.get(idx)?.cost;
+    if mode == GameMode::ChaosRandom {
+        Some((((base as f32 * 0.80) / 5.0).round() as i32 * 5).max(40))
+    } else {
+        Some(base)
+    }
+}
+
+pub fn max_tower_level_for_tier(research_tier: u8) -> u8 {
+    match research_tier {
+        0 => 1,
+        1 | 2 => 2,
+        3 => 3,
+        4 => 4,
+        _ => 5,
+    }
+}
+
+pub fn research_damage_mult(research_tier: u8) -> f32 {
+    1.0 + (if research_tier >= 2 { 0.10 } else { 0.0 })
+        + (if research_tier >= 6 { 0.18 } else { 0.0 })
+}
+
+pub fn research_speed_mult(research_tier: u8) -> f32 {
+    1.0 + (if research_tier >= 3 { 0.08 } else { 0.0 })
+        + (if research_tier >= 6 { 0.18 } else { 0.0 })
+}
+
+pub fn research_range_mult(research_tier: u8) -> f32 {
+    1.0 + (if research_tier >= 4 { 0.10 } else { 0.0 })
+        + (if research_tier >= 6 { 0.06 } else { 0.0 })
+}
+
+pub fn research_cd_mult(research_tier: u8, mode: GameMode) -> f32 {
+    let base = if mode == GameMode::ChaosRandom { 0.65 } else { 1.0 };
+    if research_tier >= 6 {
+        base * 0.80
+    } else {
+        base
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ChaosEvent {
     None,
@@ -208,43 +320,68 @@ impl BotDifficulty {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TowerKind {
     Rapid,
-    Splash,
     Slow,
+    Splash,
+    Tesla,
     Sniper,
+    Venom,
 }
 
 impl TowerKind {
-    pub const ALL: [TowerKind; 4] = [
+    pub const ALL: [TowerKind; 6] = [
         TowerKind::Rapid,
-        TowerKind::Splash,
         TowerKind::Slow,
+        TowerKind::Splash,
+        TowerKind::Tesla,
         TowerKind::Sniper,
+        TowerKind::Venom,
     ];
 
     pub fn index(self) -> usize {
         match self {
             TowerKind::Rapid => 0,
-            TowerKind::Splash => 1,
-            TowerKind::Slow => 2,
-            TowerKind::Sniper => 3,
+            TowerKind::Slow => 1,
+            TowerKind::Splash => 2,
+            TowerKind::Tesla => 3,
+            TowerKind::Sniper => 4,
+            TowerKind::Venom => 5,
         }
+    }
+
+    pub fn required_research_tier(self) -> u8 {
+        match self {
+            TowerKind::Rapid => 0,
+            TowerKind::Slow => 1,
+            TowerKind::Splash => 2,
+            TowerKind::Tesla => 3,
+            TowerKind::Sniper => 4,
+            TowerKind::Venom => 5,
+        }
+    }
+
+    pub fn is_unlocked_at(self, research_tier: u8) -> bool {
+        research_tier >= self.required_research_tier()
     }
 
     pub fn hotkey(self) -> &'static str {
         match self {
             TowerKind::Rapid => "1",
-            TowerKind::Splash => "2",
-            TowerKind::Slow => "3",
-            TowerKind::Sniper => "4",
+            TowerKind::Slow => "2",
+            TowerKind::Splash => "3",
+            TowerKind::Tesla => "4",
+            TowerKind::Sniper => "5",
+            TowerKind::Venom => "6",
         }
     }
 
     pub fn role_tag(self) -> &'static str {
         match self {
-            TowerKind::Rapid => "Быстрая",
-            TowerKind::Splash => "Сплеш",
+            TowerKind::Rapid => "Базовая",
             TowerKind::Slow => "Замедление",
+            TowerKind::Splash => "Сплеш",
+            TowerKind::Tesla => "Цепь-молния",
             TowerKind::Sniper => "Бронебой",
+            TowerKind::Venom => "Яд/Кислота",
         }
     }
 
@@ -253,9 +390,11 @@ impl TowerKind {
     pub fn build_cost(self) -> i32 {
         match self {
             TowerKind::Rapid => 60,
-            TowerKind::Splash => 100,
             TowerKind::Slow => 85,
-            TowerKind::Sniper => 135,
+            TowerKind::Splash => 100,
+            TowerKind::Tesla => 125,
+            TowerKind::Sniper => 140,
+            TowerKind::Venom => 165,
         }
     }
 
@@ -286,6 +425,9 @@ impl TowerKind {
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: false,
+                chain_targets: 0,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
             },
             (TowerKind::Rapid, 2) => TowerStats {
                 range: 2.75,
@@ -295,6 +437,9 @@ impl TowerKind {
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: false,
+                chain_targets: 0,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
             },
             (TowerKind::Rapid, 3) => TowerStats {
                 range: 3.00,
@@ -304,6 +449,9 @@ impl TowerKind {
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: false,
+                chain_targets: 0,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
             },
             (TowerKind::Rapid, 4) => TowerStats {
                 range: 3.25,
@@ -313,6 +461,9 @@ impl TowerKind {
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: false,
+                chain_targets: 0,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
             },
             (TowerKind::Rapid, _) => TowerStats {
                 range: 3.55,
@@ -322,6 +473,9 @@ impl TowerKind {
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: false,
+                chain_targets: 0,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
             },
 
             (TowerKind::Splash, 1) => TowerStats {
@@ -332,6 +486,9 @@ impl TowerKind {
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: false,
+                chain_targets: 0,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
             },
             (TowerKind::Splash, 2) => TowerStats {
                 range: 2.90,
@@ -341,6 +498,9 @@ impl TowerKind {
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: false,
+                chain_targets: 0,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
             },
             (TowerKind::Splash, 3) => TowerStats {
                 range: 3.15,
@@ -350,6 +510,9 @@ impl TowerKind {
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: false,
+                chain_targets: 0,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
             },
             (TowerKind::Splash, 4) => TowerStats {
                 range: 3.40,
@@ -359,6 +522,9 @@ impl TowerKind {
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: false,
+                chain_targets: 0,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
             },
             (TowerKind::Splash, _) => TowerStats {
                 range: 3.70,
@@ -368,6 +534,9 @@ impl TowerKind {
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: false,
+                chain_targets: 0,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
             },
 
             (TowerKind::Slow, 1) => TowerStats {
@@ -378,6 +547,9 @@ impl TowerKind {
                 slow_factor: 0.35,
                 slow_duration: 2.3,
                 armor_pierce: true,
+                chain_targets: 0,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
             },
             (TowerKind::Slow, 2) => TowerStats {
                 range: 2.70,
@@ -387,6 +559,9 @@ impl TowerKind {
                 slow_factor: 0.46,
                 slow_duration: 2.7,
                 armor_pierce: true,
+                chain_targets: 0,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
             },
             (TowerKind::Slow, 3) => TowerStats {
                 range: 2.95,
@@ -396,6 +571,9 @@ impl TowerKind {
                 slow_factor: 0.56,
                 slow_duration: 3.2,
                 armor_pierce: true,
+                chain_targets: 0,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
             },
             (TowerKind::Slow, 4) => TowerStats {
                 range: 3.20,
@@ -405,6 +583,9 @@ impl TowerKind {
                 slow_factor: 0.64,
                 slow_duration: 3.6,
                 armor_pierce: true,
+                chain_targets: 0,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
             },
             (TowerKind::Slow, _) => TowerStats {
                 range: 3.50,
@@ -414,6 +595,70 @@ impl TowerKind {
                 slow_factor: 0.72,
                 slow_duration: 4.0,
                 armor_pierce: true,
+                chain_targets: 0,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
+            },
+
+            (TowerKind::Tesla, 1) => TowerStats {
+                range: 2.85,
+                fire_interval: 0.88,
+                damage: 34.0,
+                splash_radius: 0.0,
+                slow_factor: 0.0,
+                slow_duration: 0.0,
+                armor_pierce: true,
+                chain_targets: 3,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
+            },
+            (TowerKind::Tesla, 2) => TowerStats {
+                range: 3.10,
+                fire_interval: 0.78,
+                damage: 60.0,
+                splash_radius: 0.0,
+                slow_factor: 0.0,
+                slow_duration: 0.0,
+                armor_pierce: true,
+                chain_targets: 4,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
+            },
+            (TowerKind::Tesla, 3) => TowerStats {
+                range: 3.35,
+                fire_interval: 0.68,
+                damage: 108.0,
+                splash_radius: 0.0,
+                slow_factor: 0.0,
+                slow_duration: 0.0,
+                armor_pierce: true,
+                chain_targets: 4,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
+            },
+            (TowerKind::Tesla, 4) => TowerStats {
+                range: 3.60,
+                fire_interval: 0.58,
+                damage: 195.0,
+                splash_radius: 0.0,
+                slow_factor: 0.0,
+                slow_duration: 0.0,
+                armor_pierce: true,
+                chain_targets: 5,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
+            },
+            (TowerKind::Tesla, _) => TowerStats {
+                range: 3.90,
+                fire_interval: 0.48,
+                damage: 355.0,
+                splash_radius: 0.0,
+                slow_factor: 0.0,
+                slow_duration: 0.0,
+                armor_pierce: true,
+                chain_targets: 5,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
             },
 
             (TowerKind::Sniper, 1) => TowerStats {
@@ -424,6 +669,9 @@ impl TowerKind {
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: true,
+                chain_targets: 0,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
             },
             (TowerKind::Sniper, 2) => TowerStats {
                 range: 4.75,
@@ -433,6 +681,9 @@ impl TowerKind {
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: true,
+                chain_targets: 0,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
             },
             (TowerKind::Sniper, 3) => TowerStats {
                 range: 5.20,
@@ -442,6 +693,9 @@ impl TowerKind {
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: true,
+                chain_targets: 0,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
             },
             (TowerKind::Sniper, 4) => TowerStats {
                 range: 5.65,
@@ -451,6 +705,9 @@ impl TowerKind {
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: true,
+                chain_targets: 0,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
             },
             (TowerKind::Sniper, _) => TowerStats {
                 range: 6.20,
@@ -460,6 +717,70 @@ impl TowerKind {
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: true,
+                chain_targets: 0,
+                poison_dps: 0.0,
+                armor_shred: 0.0,
+            },
+
+            (TowerKind::Venom, 1) => TowerStats {
+                range: 3.00,
+                fire_interval: 1.05,
+                damage: 28.0,
+                splash_radius: 1.05,
+                slow_factor: 0.0,
+                slow_duration: 0.0,
+                armor_pierce: true,
+                chain_targets: 0,
+                poison_dps: 18.0,
+                armor_shred: 0.25,
+            },
+            (TowerKind::Venom, 2) => TowerStats {
+                range: 3.20,
+                fire_interval: 0.95,
+                damage: 52.0,
+                splash_radius: 1.15,
+                slow_factor: 0.0,
+                slow_duration: 0.0,
+                armor_pierce: true,
+                chain_targets: 0,
+                poison_dps: 34.0,
+                armor_shred: 0.30,
+            },
+            (TowerKind::Venom, 3) => TowerStats {
+                range: 3.45,
+                fire_interval: 0.85,
+                damage: 95.0,
+                splash_radius: 1.28,
+                slow_factor: 0.0,
+                slow_duration: 0.0,
+                armor_pierce: true,
+                chain_targets: 0,
+                poison_dps: 64.0,
+                armor_shred: 0.36,
+            },
+            (TowerKind::Venom, 4) => TowerStats {
+                range: 3.65,
+                fire_interval: 0.76,
+                damage: 175.0,
+                splash_radius: 1.40,
+                slow_factor: 0.0,
+                slow_duration: 0.0,
+                armor_pierce: true,
+                chain_targets: 0,
+                poison_dps: 118.0,
+                armor_shred: 0.43,
+            },
+            (TowerKind::Venom, _) => TowerStats {
+                range: 3.90,
+                fire_interval: 0.68,
+                damage: 310.0,
+                splash_radius: 1.55,
+                slow_factor: 0.0,
+                slow_duration: 0.0,
+                armor_pierce: true,
+                chain_targets: 0,
+                poison_dps: 215.0,
+                armor_shred: 0.50,
             },
         }
     }
@@ -470,18 +791,26 @@ impl TowerKind {
             (TowerKind::Rapid, 2) => Some(150),
             (TowerKind::Rapid, 3) => Some(290),
             (TowerKind::Rapid, 4) => Some(560),
-            (TowerKind::Splash, 1) => Some(120),
-            (TowerKind::Splash, 2) => Some(220),
-            (TowerKind::Splash, 3) => Some(410),
-            (TowerKind::Splash, 4) => Some(780),
             (TowerKind::Slow, 1) => Some(100),
             (TowerKind::Slow, 2) => Some(180),
             (TowerKind::Slow, 3) => Some(330),
             (TowerKind::Slow, 4) => Some(620),
+            (TowerKind::Splash, 1) => Some(120),
+            (TowerKind::Splash, 2) => Some(220),
+            (TowerKind::Splash, 3) => Some(410),
+            (TowerKind::Splash, 4) => Some(780),
+            (TowerKind::Tesla, 1) => Some(150),
+            (TowerKind::Tesla, 2) => Some(270),
+            (TowerKind::Tesla, 3) => Some(500),
+            (TowerKind::Tesla, 4) => Some(920),
             (TowerKind::Sniper, 1) => Some(160),
             (TowerKind::Sniper, 2) => Some(280),
             (TowerKind::Sniper, 3) => Some(520),
             (TowerKind::Sniper, 4) => Some(980),
+            (TowerKind::Venom, 1) => Some(190),
+            (TowerKind::Venom, 2) => Some(340),
+            (TowerKind::Venom, 3) => Some(620),
+            (TowerKind::Venom, 4) => Some(1120),
             _ => None,
         }
     }
@@ -545,6 +874,9 @@ pub struct TowerStats {
     pub slow_factor: f32,
     pub slow_duration: f32,
     pub armor_pierce: bool,
+    pub chain_targets: u8,
+    pub poison_dps: f32,
+    pub armor_shred: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -576,17 +908,23 @@ impl TargetPriority {
 pub enum UnitKind {
     Scout,
     Soldier,
-    Tank,
     Swarm,
+    Runner,
+    Tank,
+    Healer,
+    Specter,
     Boss,
 }
 
 impl UnitKind {
-    pub const ALL: [UnitKind; 5] = [
+    pub const ALL: [UnitKind; 8] = [
         UnitKind::Scout,
         UnitKind::Soldier,
-        UnitKind::Tank,
         UnitKind::Swarm,
+        UnitKind::Runner,
+        UnitKind::Tank,
+        UnitKind::Healer,
+        UnitKind::Specter,
         UnitKind::Boss,
     ];
 
@@ -594,9 +932,12 @@ impl UnitKind {
         match self {
             UnitKind::Scout => 0,
             UnitKind::Soldier => 1,
-            UnitKind::Tank => 2,
-            UnitKind::Swarm => 3,
-            UnitKind::Boss => 4,
+            UnitKind::Swarm => 2,
+            UnitKind::Runner => 3,
+            UnitKind::Tank => 4,
+            UnitKind::Healer => 5,
+            UnitKind::Specter => 6,
+            UnitKind::Boss => 7,
         }
     }
 
@@ -604,8 +945,11 @@ impl UnitKind {
         match self {
             UnitKind::Scout => "Q",
             UnitKind::Soldier => "W",
-            UnitKind::Tank => "E",
-            UnitKind::Swarm => "R",
+            UnitKind::Swarm => "E",
+            UnitKind::Runner => "R",
+            UnitKind::Tank => "A",
+            UnitKind::Healer => "S",
+            UnitKind::Specter => "D",
             UnitKind::Boss => "F",
         }
     }
@@ -614,8 +958,11 @@ impl UnitKind {
         match self {
             UnitKind::Scout => 35,
             UnitKind::Soldier => 60,
-            UnitKind::Tank => 105,
             UnitKind::Swarm => 85,
+            UnitKind::Runner => 115,
+            UnitKind::Tank => 105,
+            UnitKind::Healer => 135,
+            UnitKind::Specter => 170,
             UnitKind::Boss => 240,
         }
     }
@@ -630,8 +977,11 @@ impl UnitKind {
         match self {
             UnitKind::Scout => 4,
             UnitKind::Soldier => 7,
-            UnitKind::Tank => 13,
             UnitKind::Swarm => 10,
+            UnitKind::Runner => 14,
+            UnitKind::Tank => 13,
+            UnitKind::Healer => 16,
+            UnitKind::Specter => 21,
             UnitKind::Boss => 30,
         }
     }
@@ -644,6 +994,7 @@ impl UnitKind {
     pub fn spawn_count(self) -> usize {
         match self {
             UnitKind::Swarm => 3,
+            UnitKind::Runner => 2,
             _ => 1,
         }
     }
@@ -670,6 +1021,26 @@ impl UnitKind {
                 melee_dps: 26.0,
                 radius: 0.26,
             },
+            UnitKind::Swarm => UnitStats {
+                max_hp: 62.0,
+                speed: 1.65,
+                armor: 0.0,
+                kill_reward: 7,
+                base_damage: 1,
+                citadel_damage: 32,
+                melee_dps: 14.0,
+                radius: 0.18,
+            },
+            UnitKind::Runner => UnitStats {
+                max_hp: 112.0,
+                speed: 2.42,
+                armor: 1.0,
+                kill_reward: 17,
+                base_damage: 1,
+                citadel_damage: 62,
+                melee_dps: 22.0,
+                radius: 0.22,
+            },
             UnitKind::Tank => UnitStats {
                 max_hp: 340.0,
                 speed: 0.85,
@@ -680,15 +1051,25 @@ impl UnitKind {
                 melee_dps: 38.0,
                 radius: 0.33,
             },
-            UnitKind::Swarm => UnitStats {
-                max_hp: 62.0,
-                speed: 1.65,
-                armor: 0.0,
-                kill_reward: 7,
-                base_damage: 1,
-                citadel_damage: 32,
-                melee_dps: 14.0,
-                radius: 0.18,
+            UnitKind::Healer => UnitStats {
+                max_hp: 215.0,
+                speed: 1.15,
+                armor: 3.0,
+                kill_reward: 28,
+                base_damage: 2,
+                citadel_damage: 105,
+                melee_dps: 20.0,
+                radius: 0.27,
+            },
+            UnitKind::Specter => UnitStats {
+                max_hp: 270.0,
+                speed: 1.45,
+                armor: 10.0,
+                kill_reward: 35,
+                base_damage: 2,
+                citadel_damage: 145,
+                melee_dps: 32.0,
+                radius: 0.27,
             },
             UnitKind::Boss => UnitStats {
                 max_hp: 960.0,
@@ -758,6 +1139,14 @@ pub struct EnemyUnit {
     pub slow_factor: f32,
     pub hit_flash: f32,
     pub in_combat: bool,
+    #[serde(default)]
+    pub poison_dps: f32,
+    #[serde(default)]
+    pub poison_timer: f32,
+    #[serde(default)]
+    pub armor_shred: f32,
+    #[serde(default)]
+    pub heal_cd: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -777,6 +1166,10 @@ pub struct Projectile {
     pub slow_factor: f32,
     pub slow_duration: f32,
     pub armor_pierce: bool,
+    #[serde(default)]
+    pub poison_dps: f32,
+    #[serde(default)]
+    pub armor_shred: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -788,6 +1181,10 @@ pub enum EffectKind {
         y2: f32,
         arena: PlayerId,
     },
+    ChainBolt {
+        points: Vec<(f32, f32)>,
+        arena: PlayerId,
+    },
     Explosion {
         x: f32,
         y: f32,
@@ -795,6 +1192,18 @@ pub enum EffectKind {
         arena: PlayerId,
     },
     FrostRing {
+        x: f32,
+        y: f32,
+        radius: f32,
+        arena: PlayerId,
+    },
+    AcidPool {
+        x: f32,
+        y: f32,
+        radius: f32,
+        arena: PlayerId,
+    },
+    HealPulse {
         x: f32,
         y: f32,
         radius: f32,
@@ -915,6 +1324,8 @@ pub struct PlayerState {
     pub econ_level: u32,
     #[serde(default)]
     pub repair_cd: f32,
+    #[serde(default)]
+    pub research_tier: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -970,6 +1381,7 @@ pub enum PlayerAction {
     },
     UpgradeEconomy,
     RepairBase,
+    UnlockResearch,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

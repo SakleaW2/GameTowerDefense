@@ -6,7 +6,8 @@ use crate::map::{
     tug_waypoints,
 };
 use crate::model::{
-    econ_upgrade_cost, BotDifficulty, GameMode, PlayerAction, PlayerId, TowerKind, UnitKind,
+    econ_upgrade_cost, max_tower_level_for_tier, research_node_cost, BotDifficulty, GameMode,
+    PlayerAction, PlayerId, TowerKind, UnitKind,
 };
 use crate::sim::GameSim;
 
@@ -132,6 +133,24 @@ impl BotController {
             }
         }
 
+        // 0c. Unlock next Research Tree step logically when ready
+        let next_tier = me.research_tier + 1;
+        if let Some(rcost) = research_node_cost(next_tier, sim.config.mode) {
+            let min_towers_needed = (next_tier as usize).saturating_sub(1).max(1);
+            let enough_defense = my_tower_count >= min_towers_needed && threats < 6;
+            if gold >= rcost && (enough_defense || gold >= rcost + 80) {
+                let chance = match self.difficulty {
+                    BotDifficulty::Easy => 0.35,
+                    BotDifficulty::Medium => 0.65,
+                    BotDifficulty::Hard | BotDifficulty::Expert => 0.90,
+                };
+                if self.rng.gen_bool(chance) {
+                    let _ = sim.apply_action(self.player, PlayerAction::UnlockResearch);
+                    return;
+                }
+            }
+        }
+
         // 1. Prioritize upgrading existing towers if we have enough towers for current wave
         let desired_towers = match self.difficulty {
             BotDifficulty::Easy => 3 + (sim.wave as usize / 2),
@@ -148,9 +167,9 @@ impl BotController {
             }
         }
 
-        // 2. Build a tower on a high-coverage free-placement spot
+        // 2. Build an unlocked tower on a high-coverage free-placement spot
         if my_tower_count < desired_towers || threats > my_tower_count * 2 {
-            let kind = self.choose_tower_kind(my_tower_count, sim.wave);
+            let kind = self.choose_tower_kind(me.research_tier, my_tower_count, sim.wave);
             let req_cost = if sim.config.mode == GameMode::ChaosRandom {
                 TowerKind::chaos_roll_cost(my_tower_count, sim.wave)
             } else {
@@ -209,26 +228,29 @@ impl BotController {
         }
     }
 
-    fn choose_tower_kind(&mut self, current_count: usize, wave: u32) -> TowerKind {
-        match current_count % 4 {
-            0 => TowerKind::Rapid,
-            1 => TowerKind::Splash,
-            2 => TowerKind::Slow,
-            _ => {
-                if wave >= 2 || self.rng.gen_bool(0.6) {
-                    TowerKind::Sniper
-                } else {
-                    TowerKind::Rapid
-                }
-            }
+    fn choose_tower_kind(
+        &mut self,
+        research_tier: u8,
+        current_count: usize,
+        _wave: u32,
+    ) -> TowerKind {
+        let unlocked: Vec<TowerKind> = TowerKind::ALL
+            .iter()
+            .copied()
+            .filter(|k| k.is_unlocked_at(research_tier))
+            .collect();
+        if unlocked.is_empty() {
+            return TowerKind::Rapid;
         }
+        unlocked[current_count % unlocked.len()]
     }
 
     fn pick_upgrade_target(&mut self, sim: &GameSim, gold: i32) -> Option<u32> {
+        let max_lv = max_tower_level_for_tier(sim.players[self.player.index()].research_tier);
         let mut candidates: Vec<(u32, i32, u32)> = sim
             .towers
             .iter()
-            .filter(|t| t.owner == self.player)
+            .filter(|t| t.owner == self.player && t.level < max_lv)
             .filter_map(|t| {
                 t.kind
                     .upgrade_cost(t.level)
@@ -308,6 +330,24 @@ impl BotController {
             && self.rng.gen_bool(0.45)
         {
             return Some(UnitKind::Boss);
+        }
+        if wave >= 6
+            && budget >= UnitKind::Specter.dynamic_send_cost(wave)
+            && self.rng.gen_bool(0.35)
+        {
+            return Some(UnitKind::Specter);
+        }
+        if wave >= 4
+            && budget >= UnitKind::Healer.dynamic_send_cost(wave)
+            && self.rng.gen_bool(0.30)
+        {
+            return Some(UnitKind::Healer);
+        }
+        if wave >= 3
+            && budget >= UnitKind::Runner.dynamic_send_cost(wave)
+            && self.rng.gen_bool(0.35)
+        {
+            return Some(UnitKind::Runner);
         }
         if wave >= 3
             && budget >= UnitKind::Tank.dynamic_send_cost(wave)

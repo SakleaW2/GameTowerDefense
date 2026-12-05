@@ -3,11 +3,12 @@ use crate::map::{
     tug_waypoints,
 };
 use crate::model::{
-    base_repair_cost, econ_upgrade_cost, wave_armor_bonus, wave_hp_multiplier,
-    wave_reward_multiplier, wave_speed_multiplier, AbilityKind, ChaosEvent, DropKind, EffectKind,
-    EnemyUnit, FloatingKind, FloatingText, GameMode, MatchConfig, PlayerAction, PlayerId,
-    PlayerState, Projectile, SimSnapshot, SupplyDrop, TargetPriority, Tower, TowerKind, UnitKind,
-    VisualEffect, MAX_PLAYERS,
+    base_repair_cost, econ_upgrade_cost, max_tower_level_for_tier, research_cd_mult,
+    research_damage_mult, research_node_cost, research_range_mult, research_speed_mult,
+    wave_armor_bonus, wave_hp_multiplier, wave_reward_multiplier, wave_speed_multiplier,
+    AbilityKind, ChaosEvent, DropKind, EffectKind, EnemyUnit, FloatingKind, FloatingText, GameMode,
+    MatchConfig, PlayerAction, PlayerId, PlayerState, Projectile, SimSnapshot, SupplyDrop,
+    TargetPriority, Tower, TowerKind, UnitKind, VisualEffect, MAX_PLAYERS, RESEARCH_TREE,
 };
 
 const INCOME_INTERVAL: f32 = 6.0;
@@ -98,6 +99,7 @@ impl GameSim {
                 overdrive_timer: 0.0,
                 econ_level: 0,
                 repair_cd: 0.0,
+                research_tier: 0,
             })
             .collect();
 
@@ -220,6 +222,7 @@ impl GameSim {
             PlayerAction::CollectDrop { drop_id } => self.try_collect_drop(actor, drop_id),
             PlayerAction::UpgradeEconomy => self.try_upgrade_economy(actor),
             PlayerAction::RepairBase => self.try_repair_base(actor),
+            PlayerAction::UnlockResearch => self.try_unlock_research(actor),
         }
     }
 
@@ -238,8 +241,12 @@ impl GameSim {
             y,
             &self.towers,
         )?;
-        let owned = self.towers.iter().filter(|t| t.owner == actor).count();
+        let r_tier = self.players[actor.index()].research_tier;
         let is_chaos = self.config.mode == GameMode::ChaosRandom;
+        if !is_chaos && !kind.is_unlocked_at(r_tier) {
+            return Err("Башня закрыта — изучите её в Древе исследований!");
+        }
+        let owned = self.towers.iter().filter(|t| t.owner == actor).count();
         let cost = if is_chaos {
             TowerKind::chaos_roll_cost(owned, self.wave)
         } else {
@@ -252,16 +259,22 @@ impl GameSim {
         self.players[actor.index()].towers_built += 1;
 
         let (actual_kind, level) = if is_chaos {
-            let k_idx = (self.next_rand() as usize) % TowerKind::ALL.len();
+            let unlocked: Vec<TowerKind> = TowerKind::ALL
+                .iter()
+                .copied()
+                .filter(|k| k.is_unlocked_at(r_tier))
+                .collect();
+            let k_idx = (self.next_rand() as usize) % unlocked.len().max(1);
             let roll = self.next_rand() % 100;
-            let lv = if roll < 9 {
+            let raw_lv = if roll < 9 {
                 3
             } else if roll < 32 {
                 2
             } else {
                 1
             };
-            (TowerKind::ALL[k_idx], lv)
+            let lv_cap = (max_tower_level_for_tier(r_tier) + 1).min(TowerKind::MAX_LEVEL);
+            (unlocked[k_idx], raw_lv.min(lv_cap))
         } else {
             (kind, 1)
         };
@@ -306,6 +319,10 @@ impl GameSim {
             .position(|t| t.id == tower_id && t.owner == actor)
             .ok_or("Башня не найдена")?;
         let tower = &self.towers[idx];
+        let max_allowed = max_tower_level_for_tier(self.players[actor.index()].research_tier);
+        if tower.level < TowerKind::MAX_LEVEL && tower.level >= max_allowed {
+            return Err("Изучите следующий тир в Древе исследований!");
+        }
         let cost = tower
             .kind
             .upgrade_cost(tower.level)
@@ -466,11 +483,12 @@ impl GameSim {
                     return Err("На вашей линии нет врагов для удара");
                 };
                 self.players[actor.index()].gold -= cost;
-                self.players[actor.index()].ability_cd[idx] = if self.config.mode == GameMode::ChaosRandom {
-            ability.cooldown() * 0.65
-        } else {
-            ability.cooldown()
-        };
+                self.players[actor.index()].ability_cd[idx] =
+                    ability.cooldown()
+                        * research_cd_mult(
+                            self.players[actor.index()].research_tier,
+                            self.config.mode,
+                        );
 
                 let r_sq = 1.85 * 1.85;
                 let victims: Vec<u32> = self
@@ -482,7 +500,7 @@ impl GameSim {
                     .collect();
                 let dmg = 220.0 * wave_hp_multiplier(w, false);
                 for vid in victims {
-                    self.apply_damage_to_unit(actor, None, vid, dmg, true, 0.0, 0.0);
+                    self.apply_damage_to_unit(actor, None, vid, dmg, true, 0.0, 0.0, 0.0, 0.0);
                 }
                 self.effects.push(VisualEffect {
                     kind: EffectKind::Beam {
@@ -527,15 +545,16 @@ impl GameSim {
                     return Err("На вашей линии нет врагов");
                 }
                 self.players[actor.index()].gold -= cost;
-                self.players[actor.index()].ability_cd[idx] = if self.config.mode == GameMode::ChaosRandom {
-            ability.cooldown() * 0.65
-        } else {
-            ability.cooldown()
-        };
+                self.players[actor.index()].ability_cd[idx] =
+                    ability.cooldown()
+                        * research_cd_mult(
+                            self.players[actor.index()].research_tier,
+                            self.config.mode,
+                        );
 
                 let dmg = 80.0 * wave_hp_multiplier(w, false);
                 for (i, &(vid, ux, uy, arena)) in targets.iter().enumerate() {
-                    self.apply_damage_to_unit(actor, None, vid, dmg, true, 0.68, 4.5);
+                    self.apply_damage_to_unit(actor, None, vid, dmg, true, 0.68, 4.5, 0.0, 0.0);
                     if i < 6 {
                         self.effects.push(VisualEffect {
                             kind: EffectKind::FrostRing {
@@ -570,11 +589,12 @@ impl GameSim {
                     return Err("Сначала постройте хотя бы одну башню");
                 };
                 self.players[actor.index()].gold -= cost;
-                self.players[actor.index()].ability_cd[idx] = if self.config.mode == GameMode::ChaosRandom {
-            ability.cooldown() * 0.65
-        } else {
-            ability.cooldown()
-        };
+                self.players[actor.index()].ability_cd[idx] =
+                    ability.cooldown()
+                        * research_cd_mult(
+                            self.players[actor.index()].research_tier,
+                            self.config.mode,
+                        );
                 self.players[actor.index()].overdrive_timer = 6.5;
                 self.floating_texts.push(FloatingText {
                     arena: actor,
@@ -729,11 +749,8 @@ impl GameSim {
             return Err("Недостаточно золота для ремонта");
         }
         self.players[actor.index()].gold -= cost;
-        self.players[actor.index()].repair_cd = if self.config.mode == GameMode::ChaosRandom {
-            22.0 * 0.65
-        } else {
-            22.0
-        };
+        self.players[actor.index()].repair_cd =
+            22.0 * research_cd_mult(self.players[actor.index()].research_tier, self.config.mode);
         let gain = if is_tug { 60 } else { 2 };
         if is_tug {
             let side = actor.tug_side();
@@ -766,6 +783,41 @@ impl GameSim {
             text: format!("🛡 +{} HP!", gain),
             kind: FloatingKind::Info,
             ttl: 1.35,
+        });
+        Ok(())
+    }
+
+    fn try_unlock_research(&mut self, actor: PlayerId) -> Result<(), &'static str> {
+        let cur = self.players[actor.index()].research_tier;
+        if cur as usize >= RESEARCH_TREE.len() {
+            return Err("Все технологии уже изучены");
+        }
+        let next_tier = cur + 1;
+        let node = &RESEARCH_TREE[(next_tier - 1) as usize];
+        let cost = research_node_cost(next_tier, self.config.mode)
+            .ok_or("Исследование недоступно")?;
+        if self.players[actor.index()].gold < cost {
+            return Err("Недостаточно золота для исследования");
+        }
+        self.players[actor.index()].gold -= cost;
+        self.players[actor.index()].research_tier = next_tier;
+        self.players[actor.index()].income += node.income_bonus;
+        let (fx, fy) = if self.config.mode == GameMode::TugOfWar {
+            if actor.tug_side() == 0 {
+                (3.0, 5.0)
+            } else {
+                (15.0, 5.0)
+            }
+        } else {
+            (5.0, 5.0)
+        };
+        self.floating_texts.push(FloatingText {
+            arena: actor,
+            x: fx,
+            y: fy,
+            text: format!("🧬 {}!", node.title),
+            kind: FloatingKind::Info,
+            ttl: 2.0,
         });
         Ok(())
     }
@@ -1105,6 +1157,12 @@ impl GameSim {
         for i in 0..count {
             let kind = if (w % 5 == 0 && i == count - 1) || (extra_bosses > 0 && i + extra_bosses >= count) {
                 UnitKind::Boss
+            } else if w >= 7 && i % 9 == 7 {
+                UnitKind::Specter
+            } else if w >= 5 && i % 7 == 5 {
+                UnitKind::Healer
+            } else if w >= 4 && i % 6 == 4 {
+                UnitKind::Runner
             } else if w >= 4 && i % 4 == 3 {
                 UnitKind::Tank
             } else if w >= 2 && i % 3 == 1 {
@@ -1206,6 +1264,10 @@ impl GameSim {
                 slow_factor: 0.0,
                 hit_flash: 0.0,
                 in_combat: false,
+                poison_dps: 0.0,
+                poison_timer: 0.0,
+                armor_shred: 0.0,
+                heal_cd: if sp.kind == UnitKind::Healer { 1.6 } else { 0.0 },
             });
         }
     }
@@ -1279,7 +1341,73 @@ impl GameSim {
             }
         }
 
-        // Collect dead units from melee before moving
+        // Poison DoT & Healer Aura ticks
+        let mut heal_pulses: Vec<(f32, f32, PlayerId)> = Vec::new();
+        let mut heal_amounts = vec![0.0f32; self.units.len()];
+        let mode = self.config.mode;
+        let len_u = self.units.len();
+        for i in 0..len_u {
+            if self.units[i].hp <= 0.0 {
+                continue;
+            }
+            if self.units[i].poison_timer > 0.0 {
+                let pct_bonus = (self.units[i].max_hp * 0.012).min(self.units[i].poison_dps * 0.65);
+                let pdmg = (self.units[i].poison_dps + pct_bonus) * dt;
+                self.units[i].hp -= pdmg;
+                self.units[i].poison_timer = (self.units[i].poison_timer - dt).max(0.0);
+                if self.units[i].poison_timer <= 0.0 {
+                    self.units[i].poison_dps = 0.0;
+                    self.units[i].armor_shred = 0.0;
+                }
+            }
+            if self.units[i].kind == UnitKind::Healer && self.units[i].hp > 0.0 {
+                self.units[i].heal_cd -= dt;
+                if self.units[i].heal_cd <= 0.0 {
+                    self.units[i].heal_cd = 2.5;
+                    let (hx, hy, h_tp) = (self.units[i].x, self.units[i].y, self.units[i].target_player);
+                    let mut healed_cnt = 0usize;
+                    for j in 0..len_u {
+                        if self.units[j].hp <= 0.0 || self.units[j].hp >= self.units[j].max_hp * 0.99 {
+                            continue;
+                        }
+                        if self.units[j].target_player != h_tp {
+                            continue;
+                        }
+                        let d_sq = (self.units[j].x - hx).powi(2) + (self.units[j].y - hy).powi(2);
+                        if d_sq <= 1.85 * 1.85 {
+                            heal_amounts[j] += self.units[j].max_hp * 0.08;
+                            healed_cnt += 1;
+                            if healed_cnt >= 4 {
+                                break;
+                            }
+                        }
+                    }
+                    if healed_cnt > 0 {
+                        heal_pulses.push((hx, hy, h_tp));
+                    }
+                }
+            }
+        }
+        for i in 0..len_u {
+            if heal_amounts[i] > 0.0 && self.units[i].hp > 0.0 {
+                self.units[i].hp = (self.units[i].hp + heal_amounts[i]).min(self.units[i].max_hp);
+            }
+        }
+        for (hx, hy, arena) in heal_pulses {
+            self.effects.push(VisualEffect {
+                kind: EffectKind::HealPulse {
+                    x: hx,
+                    y: hy,
+                    radius: 1.85,
+                    arena,
+                },
+                color_idx: 5,
+                ttl: 0.45,
+                max_ttl: 0.45,
+            });
+        }
+
+        // Collect dead units from melee/poison before moving
         let mut kept_units = Vec::with_capacity(self.units.len());
         for u in self.units.drain(..) {
             if u.hp <= 0.0 {
@@ -1301,7 +1429,6 @@ impl GameSim {
         self.units = kept_units;
 
         // Advance surviving units along their path
-        let mode = self.config.mode;
         let mut leaks: Vec<(PlayerId, i32, f32, f32)> = Vec::new();
         for u in &mut self.units {
             u.hit_flash = (u.hit_flash - dt).max(0.0);
@@ -1320,7 +1447,12 @@ impl GameSim {
                 GameMode::TugOfWar => tug_waypoints(u.lane, u.target_player),
                 _ => dual_waypoints(self.config.layout, u.target_player),
             };
-            let slow_mult = (1.0 - u.slow_factor).clamp(0.25, 1.0);
+            let raw_slow = if u.kind == UnitKind::Specter {
+                u.slow_factor * 0.60
+            } else {
+                u.slow_factor
+            };
+            let slow_mult = (1.0 - raw_slow).clamp(0.25, 1.0);
             u.path_dist += u.speed * slow_mult * dt;
             let total_len = path_total_length(&pts);
             if u.path_dist >= total_len {
@@ -1381,7 +1513,7 @@ impl GameSim {
     }
 
     fn update_towers(&mut self, dt: f32) {
-        let mut sniper_hits: Vec<(u32, PlayerId, u32, f32)> = Vec::new();
+        let mut instant_hits: Vec<(u32, PlayerId, u32, f32, bool)> = Vec::new();
         let mut new_projectiles: Vec<Projectile> = Vec::new();
         let mut new_effects: Vec<VisualEffect> = Vec::new();
         let mut allocated_ids = Vec::new();
@@ -1400,8 +1532,12 @@ impl GameSim {
             if tower.cooldown > 0.0 {
                 continue;
             }
+            let r_tier = self.players[tower.owner.index()].research_tier;
             let stats = tower.kind.stats(tower.level);
-            let range_sq = stats.range * stats.range;
+            let eff_range = stats.range * research_range_mult(r_tier);
+            let eff_interval = stats.fire_interval / research_speed_mult(r_tier);
+            let eff_damage = stats.damage * research_damage_mult(r_tier);
+            let range_sq = eff_range * eff_range;
 
             let mut best_target: Option<(u32, f32, f32, f32)> = None;
             for u in &self.units {
@@ -1428,14 +1564,14 @@ impl GameSim {
                 tower.angle = (ty - tower.y).atan2(tx - tower.x);
                 let overdrive = self.players[tower.owner.index()].overdrive_timer > 0.0;
                 tower.cooldown = if overdrive {
-                    stats.fire_interval * 0.50
+                    eff_interval * 0.50
                 } else {
-                    stats.fire_interval
+                    eff_interval
                 };
                 tower.muzzle_flash = 0.12;
 
                 if tower.kind == TowerKind::Sniper {
-                    sniper_hits.push((tower.id, tower.owner, tid, stats.damage));
+                    instant_hits.push((tower.id, tower.owner, tid, eff_damage, false));
                     new_effects.push(VisualEffect {
                         kind: EffectKind::Beam {
                             x1: tower.x,
@@ -1448,11 +1584,54 @@ impl GameSim {
                         ttl: 0.18,
                         max_ttl: 0.18,
                     });
+                } else if tower.kind == TowerKind::Tesla {
+                    let mut bolt_pts = vec![(tower.x, tower.y), (tx, ty)];
+                    let mut hit_ids = vec![tid];
+                    instant_hits.push((tower.id, tower.owner, tid, eff_damage, true));
+                    let mut cur_x = tx;
+                    let mut cur_y = ty;
+                    let mut bounce_dmg = eff_damage * 0.80;
+                    let jump_r_sq = 1.95 * 1.95;
+                    for _ in 1..(stats.chain_targets.max(1) as usize) {
+                        let next = self
+                            .units
+                            .iter()
+                            .filter(|u| {
+                                Self::tower_can_shoot(mode, tower.owner, u.target_player)
+                                    && u.hp > 0.0
+                                    && !hit_ids.contains(&u.id)
+                            })
+                            .filter_map(|u| {
+                                let d2 = (u.x - cur_x).powi(2) + (u.y - cur_y).powi(2);
+                                (d2 <= jump_r_sq).then_some((u.id, u.x, u.y, d2))
+                            })
+                            .min_by(|a, b| a.3.total_cmp(&b.3));
+                        let Some((nid, nx, ny, _)) = next else {
+                            break;
+                        };
+                        hit_ids.push(nid);
+                        bolt_pts.push((nx, ny));
+                        instant_hits.push((tower.id, tower.owner, nid, bounce_dmg, true));
+                        cur_x = nx;
+                        cur_y = ny;
+                        bounce_dmg *= 0.80;
+                    }
+                    new_effects.push(VisualEffect {
+                        kind: EffectKind::ChainBolt {
+                            points: bolt_pts,
+                            arena: tower.owner,
+                        },
+                        color_idx: tower.kind.index() as u8,
+                        ttl: 0.20,
+                        max_ttl: 0.20,
+                    });
                 } else {
                     let speed = match tower.kind {
                         TowerKind::Rapid => 10.5,
                         TowerKind::Splash => 7.0,
                         TowerKind::Slow => 8.5,
+                        TowerKind::Venom => 8.2,
+                        TowerKind::Tesla => 14.0,
                         TowerKind::Sniper => 16.0,
                     };
                     let proj_id = self.next_id;
@@ -1469,11 +1648,13 @@ impl GameSim {
                         last_tx: tx,
                         last_ty: ty,
                         speed,
-                        damage: stats.damage,
+                        damage: eff_damage,
                         splash_radius: stats.splash_radius,
                         slow_factor: stats.slow_factor,
                         slow_duration: stats.slow_duration,
                         armor_pierce: stats.armor_pierce,
+                        poison_dps: stats.poison_dps * research_damage_mult(r_tier),
+                        armor_shred: stats.armor_shred,
                     });
                 }
             }
@@ -1482,8 +1663,28 @@ impl GameSim {
         self.projectiles.extend(new_projectiles);
         self.effects.extend(new_effects);
 
-        for (tower_id, owner, tid, dmg) in sniper_hits {
-            self.apply_damage_to_unit(owner, Some(tower_id), tid, dmg, true, 0.0, 0.0);
+        for (tower_id, owner, tid, dmg, is_tesla) in instant_hits {
+            let final_dmg = if is_tesla
+                && self
+                    .units
+                    .iter()
+                    .any(|u| u.id == tid && u.kind == UnitKind::Specter)
+            {
+                dmg * 1.35
+            } else {
+                dmg
+            };
+            self.apply_damage_to_unit(
+                owner,
+                Some(tower_id),
+                tid,
+                final_dmg,
+                true,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+            );
         }
     }
 
@@ -1501,6 +1702,8 @@ impl GameSim {
             slow_factor: f32,
             slow_duration: f32,
             armor_pierce: bool,
+            poison_dps: f32,
+            armor_shred: f32,
         }
 
         let mut impacts = Vec::new();
@@ -1528,6 +1731,8 @@ impl GameSim {
                     slow_factor: p.slow_factor,
                     slow_duration: p.slow_duration,
                     armor_pierce: p.armor_pierce,
+                    poison_dps: p.poison_dps,
+                    armor_shred: p.armor_shred,
                 });
             } else if dist > f32::EPSILON {
                 p.x += (dx / dist) * step_dist;
@@ -1539,7 +1744,14 @@ impl GameSim {
 
         for imp in impacts {
             if imp.splash_radius > 0.0 {
-                let eff_kind = if imp.slow_factor > 0.0 {
+                let eff_kind = if imp.poison_dps > 0.0 {
+                    EffectKind::AcidPool {
+                        x: imp.x,
+                        y: imp.y,
+                        radius: imp.splash_radius,
+                        arena: imp.target_arena,
+                    }
+                } else if imp.slow_factor > 0.0 {
                     EffectKind::FrostRing {
                         x: imp.x,
                         y: imp.y,
@@ -1584,6 +1796,8 @@ impl GameSim {
                         imp.armor_pierce,
                         imp.slow_factor,
                         imp.slow_duration,
+                        imp.poison_dps,
+                        imp.armor_shred,
                     );
                 }
             } else {
@@ -1595,6 +1809,8 @@ impl GameSim {
                     imp.armor_pierce,
                     imp.slow_factor,
                     imp.slow_duration,
+                    imp.poison_dps,
+                    imp.armor_shred,
                 );
             }
         }
@@ -1610,14 +1826,20 @@ impl GameSim {
         armor_pierce: bool,
         slow_factor: f32,
         slow_duration: f32,
+        poison_dps: f32,
+        armor_shred: f32,
     ) {
         let Some(pos) = self.units.iter().position(|u| u.id == unit_id && u.hp > 0.0) else {
             return;
         };
+        if armor_shred > self.units[pos].armor_shred {
+            self.units[pos].armor_shred = armor_shred.clamp(0.0, 0.50);
+        }
+        let eff_armor = self.units[pos].armor * (1.0 - self.units[pos].armor_shred).clamp(0.5, 1.0);
         let eff_dmg = if armor_pierce {
             raw_damage
         } else {
-            (raw_damage - self.units[pos].armor).max(raw_damage * 0.25)
+            (raw_damage - eff_armor).max(raw_damage * 0.25)
         };
         self.units[pos].hp -= eff_dmg;
         self.units[pos].hit_flash = 0.09;
@@ -1626,6 +1848,12 @@ impl GameSim {
                 self.units[pos].slow_factor = slow_factor;
             }
             self.units[pos].slow_timer = self.units[pos].slow_timer.max(slow_duration);
+        }
+        if poison_dps > 0.0 {
+            if poison_dps >= self.units[pos].poison_dps {
+                self.units[pos].poison_dps = poison_dps;
+            }
+            self.units[pos].poison_timer = self.units[pos].poison_timer.max(4.0);
         }
         self.players[owner.index()].total_damage_dealt += eff_dmg.round() as i64;
 
@@ -1770,23 +1998,47 @@ mod tests {
                 }
             )
             .is_err());
+        // Locked towers cannot be built at tier 0
+        assert!(sim
+            .apply_action(
+                PlayerId::P1,
+                PlayerAction::BuildTower {
+                    x: 4.5,
+                    y: 2.7,
+                    kind: TowerKind::Slow,
+                }
+            )
+            .is_err());
+
         assert_eq!(sim.towers.len(), 1);
         let tid = sim.towers[0].id;
         let gold_after_build = sim.players[0].gold;
         assert_eq!(gold_after_build, 240);
 
+        // Cannot upgrade beyond Lv1 before Research Tier 1
+        assert!(sim
+            .apply_action(PlayerId::P1, PlayerAction::UpgradeTower { tower_id: tid })
+            .is_err());
+
+        // Unlock Research Tier 1 (75g) -> unlocks Lv2 + Slow + +3 income
+        assert!(sim
+            .apply_action(PlayerId::P1, PlayerAction::UnlockResearch)
+            .is_ok());
+        assert_eq!(sim.players[0].research_tier, 1);
+        assert_eq!(sim.players[0].gold, 240 - 75);
+
         assert!(sim
             .apply_action(PlayerId::P1, PlayerAction::UpgradeTower { tower_id: tid })
             .is_ok());
         assert_eq!(sim.towers[0].level, 2);
-        assert_eq!(sim.players[0].gold, 160);
+        assert_eq!(sim.players[0].gold, 240 - 75 - 80);
 
         assert!(sim
             .apply_action(PlayerId::P1, PlayerAction::SellTower { tower_id: tid })
             .is_ok());
         assert_eq!(sim.towers.len(), 0);
         // 70% of (60 + 80 = 140) = 98
-        assert_eq!(sim.players[0].gold, 160 + 98);
+        assert_eq!(sim.players[0].gold, 240 - 75 - 80 + 98);
     }
 
     #[test]
@@ -2205,5 +2457,63 @@ mod tests {
             .apply_action(PlayerId::P1, PlayerAction::CollectDrop { drop_id })
             .is_ok());
         assert!(!sim.supply_drops.iter().any(|d| d.id == drop_id));
+    }
+
+    #[test]
+    fn test_research_tree_tesla_venom_and_new_enemies() {
+        let mut sim = GameSim::new(MatchConfig {
+            mode: GameMode::PvpSend,
+            theme: VisualTheme::SciFi,
+            layout: MapLayout::Snake,
+            player_names: vec!["P1".to_string(), "P2".to_string()],
+            starting_gold: 3000,
+            starting_hp: 20,
+        });
+        // Sequentially unlock all 6 research nodes
+        for expected in 1..=6u8 {
+            sim.apply_action(PlayerId::P1, PlayerAction::UnlockResearch)
+                .unwrap();
+            assert_eq!(sim.players[0].research_tier, expected);
+        }
+        assert!(sim
+            .apply_action(PlayerId::P1, PlayerAction::UnlockResearch)
+            .is_err());
+
+        // Build Tesla & Venom towers now that tier >= 5
+        sim.apply_action(
+            PlayerId::P1,
+            PlayerAction::BuildTower {
+                x: 3.4,
+                y: 2.7,
+                kind: TowerKind::Tesla,
+            },
+        )
+        .unwrap();
+        sim.apply_action(
+            PlayerId::P1,
+            PlayerAction::BuildTower {
+                x: 5.5,
+                y: 2.7,
+                kind: TowerKind::Venom,
+            },
+        )
+        .unwrap();
+
+        // P2 sends Runner, Healer, Specter onto P1
+        for k in [UnitKind::Runner, UnitKind::Healer, UnitKind::Specter] {
+            sim.apply_action(
+                PlayerId::P2,
+                PlayerAction::SendUnit {
+                    kind: k,
+                    target: Some(PlayerId::P1),
+                    lane: 0,
+                },
+            )
+            .unwrap();
+        }
+        for _ in 0..360 {
+            sim.step(1.0 / 60.0);
+        }
+        assert!(sim.players[0].total_damage_dealt > 0);
     }
 }
