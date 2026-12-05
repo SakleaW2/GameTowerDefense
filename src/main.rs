@@ -5,11 +5,11 @@ mod assets;
 mod bot;
 mod map;
 mod model;
-mod neon_ui;
 mod net;
 mod render;
 mod sim;
 mod theme;
+mod ui_kit;
 
 use app::BastionApp;
 use eframe::egui::Vec2;
