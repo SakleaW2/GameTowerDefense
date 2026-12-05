@@ -4,6 +4,7 @@ mod app;
 mod assets;
 mod bot;
 mod map;
+mod menu_layout;
 mod model;
 mod net;
 mod render;

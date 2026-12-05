@@ -8,7 +8,7 @@ use crate::model::{
     wave_armor_bonus, wave_hp_multiplier, wave_reward_multiplier, wave_speed_multiplier,
     AbilityKind, ChaosEvent, DropKind, EffectKind, EnemyUnit, FloatingKind, FloatingText, GameMode,
     MatchConfig, PlayerAction, PlayerId, PlayerState, Projectile, SimSnapshot, SupplyDrop,
-    TargetPriority, Tower, TowerKind, UnitKind, VisualEffect, MAX_PLAYERS, RESEARCH_TREE,
+    TargetPriority, Tower, TowerKind, UnitKind, VisualEffect, MAX_PLAYERS, MAX_TOWERS_PER_PLAYER, RESEARCH_TREE,
 };
 
 const INCOME_INTERVAL: f32 = 6.0;
@@ -53,7 +53,7 @@ pub struct GameSim {
 impl GameSim {
     pub fn new(config: MatchConfig) -> Self {
         let starting_hp = match config.mode {
-            GameMode::TugOfWar => 1000,
+            GameMode::TugOfWar => config.starting_hp.max(10).saturating_mul(50),
             _ => config.starting_hp.max(10),
         };
         let starting_income = match config.mode {
@@ -73,7 +73,8 @@ impl GameSim {
         let allow_early_wave = config.mode == GameMode::RaceSurvival;
 
         let mut names = config.player_names.clone();
-        while names.len() < 2 {
+        let min_players = if config.mode == GameMode::RaceSurvival { 1 } else { 2 };
+        while names.len() < min_players {
             names.push(format!("Игрок {}", names.len() + 1));
         }
         if names.len() > MAX_PLAYERS {
@@ -233,6 +234,10 @@ impl GameSim {
         y: f32,
         kind: TowerKind,
     ) -> Result<(), &'static str> {
+        let owned = self.towers.iter().filter(|t| t.owner == actor).count();
+        if owned >= MAX_TOWERS_PER_PLAYER {
+            return Err("Лимит: 20 башен на игрока");
+        }
         check_free_placement(
             self.config.mode,
             self.config.layout,
@@ -246,7 +251,6 @@ impl GameSim {
         if !is_chaos && !kind.is_unlocked_at(r_tier) {
             return Err("Башня закрыта — изучите её в Древе исследований!");
         }
-        let owned = self.towers.iter().filter(|t| t.owner == actor).count();
         let cost = if is_chaos {
             TowerKind::chaos_roll_cost(owned, self.wave)
         } else {
@@ -1932,7 +1936,11 @@ impl GameSim {
             .filter(|p| !p.eliminated)
             .map(|p| p.id)
             .collect();
-        if alive.len() == 1 {
+        if self.players.len() == 1 {
+            if alive.is_empty() {
+                self.winner = Some(PlayerId::P1);
+            }
+        } else if alive.len() == 1 {
             self.winner = Some(alive[0]);
         } else if alive.is_empty() {
             // Sudden tiebreak among newly eliminated by kills
@@ -1960,6 +1968,26 @@ mod tests {
             starting_gold: 300,
             starting_hp: 20,
         }
+    }
+
+    #[test]
+    fn solo_survival_continues_until_base_is_destroyed() {
+        let mut cfg = mk_cfg(GameMode::RaceSurvival);
+        cfg.player_names.truncate(1);
+        let mut sim = GameSim::new(cfg);
+        assert_eq!(sim.players.len(), 1);
+        for _ in 0..600 {
+            sim.step(1.0 / 60.0);
+        }
+        assert!(sim.wave >= 1);
+        assert_eq!(sim.winner, None);
+        sim.players[0].hp = 0;
+        sim.step(1.0 / 60.0);
+        assert!(sim.players[0].eliminated);
+        assert_eq!(sim.winner, Some(PlayerId::P1));
+        let elapsed = sim.elapsed;
+        sim.step(1.0 / 60.0);
+        assert_eq!(sim.elapsed, elapsed);
     }
 
     #[test]
@@ -2039,6 +2067,48 @@ mod tests {
         assert_eq!(sim.towers.len(), 0);
         // 70% of (60 + 80 = 140) = 98
         assert_eq!(sim.players[0].gold, 240 - 75 - 80 + 98);
+    }
+
+    #[test]
+    fn tower_limit_is_per_player_and_selling_frees_a_slot() {
+        for mode in [GameMode::PvpSend, GameMode::RaceSurvival, GameMode::TugOfWar, GameMode::ChaosRandom] {
+            let mut sim = GameSim::new(mk_cfg(mode));
+            sim.players[0].gold = 1_000_000;
+            sim.players[1].gold = 1_000_000;
+            let mut unused = None;
+            for y in 1..10 {
+                for x in 1..18 {
+                    let action = PlayerAction::BuildTower { x: x as f32, y: y as f32, kind: TowerKind::Rapid };
+                    if sim.towers.iter().filter(|t| t.owner == PlayerId::P1).count() < MAX_TOWERS_PER_PLAYER {
+                        let _ = sim.apply_action(PlayerId::P1, action);
+                    } else if check_free_placement(mode, sim.config.layout, PlayerId::P1, x as f32, y as f32, &sim.towers).is_ok() {
+                        unused = Some((x as f32, y as f32));
+                        break;
+                    }
+                }
+                if unused.is_some() { break; }
+            }
+            assert_eq!(sim.towers.iter().filter(|t| t.owner == PlayerId::P1).count(), 20, "{mode:?}");
+            let (x, y) = unused.expect("a valid extra spot");
+            let build = || PlayerAction::BuildTower { x, y, kind: TowerKind::Rapid };
+            assert_eq!(sim.apply_action(PlayerId::P1, build()), Err("Лимит: 20 башен на игрока"));
+            let opponent_spots = bot_candidate_spots(mode, sim.config.layout, PlayerId::P2);
+            assert!(opponent_spots.iter().any(|&(x, y)| sim.apply_action(PlayerId::P2, PlayerAction::BuildTower { x, y, kind: TowerKind::Rapid }).is_ok()));
+            let id = sim.towers.iter().find(|t| t.owner == PlayerId::P1).unwrap().id;
+            sim.apply_action(PlayerId::P1, PlayerAction::SellTower { tower_id: id }).unwrap();
+            assert!(sim.apply_action(PlayerId::P1, build()).is_ok());
+        }
+    }
+
+    #[test]
+    fn configured_base_health_applies_in_all_modes() {
+        for mode in [GameMode::PvpSend, GameMode::RaceSurvival, GameMode::TugOfWar, GameMode::ChaosRandom] {
+            let mut cfg = mk_cfg(mode);
+            cfg.starting_hp = 35;
+            let sim = GameSim::new(cfg);
+            let expected = if mode == GameMode::TugOfWar { 1750 } else { 35 };
+            assert!(sim.players.iter().all(|p| p.hp == expected && p.max_hp == expected));
+        }
     }
 
     #[test]
@@ -2266,10 +2336,11 @@ mod tests {
         let jump_10 = wave_hp_multiplier(10, false) / wave_hp_multiplier(9, false);
         assert!(jump_10 > jump_9);
 
-        // Post-wave-50 growth per step exceeds early growth
-        let step_early = wave_hp_multiplier(5, false) / wave_hp_multiplier(4, false);
-        let step_late = wave_hp_multiplier(55, false) / wave_hp_multiplier(54, false);
-        assert!(step_late > step_early);
+        let ratio = |n| wave_hp_multiplier(n, false) / wave_hp_multiplier(n - 1, false);
+        assert!((ratio(2) - 1.05).abs() < 0.0001);
+        assert!((ratio(5) - 1.05 * 1.10).abs() < 0.0001);
+        assert!((ratio(10) - 1.05 * 1.10 * 1.25).abs() < 0.0001);
+        assert!((wave_hp_multiplier(2, true) - 1.05).abs() < 0.0001);
         assert!(wave_armor_bonus(50) > 10.0);
 
         // Tower cost rises as more towers are built & levels reach up to 5

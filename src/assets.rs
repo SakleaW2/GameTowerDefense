@@ -4,7 +4,10 @@ use crate::model::{TowerKind, UnitKind};
 use crate::theme::VisualTheme;
 
 pub struct GameAssets {
-    pub menu_banner: TextureHandle,
+    pub menu_reference: TextureHandle,
+    pub setup_reference: TextureHandle,
+    pub lan_reference: TextureHandle,
+    pub host_reference: TextureHandle,
     citadels: [TextureHandle; 3],
     tower_bases: [[TextureHandle; 6]; 3],
     tower_turrets: [[TextureHandle; 6]; 3],
@@ -14,7 +17,10 @@ pub struct GameAssets {
 
 impl GameAssets {
     pub fn load(ctx: &egui::Context) -> Self {
-        let menu_banner = load_png(ctx, "menu_banner", include_bytes!("../assets/menu_banner.png"));
+        let menu_reference = load_png(ctx, "menu_reference", include_bytes!("../assets/main_menu_reference.png"));
+        let setup_reference = load_png(ctx, "setup_reference", include_bytes!("../assets/setup_reference.png"));
+        let lan_reference = load_png(ctx, "lan_reference", include_bytes!("../assets/lan_reference.png"));
+        let host_reference = load_png(ctx, "host_reference", include_bytes!("../assets/host_reference.png"));
 
         let citadels = [
             load_png(ctx, "cit_scifi", include_bytes!("../assets/sprites/citadel_scifi.png")),
@@ -139,7 +145,10 @@ impl GameAssets {
         ];
 
         Self {
-            menu_banner,
+            menu_reference,
+            setup_reference,
+            lan_reference,
+            host_reference,
             citadels,
             tower_bases,
             tower_turrets,

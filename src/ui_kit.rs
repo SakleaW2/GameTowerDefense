@@ -1,31 +1,30 @@
-use std::f32::consts::TAU;
-
 use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2,
 };
 
 // Спокойная, контрастная тактическая палитра («Tactical Slate & Gold»)
-pub const BG_APP: Color32 = Color32::from_rgb(19, 23, 31);
-pub const BG_PANEL: Color32 = Color32::from_rgb(27, 33, 44);
-pub const BG_CARD: Color32 = Color32::from_rgb(35, 43, 57);
-pub const BG_INSET: Color32 = Color32::from_rgb(22, 27, 36);
+pub const BG_APP: Color32 = Color32::from_rgb(10, 16, 24);
+pub const BG_PANEL: Color32 = Color32::from_rgb(17, 25, 36);
+pub const BG_CARD: Color32 = Color32::from_rgb(23, 34, 47);
+pub const BG_INSET: Color32 = Color32::from_rgb(13, 22, 32);
 
-pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(58, 70, 90);
-pub const BORDER_STRONG: Color32 = Color32::from_rgb(86, 104, 134);
+pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(50, 70, 82);
+pub const BORDER_STRONG: Color32 = Color32::from_rgb(78, 110, 123);
 
 pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(236, 241, 248);
 pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(156, 170, 192);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(112, 124, 145);
 
-pub const ACCENT_BLUE: Color32 = Color32::from_rgb(74, 158, 255);
-pub const ACCENT_TEAL: Color32 = Color32::from_rgb(56, 182, 178);
+pub const ACCENT_BLUE: Color32 = Color32::from_rgb(91, 181, 216);
+pub const ACCENT_TEAL: Color32 = Color32::from_rgb(75, 192, 174);
 pub const ACCENT_GREEN: Color32 = Color32::from_rgb(62, 200, 138);
-pub const ACCENT_GOLD: Color32 = Color32::from_rgb(238, 186, 68);
+pub const ACCENT_GOLD: Color32 = Color32::from_rgb(232, 190, 108);
 pub const ACCENT_RED: Color32 = Color32::from_rgb(222, 94, 94);
 pub const ACCENT_SLATE: Color32 = Color32::from_rgb(142, 154, 176);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiIcon {
+    #[allow(dead_code)]
     TowerEmblem,
     Tech,
     Shield,
@@ -285,7 +284,7 @@ pub fn draw_app_backdrop(painter: &Painter, rect: Rect) {
     painter.rect_filled(rect, 0.0_f32, BG_APP);
     // Тонкая, едва заметная тактическая сетка для глубины
     let step = 64.0_f32;
-    let line_col = Color32::from_rgba_unmultiplied(120, 142, 175, 10);
+    let line_col = Color32::from_rgba_unmultiplied(120, 176, 186, 8);
     let mut x = rect.left() + step;
     while x < rect.right() {
         painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(1.0_f32, line_col));
@@ -296,6 +295,15 @@ pub fn draw_app_backdrop(painter: &Painter, rect: Rect) {
         painter.line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], Stroke::new(1.0_f32, line_col));
         y += step;
     }
+    painter.rect_filled(
+        Rect::from_min_size(rect.min, Vec2::new(rect.width(), 4.0)),
+        0.0,
+        Color32::from_rgb(55, 133, 145),
+    );
+    painter.line_segment(
+        [Pos2::new(rect.left(), rect.top() + 5.0), Pos2::new(rect.right(), rect.top() + 5.0)],
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(232, 190, 108, 70)),
+    );
     // Аккуратная окантовка окна
     painter.rect_stroke(rect.shrink(1.0), 0.0_f32, Stroke::new(1.5_f32, Color32::from_rgb(13, 16, 22)));
 }
@@ -309,14 +317,14 @@ pub fn tactical_card<R>(
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> (Response, R) {
     let border_col = if highlighted {
-        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 195)
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 130)
     } else {
         BORDER_SUBTLE
     };
     let frame_res = egui::Frame::none()
         .fill(BG_CARD)
         .stroke(Stroke::new(1.0_f32, border_col))
-        .rounding(8.0)
+        .rounding(10.0)
         .inner_margin(inner_margin)
         .show(ui, add_contents);
 
@@ -337,6 +345,11 @@ pub fn tactical_card<R>(
         p.line_segment(
             [Pos2::new(rect.left() + 10.0, rect.top() + 1.5), Pos2::new(rect.right() - 10.0, rect.top() + 1.5)],
             Stroke::new(2.2_f32, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 210)),
+        );
+    } else {
+        p.line_segment(
+            [Pos2::new(rect.left() + 10.0, rect.top() + 1.0), Pos2::new((rect.left() + 70.0).min(rect.right() - 10.0), rect.top() + 1.0)],
+            Stroke::new(2.0_f32, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 120)),
         );
     }
 
@@ -364,7 +377,7 @@ pub fn draw_pill_badge(
     egui::Frame::none()
         .fill(bg_col)
         .stroke(Stroke::new(1.0_f32, border_col))
-        .rounding(4.0)
+        .rounding(8.0)
         .inner_margin(egui::Margin::symmetric(6.0, 2.0))
         .show(ui, |ui| {
             ui.label(egui::RichText::new(text).size(font_size).strong().color(text_col));
@@ -421,9 +434,9 @@ pub fn tactical_button(
     } else if down {
         (mix(accent, 0.34, 22.0), mix(accent, 0.28, 18.0))
     } else if hovered {
-        (mix(accent, 0.56, 36.0), mix(accent, 0.44, 24.0))
+        (mix(accent, 0.50, 30.0), mix(accent, 0.30, 17.0))
     } else {
-        (mix(accent, 0.44, 30.0), mix(accent, 0.34, 22.0))
+        (mix(accent, 0.32, 25.0), mix(accent, 0.20, 15.0))
     };
 
     // Тень под кнопкой
@@ -446,7 +459,7 @@ pub fn tactical_button(
     } else {
         Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 145)
     };
-    p.rect_stroke(rect, 6.0_f32, Stroke::new(1.15_f32, border_col));
+    p.rect_stroke(rect, 6.0_f32, Stroke::new(1.0_f32, border_col));
 
     // Деликатный блик сверху
     if enabled {
@@ -558,37 +571,3 @@ pub fn tactical_progress_bar(
     );
 }
 
-/// Спокойный индикатор поиска локальной сети.
-pub fn draw_radar_scanner(ui: &mut Ui, time: f32, scanning: bool, found_count: usize) {
-    let size = Vec2::splat(60.0);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let p = ui.painter_at(rect.expand(2.0));
-    let c = rect.center();
-    let r = 26.0_f32;
-
-    p.circle_filled(c, r, BG_INSET);
-    p.circle_stroke(c, r, Stroke::new(1.4_f32, BORDER_STRONG));
-    p.circle_stroke(c, r * 0.62, Stroke::new(1.0_f32, BORDER_SUBTLE));
-    p.circle_stroke(c, r * 0.30, Stroke::new(1.0_f32, BORDER_SUBTLE));
-    p.line_segment([c - Vec2::new(r, 0.0), c + Vec2::new(r, 0.0)], Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(74, 158, 255, 70)));
-    p.line_segment([c - Vec2::new(0.0, r), c + Vec2::new(0.0, r)], Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(74, 158, 255, 70)));
-
-    let speed = if scanning { 4.2 } else { 1.4 };
-    let ang = time * speed;
-    for i in 0..8 {
-        let a = ang - i as f32 * 0.10;
-        let alpha = ((1.0 - i as f32 / 8.0) * 160.0) as u8;
-        let tip = c + Vec2::new(a.cos(), a.sin()) * r;
-        p.line_segment(
-            [c, tip],
-            Stroke::new(2.0_f32, Color32::from_rgba_unmultiplied(74, 158, 255, alpha)),
-        );
-    }
-
-    for i in 0..found_count.min(4) {
-        let a = (i as f32 / 4.0) * TAU + 0.6;
-        let bp = c + Vec2::new(a.cos(), a.sin()) * (r * 0.56);
-        p.circle_filled(bp, 3.2, ACCENT_GREEN);
-    }
-    p.circle_filled(c, 2.5, Color32::WHITE);
-}

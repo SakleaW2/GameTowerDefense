@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::theme::VisualTheme;
 
 pub const MAX_PLAYERS: usize = 10;
+pub const MAX_TOWERS_PER_PLAYER: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PlayerId(pub u8);
@@ -816,39 +817,13 @@ impl TowerKind {
     }
 }
 
-/// Progressive compound wave HP scaling (waves 1..100+):
-/// - Waves 2..20: +4% / wave, +10% every 10th wave
-/// - Waves 21..50: +5% / wave, +12% every 10th wave
-/// - Waves 51..80: +6.5% / wave, +16% every 10th wave
-/// - Waves 81+: +8% / wave, +20% every 10th wave
-pub fn wave_hp_multiplier(wave: u32, intense: bool) -> f32 {
-    let mut m = 1.0_f64;
-    for k in 2..=wave {
-        if k <= 20 {
-            m *= 1.04;
-            if k % 10 == 0 {
-                m *= 1.10;
-            }
-        } else if k <= 50 {
-            m *= 1.05;
-            if k % 10 == 0 {
-                m *= 1.12;
-            }
-        } else if k <= 80 {
-            m *= 1.065;
-            if k % 10 == 0 {
-                m *= 1.16;
-            }
-        } else {
-            m *= 1.08;
-            if k % 10 == 0 {
-                m *= 1.20;
-            }
-        }
-    }
-    if intense && wave > 1 {
-        m *= 1.12;
-    }
+/// Wave 1 is the baseline. Each following wave gains 5%, with additional
+/// multiplicative bonuses of 10% every fifth and 25% every tenth wave.
+pub fn wave_hp_multiplier(wave: u32, _intense: bool) -> f32 {
+    let w = wave.max(1);
+    let m = 1.05_f64.powf((w - 1) as f64)
+        * 1.10_f64.powf((w / 5) as f64)
+        * 1.25_f64.powf((w / 10) as f64);
     m as f32
 }
 

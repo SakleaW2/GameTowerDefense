@@ -59,6 +59,8 @@ pub struct DiscoveredLobby {
 pub struct DiscoveredLobbyEntry {
     pub addr_ip: String,
     pub info: DiscoveredLobby,
+    pub ping_ms: Option<u32>,
+    discovery_addr: SocketAddr,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,6 +70,8 @@ pub enum NetPacket {
     Chat { text: String },
     Action(PlayerAction),
     TogglePause,
+    Ping { nonce: u64 },
+    Pong { nonce: u64 },
     Leave,
 
     Welcome { assigned_slot: u8, lobby: LobbyStateView },
@@ -160,11 +164,32 @@ pub fn spawn_lan_scan() -> mpsc::Receiver<Vec<DiscoveredLobbyEntry>> {
                                 results.push(DiscoveredLobbyEntry {
                                     addr_ip: ip_str,
                                     info,
+                                    ping_ms: None,
+                                    discovery_addr: src,
                                 });
                             }
                         }
                     }
                     Err(_) => {}
+                }
+            }
+        }
+
+        // Measure each lobby on a fresh unicast socket so broadcast replies are not
+        // confused with latency measurements. The scan remains off the UI thread.
+        for entry in &mut results {
+            if let Ok(probe) = UdpSocket::bind("0.0.0.0:0") {
+                let _ = probe.set_read_timeout(Some(Duration::from_millis(150)));
+                if probe.connect(entry.discovery_addr).is_ok() {
+                    let start = Instant::now();
+                    let mut buf = [0u8; 2048];
+                    if probe.send(DISCOVER_MAGIC).is_ok() {
+                        if let Ok(len) = probe.recv(&mut buf) {
+                            if serde_json::from_slice::<DiscoveredLobby>(&buf[..len]).is_ok() {
+                                entry.ping_ms = Some(start.elapsed().as_millis().min(u32::MAX as u128) as u32);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -444,6 +469,7 @@ impl ClientNet {
         let stop = Arc::new(AtomicBool::new(false));
         let (out_tx, out_rx) = mpsc::channel::<NetPacket>();
         let (ev_tx, ev_rx) = mpsc::channel::<ClientNetEvent>();
+        let pong_tx = out_tx.clone();
 
         let stop_bg = Arc::clone(&stop);
         thread::spawn(move || {
@@ -523,6 +549,9 @@ impl ClientNet {
                         }
                         if let Ok(pkt) = serde_json::from_str::<NetPacket>(trimmed) {
                             match &pkt {
+                                NetPacket::Ping { nonce } => {
+                                    let _ = pong_tx.send(NetPacket::Pong { nonce: *nonce });
+                                }
                                 NetPacket::HostClosed => {
                                     reason = "Хост закрыл лобби".to_string();
                                     let _ = ev_tx.send(ClientNetEvent::Packet(pkt));
@@ -615,6 +644,7 @@ mod tests {
             "Expected lobby in LAN scan results: {:?}",
             found.iter().map(|e| &e.info.lobby_name).collect::<Vec<_>>()
         );
+        assert!(found.iter().any(|e| e.info.tcp_port == host.tcp_port && e.ping_ms.is_some()), "LAN latency probe should receive a response");
 
         // 2. Connect 2 Clients concurrently over TCP and exchange lobby/action packets
         let client1 = ClientNet::connect(
@@ -627,16 +657,31 @@ mod tests {
         );
 
         let mut joined_names: Vec<String> = Vec::new();
+        let mut joined_ids = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline && joined_names.len() < 2 {
             for ev in host.poll_events() {
-                if let HostNetEvent::GuestJoined { name, .. } = ev {
+                if let HostNetEvent::GuestJoined { client_id, name } = ev {
                     joined_names.push(name);
+                    joined_ids.push(client_id);
                 }
             }
             thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(joined_names.len(), 2, "Host should accept both concurrent guests");
+
+        for id in &joined_ids { host.send_to_guest(*id, NetPacket::Ping { nonce: 42 }); }
+        let mut pong_ids = HashSet::new();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && pong_ids.len() < 2 {
+            for ev in host.poll_events() {
+                if let HostNetEvent::Packet { client_id, packet: NetPacket::Pong { nonce: 42 } } = ev {
+                    pong_ids.insert(client_id);
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(pong_ids.len(), 2, "Both clients must reply to the host's latency probe");
 
         client1.send(NetPacket::Action(PlayerAction::BuildTower {
             x: 12.5,

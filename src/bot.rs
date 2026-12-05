@@ -158,7 +158,7 @@ impl BotController {
             BotDifficulty::Hard => 5 + (sim.wave as usize),
             BotDifficulty::Expert => 6 + (sim.wave as usize),
         }
-        .min(24);
+        .min(crate::model::MAX_TOWERS_PER_PLAYER);
 
         if my_tower_count >= 2 && (threats > 0 || my_tower_count >= desired_towers || gold >= 180) {
             if let Some(up_id) = self.pick_upgrade_target(sim, gold) {
@@ -168,7 +168,8 @@ impl BotController {
         }
 
         // 2. Build an unlocked tower on a high-coverage free-placement spot
-        if my_tower_count < desired_towers || threats > my_tower_count * 2 {
+        if my_tower_count < crate::model::MAX_TOWERS_PER_PLAYER
+            && (my_tower_count < desired_towers || threats > my_tower_count * 2) {
             let kind = self.choose_tower_kind(me.research_tier, my_tower_count, sim.wave);
             let req_cost = if sim.config.mode == GameMode::ChaosRandom {
                 TowerKind::chaos_roll_cost(my_tower_count, sim.wave)
