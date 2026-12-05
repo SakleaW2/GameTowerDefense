@@ -3,7 +3,6 @@ use eframe::egui::{
 };
 
 // Спокойная, контрастная тактическая палитра («Tactical Slate & Gold»)
-pub const BG_APP: Color32 = Color32::from_rgb(10, 16, 24);
 pub const BG_PANEL: Color32 = Color32::from_rgb(17, 25, 36);
 pub const BG_CARD: Color32 = Color32::from_rgb(23, 34, 47);
 pub const BG_INSET: Color32 = Color32::from_rgb(13, 22, 32);
@@ -45,6 +44,7 @@ pub enum UiIcon {
     Search,
     Users,
     Bot,
+    Skull,
 }
 
 /// Рисует чёткую векторную иконку сглаженными примитивами (никаких битых системных эмодзи).
@@ -276,36 +276,25 @@ pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: UiIcon, color
             painter.circle_filled(Pos2::new(center.x - r * 0.28, center.y + r * 0.08), (r * 0.14).max(1.4), color);
             painter.circle_filled(Pos2::new(center.x + r * 0.28, center.y + r * 0.08), (r * 0.14).max(1.4), color);
         }
+        UiIcon::Skull => {
+            let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 230);
+            painter.circle_filled(center - Vec2::new(0.0, r * 0.14), r * 0.66, fill);
+            painter.rect_filled(
+                Rect::from_center_size(center + Vec2::new(0.0, r * 0.44), Vec2::new(r * 0.72, r * 0.50)),
+                2.0,
+                fill,
+            );
+            let eye_col = Color32::from_rgb(10, 22, 36);
+            painter.circle_filled(center + Vec2::new(-r * 0.25, -r * 0.08), (r * 0.17).max(1.6), eye_col);
+            painter.circle_filled(center + Vec2::new(r * 0.25, -r * 0.08), (r * 0.17).max(1.6), eye_col);
+            for dx in [-r * 0.18, 0.0, r * 0.18] {
+                painter.line_segment(
+                    [center + Vec2::new(dx, r * 0.44), center + Vec2::new(dx, r * 0.68)],
+                    Stroke::new((r * 0.10).max(1.0), eye_col),
+                );
+            }
+        }
     }
-}
-
-/// Ровный, глубокий сланцевый фон приложения с деликатной разметкой без неона и мерцания.
-pub fn draw_app_backdrop(painter: &Painter, rect: Rect) {
-    painter.rect_filled(rect, 0.0_f32, BG_APP);
-    // Тонкая, едва заметная тактическая сетка для глубины
-    let step = 64.0_f32;
-    let line_col = Color32::from_rgba_unmultiplied(120, 176, 186, 8);
-    let mut x = rect.left() + step;
-    while x < rect.right() {
-        painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(1.0_f32, line_col));
-        x += step;
-    }
-    let mut y = rect.top() + step;
-    while y < rect.bottom() {
-        painter.line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], Stroke::new(1.0_f32, line_col));
-        y += step;
-    }
-    painter.rect_filled(
-        Rect::from_min_size(rect.min, Vec2::new(rect.width(), 4.0)),
-        0.0,
-        Color32::from_rgb(55, 133, 145),
-    );
-    painter.line_segment(
-        [Pos2::new(rect.left(), rect.top() + 5.0), Pos2::new(rect.right(), rect.top() + 5.0)],
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(232, 190, 108, 70)),
-    );
-    // Аккуратная окантовка окна
-    painter.rect_stroke(rect.shrink(1.0), 0.0_f32, Stroke::new(1.5_f32, Color32::from_rgb(13, 16, 22)));
 }
 
 /// Объёмная тактическая карточка с верхней световой кромкой, мягкой тенью и цветным акцентом.

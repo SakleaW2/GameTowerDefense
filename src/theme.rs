@@ -198,11 +198,14 @@ impl VisualTheme {
 pub struct ThemePalette {
     pub bg_outer: Color32,
     pub board_bg: Color32,
+    #[allow(dead_code)]
     pub tile_even: Color32,
+    #[allow(dead_code)]
     pub tile_odd: Color32,
     #[allow(dead_code)]
     pub grid_line: Color32,
     pub road_outer: Color32,
+    #[allow(dead_code)]
     pub road_inner: Color32,
     pub road_marking: Color32,
     pub p1_accent: Color32,
@@ -210,6 +213,7 @@ pub struct ThemePalette {
     pub gold_color: Color32,
     #[allow(dead_code)]
     pub panel_bg: Color32,
+    #[allow(dead_code)]
     pub panel_border: Color32,
     pub tower_colors: [Color32; 6],
     pub unit_colors: [Color32; 8],

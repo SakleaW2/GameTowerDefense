@@ -54,6 +54,7 @@ impl GameMode {
         GameMode::ChaosRandom,
     ];
 
+    #[allow(dead_code)]
     pub fn display_name(self) -> &'static str {
         match self {
             GameMode::PvpSend => "PvP: Отправка волн",
@@ -92,6 +93,7 @@ pub enum MapLayout {
 impl MapLayout {
     pub const ALL: [MapLayout; 3] = [MapLayout::Snake, MapLayout::Spiral, MapLayout::Zigzag];
 
+    #[allow(dead_code)]
     pub fn display_name(self) -> &'static str {
         match self {
             MapLayout::Snake => "S-Змейка (Классика)",

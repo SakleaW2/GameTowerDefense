@@ -17,7 +17,7 @@ use crate::model::{
     MAX_PLAYERS, MAX_TOWERS_PER_PLAYER, RESEARCH_TREE,
 };
 use crate::ui_kit::{
-    draw_app_backdrop, draw_icon, draw_pill_badge,
+    draw_icon, draw_pill_badge,
     draw_section_title, tactical_button, tactical_card, tactical_progress_bar, UiIcon, ACCENT_BLUE,
     ACCENT_GOLD, ACCENT_GREEN, ACCENT_RED, ACCENT_SLATE, ACCENT_TEAL, BG_INSET, BG_PANEL,
     BORDER_STRONG, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
@@ -40,13 +40,6 @@ enum AppScreen {
     HostLobby,
     GuestLobby,
     InGame,
-}
-
-#[derive(Clone, Copy)]
-enum MenuDialog {
-    Achievements,
-    Statistics,
-    Settings,
 }
 
 enum MatchDriver {
@@ -78,7 +71,7 @@ pub struct BastionApp {
     show_help: bool,
     show_research: bool,
     selected_research_node: Option<u8>,
-    menu_dialog: Option<MenuDialog>,
+    show_settings: bool,
     menu_fullscreen: bool,
 
     // Setup / Lobby creation drafts
@@ -120,6 +113,9 @@ pub struct BastionApp {
     target_opponent: Option<PlayerId>,
     selected_lane: u8,
     toast_msg: Option<(String, f32)>,
+    shot_path: Option<String>,
+    shot_delay: f32,
+    shot_requested: bool,
 }
 
 impl BastionApp {
@@ -130,14 +126,14 @@ impl BastionApp {
         let assets = GameAssets::load(&cc.egui_ctx);
         let local_ip = detect_local_ip();
         let default_name = default_player_name();
-        Self {
+        let mut app = Self {
             assets,
             screen: AppScreen::MainMenu,
             player_name: default_name.clone(),
             show_help: false,
             show_research: false,
             selected_research_node: None,
-            menu_dialog: None,
+            show_settings: false,
             menu_fullscreen: false,
             draft_lobby_name: format!("Арена {}", default_name),
             draft_mode: GameMode::PvpSend,
@@ -171,7 +167,34 @@ impl BastionApp {
             target_opponent: None,
             selected_lane: 0,
             toast_msg: None,
+            shot_path: std::env::var("BASTION_SHOT_PATH").ok().filter(|s| !s.is_empty()),
+            shot_delay: std::env::var("BASTION_SHOT_DELAY").ok().and_then(|s| s.parse().ok()).unwrap_or(3.0),
+            shot_requested: false,
+        };
+        if let Ok(screen_env) = std::env::var("BASTION_SCREEN") {
+            match screen_env.trim().to_ascii_lowercase().as_str() {
+                "menu" => app.screen = AppScreen::MainMenu,
+                "setup" => app.screen = AppScreen::SoloSetup,
+                "lan" => {
+                    app.scan_rx = Some(spawn_lan_scan());
+                    app.screen = AppScreen::LobbyBrowser;
+                }
+                "host" => app.start_hosting_lobby(),
+                "game" => {
+                    app.draft_player_count = 4;
+                    app.draft_starting_gold = 600;
+                    app.start_solo_match();
+                    if std::env::var("BASTION_DEMO_AUTOPLAY").as_deref() == Ok("1") {
+                        if let Some(MatchDriver::Solo { bots, speed, .. }) = &mut app.match_driver {
+                            bots.insert(0, BotController::new(PlayerId::P1, BotDifficulty::Hard));
+                            *speed = 2.0;
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
+        app
     }
 
     fn set_toast(&mut self, msg: impl Into<String>) {
@@ -1015,7 +1038,26 @@ impl eframe::App for BastionApp {
             self.ui_help_modal(ctx);
         }
 
-        if matches!(self.screen, AppScreen::InGame) {
+        if let Some(shot_path) = self.shot_path.clone() {
+            let captured = ctx.input(|i| {
+                i.raw.events.iter().find_map(|ev| match ev {
+                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                    _ => None,
+                })
+            });
+            if let Some(img) = captured {
+                let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+                if let Some(rgba) = image::RgbaImage::from_raw(img.size[0] as u32, img.size[1] as u32, bytes) {
+                    let _ = rgba.save(&shot_path);
+                }
+                self.shot_path = None;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else if !self.shot_requested && self.ui_time >= self.shot_delay {
+                self.shot_requested = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
+            }
+            ctx.request_repaint();
+        } else if matches!(self.screen, AppScreen::InGame) {
             ctx.request_repaint();
         } else {
             ctx.request_repaint_after(Duration::from_millis(80));
@@ -1025,225 +1067,260 @@ impl eframe::App for BastionApp {
 
 impl BastionApp {
     fn ui_main_menu_redesigned(&mut self, ctx: &egui::Context) {
+        use crate::menu_layout::{MenuLayout, CYAN, MUTED, PALE};
         egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
-            let screen = ui.max_rect();
-            let size = Vec2::new(1672.0, 941.0);
-            let scale = (screen.width() / size.x).min(screen.height() / size.y);
-            let canvas = Rect::from_center_size(screen.center(), size * scale);
-            let rect = |x: f32, y: f32, w: f32, h: f32| {
-                Rect::from_min_size(canvas.min + Vec2::new(x, y) * scale, Vec2::new(w, h) * scale)
-            };
-            ui.painter().rect_filled(screen, 0.0, Color32::from_rgb(5, 12, 23));
-            ui.painter().image(self.assets.menu_reference.id(), canvas, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            let layout = MenuLayout::new(ui, &self.assets.bg_main);
 
-            // The reference is artwork; the profile and currencies in it are fictional.
-            let profile = rect(132.0, 22.0, 276.0, 76.0);
-            ui.painter().rect_filled(profile, 0.0, Color32::from_rgb(9, 22, 39));
-            ui.painter().text(rect(147.0, 25.0, 240.0, 19.0).left_center(), Align2::LEFT_CENTER,
-                "ПРОФИЛЬ ИГРОКА", FontId::proportional(13.0 * scale), TEXT_SECONDARY);
-            ui.put(rect(146.0, 48.0, 230.0, 31.0), egui::TextEdit::singleline(&mut self.player_name)
-                .char_limit(18).font(FontId::proportional(20.0 * scale)));
+            // Top-left: real player profile + editable name
+            layout.panel(ui, [26.0, 18.0, 398.0, 82.0], CYAN);
+            layout.image(ui, &self.assets.avatar, [36.0, 26.0, 66.0, 66.0], Some(CYAN));
+            layout.text(ui, [114.0, 22.0, 294.0, 22.0], "ПРОФИЛЬ ИГРОКА", 14.0, MUTED, false);
+            layout.edit(ui, [114.0, 47.0, 292.0, 42.0], &mut self.player_name, "Имя командира", 18);
 
-            let resources = rect(1024.0, 0.0, 447.0, 88.0);
-            ui.painter().rect_filled(resources, 0.0, Color32::from_rgb(12, 27, 46));
-            ui.painter().text(resources.center(), Align2::CENTER_CENTER, "ЛОКАЛЬНАЯ ИГРА  •  2–10 ИГРОКОВ",
-                FontId::proportional(17.0 * scale), Color32::from_rgb(189, 221, 245));
-            let version = rect(23.0, 900.0, 90.0, 29.0);
-            ui.painter().rect_filled(version, 0.0, Color32::from_rgb(7, 17, 30));
-            ui.painter().text(version.left_center(), Align2::LEFT_CENTER, concat!("v", env!("CARGO_PKG_VERSION")),
-                FontId::proportional(16.0 * scale), TEXT_SECONDARY);
+            // Top-right: real LAN capability badge + settings + exit
+            layout.panel(ui, [1046.0, 18.0, 600.0, 82.0], BORDER_STRONG);
+            layout.text(ui, [1062.0, 24.0, 404.0, 70.0], "ЛОКАЛЬНАЯ ИГРА  •  2–10 ИГРОКОВ", 18.0, PALE, true);
+            if layout.button(ui, [1484.0, 27.0, 70.0, 64.0], "", Some(UiIcon::Tech), false, true)
+                .on_hover_text("Настройки").clicked()
+            {
+                self.show_settings = true;
+            }
+            if layout.button(ui, [1564.0, 27.0, 70.0, 64.0], "", Some(UiIcon::Exit), false, true)
+                .on_hover_text("Выйти из игры").clicked()
+            {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
 
-            let hit = |area: Rect, id: &str| {
-                let response = ui.interact(area, ui.make_persistent_id(id), egui::Sense::click());
-                if response.hovered() {
-                    ui.painter().rect_stroke(area.shrink(3.0 * scale), 4.0, Stroke::new(2.0_f32, Color32::from_white_alpha(140)));
-                }
-                response
-            };
-            if hit(rect(40.0, 440.0, 510.0, 90.0), "play_ai").clicked() {
+            // Left column: code-drawn title + main actions
+            layout.title_logo(ui, [42.0, 126.0, 504.0, 238.0]);
+
+            if layout.button(ui, [44.0, 402.0, 500.0, 96.0], "Играть против ИИ", Some(UiIcon::Play), true, true).clicked() {
                 self.screen = AppScreen::SoloSetup;
             }
-            if hit(rect(40.0, 544.0, 500.0, 82.0), "host").clicked() {
+            if layout.button(ui, [44.0, 518.0, 500.0, 84.0], "Создать комнату", Some(UiIcon::Users), false, true).clicked() {
                 self.start_hosting_lobby();
             }
-            if hit(rect(40.0, 638.0, 500.0, 84.0), "find").clicked() {
+            if layout.button(ui, [44.0, 620.0, 500.0, 84.0], "Найти игру", Some(UiIcon::Search), false, true).clicked() {
                 self.status_msg = None;
                 self.scan_rx = Some(spawn_lan_scan());
                 self.screen = AppScreen::LobbyBrowser;
             }
-            if hit(rect(1313.0, 650.0, 320.0, 65.0), "help").clicked() {
+            if let Some((msg, is_err)) = &self.status_msg {
+                layout.panel(ui, [44.0, 724.0, 640.0, 46.0], if *is_err { ACCENT_RED } else { CYAN });
+                layout.text(ui, [62.0, 728.0, 604.0, 38.0], msg, 18.0, if *is_err { ACCENT_RED } else { PALE }, false);
+            }
+
+            // Right column: Командный брифинг
+            layout.section_panel(ui, [1268.0, 174.0, 378.0, 536.0], "Командный брифинг", CYAN);
+            ui.allocate_ui_at_rect(layout.rect([1288.0, 224.0, 338.0, 198.0]), |ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Стройте башни, открывайте технологии в бою, защищайте базу и отправляйте отряды соперникам.")
+                            .size(19.0 * layout.scale)
+                            .color(PALE),
+                    );
+                    ui.add_space(10.0 * layout.scale);
+                    ui.label(
+                        RichText::new("Победа — за слаженной стратегией! Доступна игра по LAN (2–10 игроков) и против ИИ-ботов.")
+                            .size(17.5 * layout.scale)
+                            .color(MUTED),
+                    );
+                });
+            });
+            layout.image(ui, &self.assets.art_briefing, [1292.0, 434.0, 330.0, 172.0], Some(BORDER_STRONG));
+            if layout.button(ui, [1292.0, 626.0, 330.0, 64.0], "Руководство", Some(UiIcon::Help), false, true).clicked() {
                 self.show_help = true;
             }
-            for (x, width, id, dialog) in [
-                (28.0, 222.0, "achievements", MenuDialog::Achievements),
-                (275.0, 201.0, "statistics", MenuDialog::Statistics),
-                (500.0, 198.0, "settings", MenuDialog::Settings),
-                (1490.0, 72.0, "settings_top", MenuDialog::Settings),
-            ] {
-                if hit(rect(x, if id == "settings_top" { 16.0 } else { 819.0 }, width, if id == "settings_top" { 65.0 } else { 63.0 }), id).clicked() {
-                    self.menu_dialog = Some(dialog);
-                }
+
+            // Bottom bar: real version, Settings, welcome tag (no placeholder Achievements/Statistics)
+            layout.panel(ui, [26.0, 864.0, 118.0, 54.0], BORDER_STRONG);
+            layout.text(ui, [30.0, 868.0, 110.0, 46.0], concat!("v", env!("CARGO_PKG_VERSION")), 19.0, MUTED, true);
+            if layout.button(ui, [160.0, 864.0, 226.0, 54.0], "Настройки", Some(UiIcon::Tech), false, true).clicked() {
+                self.show_settings = true;
             }
-            if hit(rect(1582.0, 16.0, 72.0, 65.0), "exit_game").clicked() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-            if let Some((msg, is_err)) = &self.status_msg {
-                ui.painter().text(rect(45.0, 735.0, 800.0, 32.0).left_center(), Align2::LEFT_CENTER, msg,
-                    FontId::proportional(17.0 * scale), if *is_err { ACCENT_RED } else { TEXT_PRIMARY });
-            }
+            layout.panel(ui, [1174.0, 864.0, 472.0, 54.0], CYAN);
+            draw_icon(ui.painter(), layout.rect([1192.0, 871.0, 40.0, 40.0]).center(), 28.0 * layout.scale, UiIcon::Shield, CYAN);
+            layout.text(ui, [1240.0, 868.0, 392.0, 46.0], "Добро пожаловать в Bastion Clash!", 20.0, PALE, false);
         });
 
-        if let Some(dialog) = self.menu_dialog {
-            let title = match dialog { MenuDialog::Achievements => "Достижения", MenuDialog::Statistics => "Статистика", MenuDialog::Settings => "Настройки" };
+        if self.show_settings {
             let mut open = true;
-            egui::Window::new(title).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+            egui::Window::new("Настройки").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
                 ui.set_min_width(300.0);
-                match dialog {
-                    MenuDialog::Achievements => { ui.label("Достижения пока недоступны."); }
-                    MenuDialog::Statistics => { ui.label("Общая статистика матчей пока недоступна."); }
-                    MenuDialog::Settings => {
-                        ui.label("Режим отображения");
-                        if ui.checkbox(&mut self.menu_fullscreen, "Полноэкранный режим").changed() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.menu_fullscreen));
-                        }
-                    }
+                ui.label("Режим отображения");
+                if ui.checkbox(&mut self.menu_fullscreen, "Полноэкранный режим").changed() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.menu_fullscreen));
                 }
             });
-            if !open { self.menu_dialog = None; }
+            self.show_settings = open;
         }
     }
     fn ui_solo_setup(&mut self, ctx: &egui::Context) {
-        use crate::menu_layout::{MenuLayout, CYAN, MUTED, PALE, PANEL};
+        use crate::menu_layout::{MenuLayout, CYAN, MUTED, PALE, PANEL_SOLID};
         egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
-            let reference = &self.assets.setup_reference;
-            let layout = MenuLayout::new(ui, reference);
-            if setup_header(&layout, ui, &self.player_name, "Игра против ИИ", &mut self.menu_fullscreen) {
+            let layout = MenuLayout::new(ui, &self.assets.bg_sub);
+            if setup_header(&layout, ui, &self.assets.avatar, &self.player_name, "Игра против ИИ", &mut self.menu_fullscreen) {
                 self.screen = AppScreen::MainMenu;
             }
 
-            layout.fill(ui, [46.0, 158.0, 1574.0, 251.0], PANEL);
+            // Section 1: Game Mode cards
+            layout.section_panel(ui, [42.0, 108.0, 1588.0, 304.0], "Выберите режим игры", CYAN);
             for (index, (mode, name, description, icon)) in [
                 (GameMode::PvpSend, "Отправка волн", "Защищайте базу и атакуйте соперников", UiIcon::Crosshair),
                 (GameMode::RaceSurvival, "Выживание наперегонки", "Кто дольше продержится?", UiIcon::Shield),
                 (GameMode::TugOfWar, "Встречный штурм", "Атакуйте и защищайтесь на двух линиях", UiIcon::Bolt),
                 (GameMode::ChaosRandom, "Хаос-рулетка", "Случайные башни и события", UiIcon::Tech),
             ].into_iter().enumerate() {
-                let [x, w] = [[61.0, 379.0], [466.0, 358.0], [849.0, 357.0], [1231.0, 375.0]][index];
+                let x = 60.0 + index as f32 * 392.0;
+                let w = 376.0;
                 let selected = self.draft_mode == mode;
-                if layout.card(ui, [x, 167.0, w, 230.0], name, selected).clicked() {
+                if layout.card(ui, [x, 158.0, w, 238.0], name, selected).clicked() {
                     self.draft_mode = mode;
                     if mode != GameMode::RaceSurvival {
                         self.draft_player_count = self.draft_player_count.max(2);
                     }
                 }
-                let source = [[69.0, 176.0, 326.0, 119.0], [474.0, 175.0, 342.0, 122.0],
-                    [858.0, 175.0, 339.0, 122.0], [1240.0, 175.0, 357.0, 122.0]][index];
-                layout.art(ui, reference, [x + 6.0, 174.0, w - 12.0, 126.0], source);
-                draw_icon(ui.painter(), layout.rect([x + 19.0, 312.0, 45.0, 45.0]).center(), 37.0 * layout.scale, icon, CYAN);
-                layout.text(ui, [x + 72.0, 308.0, w - 79.0, 36.0], name, 22.0, PALE, false);
-                layout.text(ui, [x + 14.0, 352.0, w - 24.0, 28.0], description, 16.0, MUTED, false);
+                layout.image(ui, &self.assets.art_modes[index], [x + 8.0, 166.0, w - 16.0, 128.0], Some(BORDER_SUBTLE));
+                draw_icon(ui.painter(), layout.rect([x + 18.0, 308.0, 42.0, 42.0]).center(), 34.0 * layout.scale, icon, CYAN);
+                layout.text(ui, [x + 68.0, 304.0, w - 76.0, 36.0], name, 22.0, PALE, false);
+                layout.text(ui, [x + 14.0, 348.0, w - 24.0, 34.0], description, 16.0, MUTED, false);
                 if selected {
-                    layout.fill(ui, [x + w - 43.0, 179.0, 30.0, 28.0], CYAN);
-                    draw_icon(ui.painter(), layout.rect([x + w - 43.0, 179.0, 30.0, 28.0]).center(), 21.0 * layout.scale, UiIcon::Check, PANEL);
+                    layout.fill(ui, [x + w - 42.0, 172.0, 28.0, 28.0], CYAN);
+                    draw_icon(ui.painter(), layout.rect([x + w - 42.0, 172.0, 28.0, 28.0]).center(), 20.0 * layout.scale, UiIcon::Check, PANEL_SOLID);
                 }
             }
 
-            layout.fill(ui, [42.0, 480.0, 761.0, 203.0], PANEL);
-            for (index, (theme, name, source)) in [
-                (VisualTheme::SciFi, "Хай-тек", [58.0, 491.0, 224.0, 124.0]),
-                (VisualTheme::Fantasy, "Фэнтези", [316.0, 491.0, 221.0, 124.0]),
-                (VisualTheme::Military, "Военная", [570.0, 491.0, 218.0, 124.0]),
+            // Section 2 left: Theme cards
+            layout.section_panel(ui, [42.0, 426.0, 766.0, 258.0], "Выберите тему", CYAN);
+            for (index, (theme, name)) in [
+                (VisualTheme::SciFi, "Хай-тек"),
+                (VisualTheme::Fantasy, "Фэнтези"),
+                (VisualTheme::Military, "Военная"),
             ].into_iter().enumerate() {
-                let x = 52.0 + index as f32 * 254.0;
+                let x = 58.0 + index as f32 * 248.0;
                 let selected = self.draft_theme == theme;
-                if layout.card(ui, [x, 485.0, 237.0, 191.0], name, selected).clicked() {
+                if layout.card(ui, [x, 474.0, 234.0, 196.0], name, selected).clicked() {
                     self.draft_theme = theme;
                 }
-                layout.art(ui, reference, [x + 5.0, 491.0, 227.0, 128.0], source);
-                layout.text(ui, [x + 8.0, 623.0, 221.0, 47.0], name, 23.0, if selected { CYAN } else { PALE }, true);
+                layout.image(ui, &self.assets.art_themes[index], [x + 7.0, 481.0, 220.0, 130.0], Some(BORDER_SUBTLE));
+                layout.text(ui, [x + 8.0, 618.0, 218.0, 44.0], name, 23.0, if selected { CYAN } else { PALE }, true);
+                if selected {
+                    layout.fill(ui, [x + 198.0, 487.0, 24.0, 24.0], CYAN);
+                    draw_icon(ui.painter(), layout.rect([x + 198.0, 487.0, 24.0, 24.0]).center(), 17.0 * layout.scale, UiIcon::Check, PANEL_SOLID);
+                }
             }
 
-            layout.fill(ui, [841.0, 480.0, 471.0, 205.0], PANEL);
-            draw_route_preview(&layout, ui, [899.0, 487.0, 356.0, 151.0], self.draft_mode, self.draft_theme, self.draft_layout);
+            // Section 2 middle: Map route selector
+            layout.section_panel(ui, [826.0, 426.0, 470.0, 258.0], "Выберите карту", CYAN);
+            layout.image(ui, &self.assets.art_map, [848.0, 474.0, 426.0, 152.0], None);
+            layout.fill(ui, [848.0, 474.0, 426.0, 152.0], Color32::from_rgba_unmultiplied(10, 20, 34, 150));
+            draw_route_preview(&layout, ui, [848.0, 474.0, 426.0, 152.0], self.draft_mode, self.draft_theme, self.draft_layout);
             let route = map_name(self.draft_mode, self.draft_layout);
             let route_index = MapLayout::ALL.iter().position(|item| *item == self.draft_layout).unwrap_or(0);
             let variable_route = self.draft_mode != GameMode::TugOfWar;
-            let step = layout.step(ui, [846.0, 643.0, 465.0, 35.0], route, variable_route, variable_route);
+            let step = layout.step(ui, [848.0, 634.0, 426.0, 38.0], route, variable_route, variable_route);
             self.draft_layout = rotate(&MapLayout::ALL, route_index, step);
 
-            layout.fill(ui, [1353.0, 452.0, 278.0, 234.0], PANEL);
+            // Section 2 right: Match player count / difficulty / gold
+            layout.panel(ui, [1314.0, 426.0, 316.0, 258.0], CYAN);
             let min_players = if self.draft_mode == GameMode::RaceSurvival { 1 } else { 2 };
             self.draft_player_count = self.draft_player_count.clamp(min_players, MAX_PLAYERS);
-            layout.text(ui, [1365.0, 455.0, 253.0, 30.0], "Количество игроков", 22.0, PALE, false);
-            let players = format!("{}   ({}–10)", self.draft_player_count, min_players);
-            let step = layout.step(ui, [1365.0, 488.0, 255.0, 38.0], &players, self.draft_player_count > min_players, self.draft_player_count < MAX_PLAYERS);
+            layout.text(ui, [1330.0, 438.0, 284.0, 28.0], "Количество игроков", 20.0, PALE, false);
+            let players = format!("{}  ({}–10)", self.draft_player_count, min_players);
+            let step = layout.step(ui, [1330.0, 468.0, 284.0, 38.0], &players, self.draft_player_count > min_players, self.draft_player_count < MAX_PLAYERS);
             self.draft_player_count = self.draft_player_count.saturating_add_signed(step).clamp(min_players, MAX_PLAYERS);
-            layout.text(ui, [1365.0, 535.0, 253.0, 30.0], "Сложность ботов", 22.0, PALE, false);
-            bot_difficulty(&layout, ui, [1365.0, 568.0, 255.0, 38.0], &mut self.draft_difficulty, self.draft_player_count > 1);
-            layout.text(ui, [1365.0, 615.0, 253.0, 30.0], "Стартовое золото", 22.0, PALE, false);
-            starting_gold(&layout, ui, [1365.0, 648.0, 255.0, 34.0], &mut self.draft_starting_gold);
+            layout.text(ui, [1330.0, 514.0, 284.0, 28.0], "Сложность ботов", 20.0, PALE, false);
+            bot_difficulty(&layout, ui, [1330.0, 544.0, 284.0, 38.0], &mut self.draft_difficulty, self.draft_player_count > 1);
+            layout.text(ui, [1330.0, 590.0, 284.0, 28.0], "Стартовое золото", 20.0, PALE, false);
+            starting_gold(&layout, ui, [1330.0, 620.0, 284.0, 38.0], &mut self.draft_starting_gold);
 
-            layout.fill(ui, [43.0, 760.0, 607.0, 94.0], PANEL);
+            // Bottom row: description + honest match parameters + Start Battle
+            layout.section_panel(ui, [42.0, 704.0, 594.0, 190.0], "Описание режима", BORDER_STRONG);
             let description = self.draft_mode.short_desc();
-            ui.allocate_ui_at_rect(layout.rect([66.0, 766.0, 558.0, 78.0]), |ui| {
-                ui.label(RichText::new(description).size(20.0 * layout.scale).color(PALE));
+            ui.allocate_ui_at_rect(layout.rect([62.0, 756.0, 554.0, 122.0]), |ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(description).size(19.0 * layout.scale).color(PALE));
+                    ui.add_space(8.0 * layout.scale);
+                    ui.label(RichText::new(self.draft_theme.short_desc()).size(16.5 * layout.scale).color(MUTED));
+                });
             });
-            layout.fill(ui, [702.0, 759.0, 390.0, 93.0], PANEL);
-            layout.text(ui, [717.0, 768.0, 215.0, 28.0], "Здоровье базы", 20.0, PALE, false);
-            base_hp(&layout, ui, [900.0, 765.0, 177.0, 35.0], self.draft_mode, &mut self.draft_starting_hp);
-            layout.text(ui, [717.0, 815.0, 340.0, 28.0], "Лимит — 20 башен на игрока", 18.0, MUTED, false);
-            layout.fill(ui, [1133.0, 734.0, 514.0, 120.0], PANEL);
-            if layout.button(ui, [1141.0, 744.0, 495.0, 104.0], "Начать бой", Some(UiIcon::Play), true, true).clicked() {
+
+            layout.section_panel(ui, [656.0, 704.0, 456.0, 190.0], "Параметры матча", BORDER_STRONG);
+            layout.text(ui, [676.0, 756.0, 190.0, 36.0], "Здоровье базы", 20.0, PALE, false);
+            base_hp(&layout, ui, [880.0, 754.0, 210.0, 38.0], self.draft_mode, &mut self.draft_starting_hp);
+            let summary = format!(
+                "{} · {} · {} игр.",
+                mode_name(self.draft_mode),
+                theme_name(self.draft_theme),
+                self.draft_player_count
+            );
+            layout.text(ui, [676.0, 804.0, 416.0, 30.0], &summary, 18.0, PALE, false);
+            layout.text(ui, [676.0, 840.0, 416.0, 28.0], "Лимит: 20 башен на игрока · На старте Ур.1", 17.0, MUTED, false);
+
+            layout.panel(ui, [1132.0, 704.0, 498.0, 190.0], CYAN);
+            if layout.button(ui, [1152.0, 742.0, 458.0, 116.0], "Начать бой", Some(UiIcon::Play), true, true).clicked() {
                 self.start_solo_match();
             }
         });
     }
 
     fn ui_lobby_browser(&mut self, ctx: &egui::Context) {
-        use crate::menu_layout::{MenuLayout, CYAN, GREEN, MUTED, PALE, PANEL};
+        use crate::menu_layout::{MenuLayout, CYAN, GREEN, MUTED, PALE};
         let mut join = None;
         let mut back = false;
         let scanning = self.scan_rx.is_some();
         let connecting = self.client_net.is_some();
         egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
-            let layout = MenuLayout::new(ui, &self.assets.lan_reference);
-            back = setup_header(&layout, ui, &self.player_name, "Поиск игры по локальной сети", &mut self.menu_fullscreen);
-            layout.fill(ui, [80.0, 175.0, 296.0, 28.0], PANEL);
-            layout.text(ui, [131.0, 175.0, 245.0, 28.0], if scanning { "Поиск доступных лобби…" } else { "Поиск завершён" }, 19.0, MUTED, false);
-            layout.radar(ui, [60.0, 225.0, 344.0, 340.0], ctx.input(|input| input.time), scanning, self.discovered_lobbies.len());
+            let layout = MenuLayout::new(ui, &self.assets.bg_sub);
+            back = setup_header(&layout, ui, &self.assets.avatar, &self.player_name, "Поиск игры по локальной сети", &mut self.menu_fullscreen);
+
+            // Left radar card
+            layout.section_panel(ui, [42.0, 114.0, 382.0, 560.0], "Локальная сеть", CYAN);
+            layout.text(
+                ui,
+                [60.0, 158.0, 346.0, 28.0],
+                if scanning { "Поиск доступных лобби…" } else { "Поиск завершён" },
+                18.5,
+                MUTED,
+                true,
+            );
+            layout.radar(ui, [62.0, 198.0, 340.0, 340.0], ctx.input(|input| input.time), scanning, self.discovered_lobbies.len());
             if scanning {
                 ctx.request_repaint_after(Duration::from_millis(16));
             }
-            layout.fill(ui, [125.0, 570.0, 251.0, 55.0], PANEL);
-            layout.text(ui, [128.0, 572.0, 246.0, 25.0], if scanning { "Сканирование сети…" } else { "Локальная сеть" }, 20.0, PALE, false);
-            layout.text(ui, [128.0, 600.0, 246.0, 22.0], &format!("Найдено комнат: {}", self.discovered_lobbies.len()), 17.0, MUTED, false);
+            layout.panel(ui, [62.0, 552.0, 342.0, 102.0], BORDER_STRONG);
+            layout.text(ui, [80.0, 566.0, 306.0, 28.0], if scanning { "Сканирование сети…" } else { "Локальная сеть" }, 20.0, PALE, true);
+            layout.text(ui, [80.0, 602.0, 306.0, 26.0], &format!("Найдено комнат: {}", self.discovered_lobbies.len()), 18.0, CYAN, true);
 
-            layout.fill(ui, [451.0, 203.0, 1177.0, 425.0], PANEL);
+            // Right table card
+            layout.section_panel(ui, [444.0, 114.0, 1186.0, 560.0], "Доступные комнаты (UDP 41234–41238)", CYAN);
             let columns = [
-                (470.0, 249.0, "Название лобби"),
-                (727.0, 216.0, "Режим"),
-                (950.0, 285.0, "Карта"),
-                (1242.0, 112.0, "Игроки"),
-                (1360.0, 152.0, "Статус"),
-                (1517.0, 100.0, "Пинг"),
+                (464.0, 249.0, "Название лобби"),
+                (721.0, 216.0, "Режим"),
+                (944.0, 285.0, "Карта"),
+                (1236.0, 112.0, "Игроки"),
+                (1354.0, 152.0, "Статус"),
+                (1511.0, 100.0, "Пинг"),
             ];
+            layout.fill(ui, [454.0, 162.0, 1166.0, 44.0], Color32::from_rgba_unmultiplied(15, 34, 56, 235));
             for (x, width, title) in columns {
-                layout.text(ui, [x, 207.0, width, 42.0], title, 20.0, PALE, x >= 1242.0);
+                layout.text(ui, [x, 164.0, width, 40.0], title, 19.5, PALE, x >= 1236.0);
             }
             let entries = self.discovered_lobbies.as_slice();
             if entries.is_empty() {
-                layout.text(ui, [460.0, 368.0, 1151.0, 40.0], if scanning { "Ищем комнаты…" } else { "Комнаты не найдены" }, 27.0, MUTED, true);
+                let empty_title = if scanning { "Ищем комнаты…" } else { "Лобби не найдено — нажмите Обновить" };
+                layout.text(ui, [460.0, 346.0, 1150.0, 44.0], empty_title, 26.0, MUTED, true);
                 if !scanning {
-                    layout.text(ui, [460.0, 414.0, 1151.0, 36.0], "Проверьте подключение к локальной сети или введите IP комнаты.", 19.0, MUTED, true);
+                    layout.text(ui, [460.0, 398.0, 1150.0, 36.0], "Проверьте подключение к локальной сети или введите IP комнаты вручную.", 19.0, MUTED, true);
                 }
             } else {
-                ui.allocate_ui_at_rect(layout.rect([456.0, 254.0, 1168.0, 371.0]), |ui| {
-                    egui::ScrollArea::vertical().id_source("lan_results").max_height(371.0 * layout.scale).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 3.0 * layout.scale;
+                ui.allocate_ui_at_rect(layout.rect([454.0, 214.0, 1166.0, 444.0]), |ui| {
+                    egui::ScrollArea::vertical().id_source("lan_results").max_height(444.0 * layout.scale).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0 * layout.scale;
                         for entry in entries {
                             let key = (entry.addr_ip.clone(), entry.info.tcp_port);
                             let selected = self.selected_lobby.as_ref() == Some(&key);
-                            let (row, response) = ui.allocate_exact_size(vec2(1156.0, 69.0) * layout.scale, egui::Sense::click());
+                            let (row, response) = ui.allocate_exact_size(vec2(1154.0, 68.0) * layout.scale, egui::Sense::click());
                             if response.clicked() {
                                 self.selected_lobby = Some(key);
                             }
@@ -1275,9 +1352,10 @@ impl BastionApp {
                 });
             }
 
-            layout.fill(ui, [512.0, 737.0, 525.0, 60.0], PANEL);
-            let input = layout.edit(ui, [520.0, 743.0, 412.0, 48.0], &mut self.manual_ip, "192.168.1.10:41235", 100);
-            let direct = layout.button(ui, [956.0, 741.0, 74.0, 49.0], "›", None, false, !connecting && !self.manual_ip.trim().is_empty());
+            // Bottom bar: Direct IP connect + Refresh + Join
+            layout.section_panel(ui, [444.0, 694.0, 610.0, 124.0], "Прямое подключение по IP", BORDER_STRONG);
+            let input = layout.edit(ui, [462.0, 748.0, 488.0, 50.0], &mut self.manual_ip, "192.168.1.10:41235", 100);
+            let direct = layout.button(ui, [962.0, 748.0, 74.0, 50.0], "›", None, false, !connecting && !self.manual_ip.trim().is_empty());
             if !connecting && (direct.clicked() || (input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))) {
                 let address = self.manual_ip.trim();
                 if !address.is_empty() {
@@ -1292,20 +1370,27 @@ impl BastionApp {
                     });
                 }
             }
-            if layout.button(ui, [1073.0, 710.0, 225.0, 79.0], "Обновить", Some(UiIcon::Search), false, !scanning && !connecting).clicked() {
+
+            layout.panel(ui, [1072.0, 694.0, 558.0, 124.0], CYAN);
+            if layout.button(ui, [1092.0, 714.0, 224.0, 84.0], "Обновить", Some(UiIcon::Search), false, !scanning && !connecting).clicked() {
                 self.scan_rx = Some(spawn_lan_scan());
             }
             let selected = self.selected_lobby.as_ref().and_then(|key| entries.iter().find(|entry| entry.addr_ip == key.0 && entry.info.tcp_port == key.1));
             let open = selected.filter(|entry| !entry.info.in_match && entry.info.player_count < entry.info.max_players);
-            if layout.button(ui, [1328.0, 710.0, 292.0, 79.0], "Подключиться", Some(UiIcon::Play), true, open.is_some() && !connecting).clicked() {
+            if layout.button(ui, [1330.0, 714.0, 282.0, 84.0], "Подключиться", Some(UiIcon::Play), true, open.is_some() && !connecting).clicked() {
                 if let Some(entry) = open {
                     join = Some(format!("{}:{}", entry.addr_ip, entry.info.tcp_port));
                 }
             }
+
+            // Bottom footer status
+            layout.panel(ui, [42.0, 848.0, 1588.0, 58.0], BORDER_STRONG);
             if let Some((message, error)) = &self.status_msg {
-                layout.fill(ui, [85.0, 871.0, 765.0, 42.0], PANEL);
-                layout.text(ui, [94.0, 873.0, 745.0, 38.0], message, 18.0, if *error { ACCENT_RED } else { PALE }, false);
+                layout.text(ui, [64.0, 856.0, 1020.0, 42.0], message, 19.0, if *error { ACCENT_RED } else { PALE }, false);
+            } else {
+                layout.text(ui, [64.0, 856.0, 1020.0, 42.0], "Убедитесь, что все участники находятся в одной локальной сети.", 18.0, MUTED, false);
             }
+            layout.text(ui, [1110.0, 856.0, 500.0, 42.0], "Bastion Clash  •  LAN 2–10 игроков", 18.0, MUTED, true);
         });
         if back {
             self.cleanup_network();
@@ -1317,7 +1402,7 @@ impl BastionApp {
     }
 
     fn ui_host_lobby(&mut self, ctx: &egui::Context) {
-        use crate::menu_layout::{MenuLayout, GREEN, MUTED, PALE, PANEL};
+        use crate::menu_layout::{MenuLayout, CYAN, GREEN, MUTED, PALE};
         let mut launch = false;
         let mut leave = false;
         let mut add_bot = false;
@@ -1327,90 +1412,111 @@ impl BastionApp {
         let address = format!("{}:{}", net.local_ip, net.tcp_port);
         let Some(lobby) = &mut self.lobby_state else { return; };
         egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
-            let layout = MenuLayout::new(ui, &self.assets.host_reference);
+            let layout = MenuLayout::new(ui, &self.assets.bg_sub);
             let title = format!("Лобби · {}", lobby.lobby_name);
-            leave = setup_header(&layout, ui, &self.player_name, &title, &mut self.menu_fullscreen);
-            layout.fill(ui, [26.0, 172.0, 929.0, 154.0], PANEL);
-            for (x, y, name) in [(39.0, 180.0, "Название комнаты"), (39.0, 230.0, "Режим"), (39.0, 280.0, "Карта"), (519.0, 180.0, "Визуальная тема"), (519.0, 230.0, "Стартовое золото"), (519.0, 280.0, "Здоровье базы")] {
+            leave = setup_header(&layout, ui, &self.assets.avatar, &self.player_name, &title, &mut self.menu_fullscreen);
+
+            // Top-left: Room settings
+            layout.section_panel(ui, [30.0, 108.0, 934.0, 218.0], "Настройки комнаты", CYAN);
+            for (x, y, name) in [
+                (48.0, 158.0, "Название комнаты"),
+                (48.0, 210.0, "Режим"),
+                (48.0, 262.0, "Карта"),
+                (524.0, 158.0, "Визуальная тема"),
+                (524.0, 210.0, "Стартовое золото"),
+                (524.0, 262.0, "Здоровье базы"),
+            ] {
                 layout.text(ui, [x, y, 175.0, 38.0], name, 19.0, PALE, false);
             }
-            changed |= layout.edit(ui, [217.0, 180.0, 265.0, 38.0], &mut lobby.lobby_name, "Название комнаты", 24).changed();
+            changed |= layout.edit(ui, [224.0, 158.0, 268.0, 38.0], &mut lobby.lobby_name, "Название комнаты", 24).changed();
             let index = GameMode::ALL.iter().position(|value| *value == lobby.mode).unwrap_or(0);
-            let step = layout.step(ui, [217.0, 230.0, 265.0, 38.0], mode_name(lobby.mode), true, true);
+            let step = layout.step(ui, [224.0, 210.0, 268.0, 38.0], mode_name(lobby.mode), true, true);
             lobby.mode = rotate(&GameMode::ALL, index, step);
             changed |= step != 0;
             let index = MapLayout::ALL.iter().position(|value| *value == lobby.layout).unwrap_or(0);
             let variable_map = lobby.mode != GameMode::TugOfWar;
-            let step = layout.step(ui, [217.0, 280.0, 265.0, 38.0], map_name(lobby.mode, lobby.layout), variable_map, variable_map);
+            let step = layout.step(ui, [224.0, 262.0, 268.0, 38.0], map_name(lobby.mode, lobby.layout), variable_map, variable_map);
             lobby.layout = rotate(&MapLayout::ALL, index, step);
             changed |= step != 0;
             let index = VisualTheme::ALL.iter().position(|value| *value == lobby.theme).unwrap_or(0);
-            let step = layout.step(ui, [696.0, 180.0, 238.0, 38.0], theme_name(lobby.theme), true, true);
+            let step = layout.step(ui, [702.0, 158.0, 242.0, 38.0], theme_name(lobby.theme), true, true);
             lobby.theme = rotate(&VisualTheme::ALL, index, step);
             changed |= step != 0;
-            changed |= starting_gold(&layout, ui, [696.0, 230.0, 238.0, 38.0], &mut lobby.starting_gold);
-            changed |= base_hp(&layout, ui, [696.0, 280.0, 238.0, 38.0], lobby.mode, &mut lobby.starting_hp);
+            changed |= starting_gold(&layout, ui, [702.0, 210.0, 242.0, 38.0], &mut lobby.starting_gold);
+            changed |= base_hp(&layout, ui, [702.0, 262.0, 242.0, 38.0], lobby.mode, &mut lobby.starting_hp);
 
-            layout.fill(ui, [76.0, 355.0, 806.0, 36.0], PANEL);
-            layout.text(ui, [80.0, 357.0, 790.0, 32.0], &format!("Участники ({} / {})", lobby.players.len(), MAX_PLAYERS), 25.0, PALE, false);
-            layout.fill(ui, [28.0, 428.0, 923.0, 235.0], PANEL);
-            ui.allocate_ui_at_rect(layout.rect([29.0, 430.0, 918.0, 231.0]), |ui| {
-                egui::ScrollArea::vertical().id_source("host_players").max_height(231.0 * layout.scale).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = layout.scale;
+            // Mid-left: Participants table + real actions
+            layout.section_panel(ui, [30.0, 342.0, 934.0, 376.0], &format!("Участники ({} / {})", lobby.players.len(), MAX_PLAYERS), CYAN);
+            layout.fill(ui, [40.0, 390.0, 914.0, 34.0], Color32::from_rgba_unmultiplied(15, 34, 56, 235));
+            layout.text(ui, [90.0, 391.0, 290.0, 32.0], "Игрок", 17.5, MUTED, false);
+            layout.text(ui, [392.0, 391.0, 170.0, 32.0], "Готовность", 17.5, MUTED, false);
+            layout.text(ui, [576.0, 391.0, 96.0, 32.0], "Команда", 17.5, MUTED, true);
+            layout.text(ui, [712.0, 391.0, 100.0, 32.0], "Пинг", 17.5, MUTED, true);
+            layout.text(ui, [844.0, 391.0, 92.0, 32.0], "Действие", 17.5, MUTED, true);
+
+            ui.allocate_ui_at_rect(layout.rect([40.0, 428.0, 914.0, 224.0]), |ui| {
+                egui::ScrollArea::vertical().id_source("host_players").max_height(224.0 * layout.scale).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0 * layout.scale;
                     for (slot, player) in lobby.players.iter().enumerate() {
-                        let (row, _) = ui.allocate_exact_size(vec2(902.0, 38.0) * layout.scale, egui::Sense::hover());
+                        let (row, _) = ui.allocate_exact_size(vec2(900.0, 38.0) * layout.scale, egui::Sense::hover());
                         ui.painter().rect_filled(row, 3.0, if player.is_host { Color32::from_rgb(13, 53, 80) } else { Color32::from_rgb(12, 34, 56) });
                         let local_y = (row.top() - layout.rect([0.0, 0.0, 0.0, 0.0]).top()) / layout.scale;
                         let role = if player.is_bot { UiIcon::Bot } else if player.is_host { UiIcon::Crown } else { UiIcon::Users };
-                        draw_icon(ui.painter(), layout.rect([38.0, local_y, 37.0, 38.0]).center(), 23.0 * layout.scale, role, if player.is_host { ACCENT_GOLD } else { PALE });
-                        layout.text(ui, [86.0, local_y, 295.0, 38.0], &player.name, 20.0, PALE, false);
-                        layout.text(ui, [389.0, local_y, 172.0, 38.0], if player.ready { "✓ Готов" } else { "Не готов" }, 18.0, if player.ready { GREEN } else { MUTED }, false);
+                        draw_icon(ui.painter(), layout.rect([48.0, local_y, 34.0, 38.0]).center(), 22.0 * layout.scale, role, if player.is_host { ACCENT_GOLD } else { PALE });
+                        layout.text(ui, [90.0, local_y, 292.0, 38.0], &player.name, 19.5, PALE, false);
+                        layout.text(ui, [392.0, local_y, 170.0, 38.0], if player.ready { "✓ Готов" } else { "Не готов" }, 18.0, if player.ready { GREEN } else { MUTED }, false);
                         let team = if lobby.mode == GameMode::TugOfWar { if PlayerId(slot as u8).tug_side() == 0 { "1" } else { "2" } } else { "—" };
-                        layout.text(ui, [575.0, local_y, 90.0, 38.0], team, 18.0, PALE, true);
+                        layout.text(ui, [576.0, local_y, 96.0, 38.0], team, 18.0, PALE, true);
                         let ping = if player.is_host { Some(0) } else {
                             self.host_slot_clients.get(slot).copied().flatten().and_then(|id| self.lobby_ping_ms.get(&id)).copied()
                         };
-                        draw_signal(ui, layout.rect([709.0, local_y, 101.0, 38.0]), layout.scale, ping);
-                        if slot > 0 && layout.button(ui, [854.0, local_y + 3.0, 73.0, 32.0], "Убрать", None, false, true).clicked() {
+                        draw_signal(ui, layout.rect([712.0, local_y, 100.0, 38.0]), layout.scale, ping);
+                        if slot > 0 && layout.button(ui, [848.0, local_y + 3.0, 82.0, 32.0], "Убрать", None, false, true).clicked() {
                             remove_slot = Some(slot);
                         }
                     }
                 });
             });
 
-            layout.fill(ui, [36.0, 671.0, 914.0, 55.0], PANEL);
-            if layout.button(ui, [39.0, 672.0, 249.0, 47.0], "Пригласить друзей", Some(UiIcon::Users), false, true).clicked() {
+            add_bot = layout.button(ui, [44.0, 660.0, 240.0, 44.0], "Добавить бота", Some(UiIcon::Bot), false, lobby.players.len() < MAX_PLAYERS).clicked();
+            bot_difficulty(&layout, ui, [302.0, 660.0, 248.0, 44.0], &mut self.draft_difficulty, true);
+            if layout.button(ui, [568.0, 660.0, 210.0, 44.0], "Копировать IP", Some(UiIcon::Users), false, true).clicked() {
                 ui.output_mut(|output| output.copied_text = address.clone());
                 self.toast_msg = Some(("Адрес комнаты скопирован".to_string(), 3.0));
             }
-            add_bot = layout.button(ui, [315.0, 672.0, 242.0, 47.0], "Добавить бота", Some(UiIcon::Bot), false, lobby.players.len() < MAX_PLAYERS).clicked();
-            bot_difficulty(&layout, ui, [600.0, 672.0, 249.0, 47.0], &mut self.draft_difficulty, true);
-            layout.fill(ui, [1005.0, 254.0, 636.0, 461.0], PANEL);
-            ui.allocate_ui_at_rect(layout.rect([1018.0, 268.0, 605.0, 375.0]), |ui| {
-                egui::ScrollArea::vertical().id_source("host_chat").max_height(375.0 * layout.scale).stick_to_bottom(true).show(ui, |ui| {
+            layout.text(ui, [788.0, 660.0, 162.0, 44.0], &address, 16.5, MUTED, true);
+
+            // Right column: Chat
+            layout.section_panel(ui, [984.0, 108.0, 658.0, 610.0], "Чат комнаты", CYAN);
+            ui.allocate_ui_at_rect(layout.rect([1004.0, 158.0, 618.0, 480.0]), |ui| {
+                egui::ScrollArea::vertical().id_source("host_chat").max_height(480.0 * layout.scale).stick_to_bottom(true).show(ui, |ui| {
                     for message in &lobby.chat {
-                        ui.label(RichText::new(message).size(20.0 * layout.scale).color(PALE));
+                        ui.label(RichText::new(message).size(19.5 * layout.scale).color(PALE));
                     }
                 });
             });
-            let response = layout.edit(ui, [1013.0, 662.0, 562.0, 45.0], &mut self.chat_input, "Введите сообщение…", 300);
-            if (layout.button(ui, [1586.0, 662.0, 49.0, 45.0], "›", None, false, !self.chat_input.trim().is_empty()).clicked()
+            let response = layout.edit(ui, [1002.0, 652.0, 560.0, 48.0], &mut self.chat_input, "Введите сообщение…", 300);
+            if (layout.button(ui, [1572.0, 652.0, 54.0, 48.0], "›", None, false, !self.chat_input.trim().is_empty()).clicked()
                 || response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) && !self.chat_input.trim().is_empty() {
                 let name = lobby.players.first().map(|player| player.name.as_str()).unwrap_or("Хост");
                 lobby.chat.push(format!("{}: {}", name, self.chat_input.trim()));
                 self.chat_input.clear();
                 changed = true;
             }
-            layout.fill(ui, [35.0, 799.0, 685.0, 105.0], PANEL);
-            draw_route_preview(&layout, ui, [39.0, 802.0, 248.0, 94.0], lobby.mode, lobby.theme, lobby.layout);
-            layout.text(ui, [311.0, 802.0, 401.0, 27.0], &format!("Режим   {}", mode_name(lobby.mode)), 20.0, PALE, false);
-            layout.text(ui, [311.0, 833.0, 401.0, 26.0], &format!("Карта    {}", map_name(lobby.mode, lobby.layout)), 20.0, PALE, false);
+
+            // Bottom row: Match info + Launch + Leave
+            layout.section_panel(ui, [30.0, 738.0, 722.0, 172.0], "Информация о матче", BORDER_STRONG);
+            draw_route_preview(&layout, ui, [48.0, 788.0, 248.0, 106.0], lobby.mode, lobby.theme, lobby.layout);
+            layout.text(ui, [316.0, 790.0, 416.0, 30.0], &format!("Режим:   {}", mode_name(lobby.mode)), 19.5, PALE, false);
+            layout.text(ui, [316.0, 824.0, 416.0, 30.0], &format!("Карта:   {}  ·  {}", map_name(lobby.mode, lobby.layout), theme_name(lobby.theme)), 19.5, PALE, false);
             let address_label = self.toast_msg.as_ref().map(|(message, _)| message.as_str()).unwrap_or(&address);
-            layout.text(ui, [311.0, 865.0, 401.0, 26.0], address_label, 19.0, MUTED, false);
-            layout.fill(ui, [775.0, 768.0, 549.0, 139.0], PANEL);
-            launch = layout.button(ui, [783.0, 777.0, 533.0, 117.0], "Запустить матч", Some(UiIcon::Play), true, lobby.players.len() >= 2)
+            layout.text(ui, [316.0, 858.0, 416.0, 30.0], &format!("Адрес:   {address_label}"), 18.5, CYAN, false);
+
+            layout.panel(ui, [772.0, 738.0, 558.0, 172.0], CYAN);
+            launch = layout.button(ui, [790.0, 764.0, 522.0, 120.0], "Запустить матч", Some(UiIcon::Play), true, lobby.players.len() >= 2)
                 .on_hover_text(if lobby.players.len() < 2 { "Добавьте бота или дождитесь второго участника" } else if lobby.players.iter().all(|player| player.ready) { "Начать игру" } else { "Некоторые участники ещё не готовы" }).clicked();
-            leave |= layout.button(ui, [1364.0, 790.0, 279.0, 89.0], "Покинуть лобби", Some(UiIcon::Exit), false, true).clicked();
+            layout.panel(ui, [1350.0, 738.0, 292.0, 172.0], BORDER_STRONG);
+            leave |= layout.button(ui, [1362.0, 785.0, 268.0, 78.0], "Покинуть лобби", Some(UiIcon::Exit), false, true).clicked();
         });
 
         if leave {
@@ -1456,6 +1562,7 @@ impl BastionApp {
         if launch { self.launch_lan_match(); }
     }
     fn ui_guest_lobby(&mut self, ctx: &egui::Context) {
+        use crate::menu_layout::{MenuLayout, CYAN, GREEN, MUTED, PALE};
         let mut leave_clicked = false;
         let mut ready_toggle: Option<bool> = None;
         let mut chat_to_send: Option<String> = None;
@@ -1470,167 +1577,87 @@ impl BastionApp {
             .map(|p| p.ready)
             .unwrap_or(false);
 
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none().inner_margin(20.0))
-            .show(ctx, |ui| {
-                draw_app_backdrop(ui.painter(), ctx.screen_rect());
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.vertical_centered(|ui| {
-                            ui.set_max_width(980.0);
-                            tactical_card(ui, ACCENT_BLUE, true, 12.0, |ui| {
-                                ui.horizontal(|ui| {
-                                    if tactical_button(
-                                        ui,
-                                        "Выйти",
-                                        ACCENT_RED,
-                                        Vec2::new(104.0, 34.0),
-                                        true,
-                                        Some(UiIcon::Exit),
-                                        None,
-                                    )
-                                    .clicked()
-                                    {
-                                        leave_clicked = true;
-                                    }
-                                    ui.add_space(12.0);
-                                    ui_vector_icon(ui, 22.0, UiIcon::Users, ACCENT_BLUE);
-                                    ui.label(
-                                        RichText::new(format!("ЛОББИ: {}", lobby.lobby_name))
-                                            .size(20.0)
-                                            .strong()
-                                            .color(TEXT_PRIMARY),
-                                    );
-                                });
-                            });
-                            ui.add_space(12.0);
+        egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
+            let layout = MenuLayout::new(ui, &self.assets.bg_sub);
+            let title = format!("Лобби · {}", lobby.lobby_name);
+            leave_clicked = setup_header(&layout, ui, &self.assets.avatar, &self.player_name, &title, &mut self.menu_fullscreen);
 
-                            self.draft_mode = lobby.mode;
-                            self.draft_theme = lobby.theme;
-                            self.draft_layout = lobby.layout;
-                            self.ui_mode_and_theme_picker(ui, false);
+            // Top-left: Read-only Room Settings summary
+            layout.section_panel(ui, [30.0, 108.0, 934.0, 180.0], "Настройки комнаты (хост)", CYAN);
+            let hp_val = if lobby.mode == GameMode::TugOfWar { lobby.starting_hp * 50 } else { lobby.starting_hp };
+            for (x, y, label, value) in [
+                (50.0, 160.0, "Режим:", mode_name(lobby.mode).to_string()),
+                (50.0, 200.0, "Карта:", map_name(lobby.mode, lobby.layout).to_string()),
+                (50.0, 240.0, "Тема:", theme_name(lobby.theme).to_string()),
+                (510.0, 160.0, "Стартовое золото:", format!("{} зол.", lobby.starting_gold)),
+                (510.0, 200.0, "Здоровье базы:", format!("{}", hp_val)),
+                (510.0, 240.0, "Лимит башен:", format!("{} на игрока", MAX_TOWERS_PER_PLAYER)),
+            ] {
+                layout.text(ui, [x, y, 180.0, 32.0], label, 18.5, MUTED, false);
+                layout.text(ui, [x + 185.0, y, 260.0, 32.0], &value, 19.5, PALE, false);
+            }
 
-                            ui.add_space(10.0);
-                            ui.columns(2, |cols| {
-                                tactical_card(&mut cols[0], ACCENT_BLUE, false, 12.0, |ui| {
-                                    ui.set_min_height(180.0);
-                                    draw_section_title(
-                                        ui,
-                                        &format!("УЧАСТНИКИ ({}/{})", lobby.players.len(), lobby.max_players),
-                                        ACCENT_BLUE,
-                                        13.0,
-                                    );
-                                    ui.separator();
-                                    egui::ScrollArea::vertical()
-                                        .max_height(114.0)
-                                        .show(ui, |ui| {
-                                            for (idx, p) in lobby.players.iter().enumerate() {
-                                                let col = PlayerId(idx as u8).color();
-                                                let is_me = idx == my_slot;
-                                                let role = if p.is_host {
-                                                    "Хост"
-                                                } else if p.is_bot {
-                                                    "ИИ"
-                                                } else if is_me {
-                                                    "ВЫ"
-                                                } else {
-                                                    "LAN"
-                                                };
-                                                ui.horizontal(|ui| {
-                                                    ui_vector_icon(
-                                                        ui,
-                                                        14.0,
-                                                        if p.is_bot { UiIcon::Bot } else { UiIcon::Users },
-                                                        col,
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(format!(
-                                                            "{}. {} ({})",
-                                                            idx + 1,
-                                                            p.name,
-                                                            role
-                                                        ))
-                                                        .color(col)
-                                                        .strong(),
-                                                    );
-                                                    draw_pill_badge(
-                                                        ui,
-                                                        if p.ready { "Готов" } else { "Не готов" },
-                                                        if p.ready { ACCENT_GREEN } else { ACCENT_GOLD },
-                                                        BG_INSET,
-                                                        BORDER_SUBTLE,
-                                                        10.5,
-                                                    );
-                                                });
-                                            }
-                                        });
-                                    ui.add_space(4.0);
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "Стартовое золото: {}  •  HP базы: {}",
-                                            lobby.starting_gold,
-                                            if lobby.mode == GameMode::TugOfWar { lobby.starting_hp * 50 } else { lobby.starting_hp }
-                                        ))
-                                        .size(12.5)
-                                        .color(TEXT_SECONDARY),
-                                    );
-                                });
+            // Mid-left: Participants table
+            layout.section_panel(ui, [30.0, 304.0, 934.0, 414.0], &format!("Участники ({} / {})", lobby.players.len(), lobby.max_players), CYAN);
+            layout.fill(ui, [40.0, 352.0, 914.0, 34.0], Color32::from_rgba_unmultiplied(15, 34, 56, 235));
+            layout.text(ui, [90.0, 353.0, 310.0, 32.0], "Игрок", 17.5, MUTED, false);
+            layout.text(ui, [410.0, 353.0, 150.0, 32.0], "Роль", 17.5, MUTED, false);
+            layout.text(ui, [576.0, 353.0, 110.0, 32.0], "Команда", 17.5, MUTED, true);
+            layout.text(ui, [710.0, 353.0, 220.0, 32.0], "Готовность", 17.5, MUTED, false);
 
-                                tactical_card(&mut cols[1], ACCENT_TEAL, false, 12.0, |ui| {
-                                    ui.set_min_height(180.0);
-                                    draw_section_title(ui, "ЧАТ ЛОББИ", ACCENT_TEAL, 13.0);
-                                    ui.separator();
-                                    egui::ScrollArea::vertical()
-                                        .max_height(110.0)
-                                        .stick_to_bottom(true)
-                                        .show(ui, |ui| {
-                                            for line in &lobby.chat {
-                                                ui.label(RichText::new(line).size(12.5).color(TEXT_PRIMARY));
-                                            }
-                                        });
-                                    ui.horizontal(|ui| {
-                                        let resp = ui.add(
-                                            egui::TextEdit::singleline(&mut self.chat_input)
-                                                .desired_width(300.0)
-                                                .hint_text("Написать в комнату..."),
-                                        );
-                                        let enter = resp.lost_focus()
-                                            && ui.input(|i| i.key_pressed(Key::Enter));
-                                        if (ui.button("Отпр.").clicked() || enter)
-                                            && !self.chat_input.trim().is_empty()
-                                        {
-                                            chat_to_send = Some(self.chat_input.trim().to_string());
-                                            self.chat_input.clear();
-                                        }
-                                    });
-                                });
-                            });
-
-                            ui.add_space(14.0);
-                            let next_ready = !my_ready;
-                            let btn_label = if my_ready {
-                                "ВЫ ГОТОВЫ (ОЖИДАНИЕ ХОСТА)"
-                            } else {
-                                "ПОДТВЕРДИТЬ ГОТОВНОСТЬ"
-                            };
-                            let btn_col = if my_ready { ACCENT_GREEN } else { ACCENT_BLUE };
-                            if tactical_button(
-                                ui,
-                                btn_label,
-                                btn_col,
-                                Vec2::new(360.0, 48.0),
-                                true,
-                                Some(if my_ready { UiIcon::Check } else { UiIcon::Play }),
-                                None,
-                            )
-                            .clicked()
-                            {
-                                ready_toggle = Some(next_ready);
-                            }
-                        });
-                    });
+            ui.allocate_ui_at_rect(layout.rect([40.0, 392.0, 914.0, 310.0]), |ui| {
+                egui::ScrollArea::vertical().id_source("guest_players").max_height(310.0 * layout.scale).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0 * layout.scale;
+                    for (idx, p) in lobby.players.iter().enumerate() {
+                        let is_me = idx == my_slot;
+                        let (row, _) = ui.allocate_exact_size(vec2(900.0, 38.0) * layout.scale, egui::Sense::hover());
+                        ui.painter().rect_filled(row, 3.0, if is_me { Color32::from_rgb(13, 61, 93) } else { Color32::from_rgb(12, 34, 56) });
+                        let local_y = (row.top() - layout.rect([0.0, 0.0, 0.0, 0.0]).top()) / layout.scale;
+                        let icon = if p.is_bot { UiIcon::Bot } else if p.is_host { UiIcon::Crown } else { UiIcon::Users };
+                        draw_icon(ui.painter(), layout.rect([48.0, local_y, 34.0, 38.0]).center(), 22.0 * layout.scale, icon, if p.is_host { ACCENT_GOLD } else { PALE });
+                        layout.text(ui, [90.0, local_y, 310.0, 38.0], &p.name, 19.5, if is_me { CYAN } else { PALE }, false);
+                        let role = if p.is_host { "Хост" } else if p.is_bot { "ИИ-бот" } else if is_me { "Вы" } else { "LAN" };
+                        layout.text(ui, [410.0, local_y, 150.0, 38.0], role, 18.0, MUTED, false);
+                        let team = if lobby.mode == GameMode::TugOfWar { if PlayerId(idx as u8).tug_side() == 0 { "1" } else { "2" } } else { "—" };
+                        layout.text(ui, [576.0, local_y, 110.0, 38.0], team, 18.0, PALE, true);
+                        layout.text(ui, [710.0, local_y, 220.0, 38.0], if p.ready { "✓ Готов" } else { "Ожидание" }, 18.0, if p.ready { GREEN } else { ACCENT_GOLD }, false);
+                    }
+                });
             });
+
+            // Right: Lobby chat
+            layout.section_panel(ui, [984.0, 108.0, 658.0, 610.0], "Чат лобби", CYAN);
+            ui.allocate_ui_at_rect(layout.rect([1004.0, 158.0, 618.0, 480.0]), |ui| {
+                egui::ScrollArea::vertical().id_source("guest_chat").max_height(480.0 * layout.scale).stick_to_bottom(true).show(ui, |ui| {
+                    for line in &lobby.chat {
+                        ui.label(RichText::new(line).size(19.5 * layout.scale).color(PALE));
+                    }
+                });
+            });
+            let resp = layout.edit(ui, [1002.0, 652.0, 560.0, 48.0], &mut self.chat_input, "Написать в комнату…", 300);
+            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if (layout.button(ui, [1572.0, 652.0, 54.0, 48.0], "›", None, false, !self.chat_input.trim().is_empty()).clicked() || enter)
+                && !self.chat_input.trim().is_empty()
+            {
+                chat_to_send = Some(self.chat_input.trim().to_string());
+                self.chat_input.clear();
+            }
+
+            // Bottom: Match info + Ready button + Leave
+            layout.section_panel(ui, [30.0, 738.0, 722.0, 172.0], "Информация о матче", BORDER_STRONG);
+            draw_route_preview(&layout, ui, [48.0, 788.0, 248.0, 106.0], lobby.mode, lobby.theme, lobby.layout);
+            layout.text(ui, [316.0, 796.0, 416.0, 30.0], &format!("Режим:   {}", mode_name(lobby.mode)), 19.5, PALE, false);
+            layout.text(ui, [316.0, 832.0, 416.0, 30.0], &format!("Карта:   {}  ·  {}", map_name(lobby.mode, lobby.layout), theme_name(lobby.theme)), 19.5, PALE, false);
+            layout.text(ui, [316.0, 868.0, 416.0, 28.0], "Ожидаем запуска матча от хоста", 18.0, MUTED, false);
+
+            let btn_label = if my_ready { "Вы готовы (ожидание хоста)" } else { "Подтвердить готовность" };
+            layout.panel(ui, [772.0, 738.0, 558.0, 172.0], if my_ready { GREEN } else { CYAN });
+            if layout.button(ui, [790.0, 764.0, 522.0, 120.0], btn_label, Some(if my_ready { UiIcon::Check } else { UiIcon::Play }), !my_ready, true).clicked() {
+                ready_toggle = Some(!my_ready);
+            }
+            layout.panel(ui, [1350.0, 738.0, 292.0, 172.0], BORDER_STRONG);
+            leave_clicked |= layout.button(ui, [1362.0, 785.0, 268.0, 78.0], "Покинуть лобби", Some(UiIcon::Exit), false, true).clicked();
+        });
 
         if leave_clicked {
             self.cleanup_network();
@@ -1647,158 +1674,6 @@ impl BastionApp {
                 cnet.send(NetPacket::Chat { text: txt });
             }
         }
-    }
-
-    fn ui_mode_and_theme_picker(&mut self, ui: &mut egui::Ui, editable: bool) {
-        // 1. Режим игры (2x2 карточки с тегами)
-        tactical_card(ui, ACCENT_BLUE, false, 12.0, |ui| {
-            draw_section_title(ui, "1. РЕЖИМ ИГРЫ (4 ВАРИАНТА)", ACCENT_BLUE, 13.5);
-            ui.add_space(8.0);
-            for (r_idx, chunk) in GameMode::ALL.chunks(2).enumerate() {
-                if r_idx > 0 {
-                    ui.add_space(6.0);
-                }
-                ui.columns(2, |cols| {
-                    for (idx, mode) in chunk.iter().enumerate() {
-                        let selected = self.draft_mode == *mode;
-                        let (accent, tag) = match mode {
-                            GameMode::PvpSend => (ACCENT_BLUE, "PvP • Отправка волн"),
-                            GameMode::RaceSurvival => (ACCENT_GREEN, "Общие волны"),
-                            GameMode::TugOfWar => (ACCENT_GOLD, "Штурм 2 линий"),
-                            GameMode::ChaosRandom => (ACCENT_RED, "Случайности • −35% КД"),
-                        };
-                        let fill = if selected {
-                            Color32::from_rgb(42, 54, 74)
-                        } else {
-                            BG_INSET
-                        };
-                        let stroke = if selected {
-                            Stroke::new(2.0_f32, accent)
-                        } else {
-                            Stroke::new(1.0_f32, BORDER_SUBTLE)
-                        };
-                        let resp = egui::Frame::none()
-                            .fill(fill)
-                            .stroke(stroke)
-                            .rounding(7.0)
-                            .inner_margin(10.0)
-                            .show(&mut cols[idx], |ui| {
-                                ui.set_min_height(68.0);
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(mode.display_name().trim_start_matches("🎲 "))
-                                            .size(14.0)
-                                            .strong()
-                                            .color(TEXT_PRIMARY),
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        draw_pill_badge(
-                                            ui,
-                                            tag,
-                                            accent,
-                                            BG_PANEL,
-                                            if selected { accent } else { BORDER_SUBTLE },
-                                            10.5,
-                                        );
-                                    });
-                                });
-                                ui.add_space(4.0);
-                                ui.label(
-                                    RichText::new(mode.short_desc())
-                                        .size(12.0)
-                                        .color(TEXT_SECONDARY),
-                                );
-                            })
-                            .response;
-                        if editable && resp.interact(egui::Sense::click()).clicked() {
-                            self.draft_mode = *mode;
-                        }
-                    }
-                });
-            }
-        });
-
-        ui.add_space(10.0);
-
-        // 2. Визуальный стиль и маршрут карты
-        tactical_card(ui, ACCENT_TEAL, false, 12.0, |ui| {
-            draw_section_title(ui, "2. КАРТА, СТИЛЬ ОФОРМЛЕНИЯ И МАРШРУТ", ACCENT_TEAL, 13.5);
-            ui.add_space(8.0);
-            ui.columns(3, |cols| {
-                for (idx, theme) in VisualTheme::ALL.iter().enumerate() {
-                    let selected = self.draft_theme == *theme;
-                    let pal = theme.palette();
-                    let stroke = if selected {
-                        Stroke::new(2.2_f32, pal.p1_accent)
-                    } else {
-                        Stroke::new(1.0_f32, BORDER_SUBTLE)
-                    };
-                    let resp = egui::Frame::none()
-                        .fill(pal.board_bg)
-                        .stroke(stroke)
-                        .rounding(7.0)
-                        .inner_margin(10.0)
-                        .show(&mut cols[idx], |ui| {
-                            ui.set_min_height(142.0);
-                            draw_theme_mini_preview(&self.assets, ui, *theme);
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(theme.display_name()).size(14.0).strong().color(TEXT_PRIMARY));
-                                if selected {
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        draw_pill_badge(ui, "Выбрано", ACCENT_GREEN, BG_INSET, ACCENT_GREEN, 10.0);
-                                    });
-                                }
-                            });
-                            ui.add_space(3.0);
-                            ui.label(
-                                RichText::new(theme.short_desc())
-                                    .size(12.0)
-                                    .color(TEXT_SECONDARY),
-                            );
-                        })
-                        .response;
-                    if editable && resp.interact(egui::Sense::click()).clicked() {
-                        self.draft_theme = *theme;
-                    }
-                }
-            });
-
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Маршрут дороги:")
-                        .size(13.5)
-                        .strong()
-                        .color(TEXT_PRIMARY),
-                );
-                ui.add_space(6.0);
-                for layout in MapLayout::ALL {
-                    let selected = self.draft_layout == layout;
-                    let fill = if selected {
-                        Color32::from_rgb(44, 72, 108)
-                    } else {
-                        BG_INSET
-                    };
-                    let stroke = if selected {
-                        Stroke::new(1.6_f32, ACCENT_BLUE)
-                    } else {
-                        Stroke::new(1.0_f32, BORDER_SUBTLE)
-                    };
-                    let btn = egui::Button::new(
-                        RichText::new(layout.display_name())
-                            .size(12.5)
-                            .strong()
-                            .color(if selected { Color32::WHITE } else { TEXT_SECONDARY }),
-                    )
-                    .fill(fill)
-                    .stroke(stroke);
-                    if ui.add_enabled(editable, btn).clicked() {
-                        self.draft_layout = layout;
-                    }
-                }
-            });
-        });
     }
 
     fn ui_in_game(&mut self, ctx: &egui::Context) {
@@ -1986,96 +1861,107 @@ impl BastionApp {
 
         egui::TopBottomPanel::top("hud_top")
             .exact_height(90.0 * hud_height)
-            .frame(egui::Frame::none().fill(Color32::from_rgb(10, 19, 32)))
+            .frame(egui::Frame::none().fill(Color32::from_rgb(8, 17, 30)))
             .show(ctx, |ui| {
                 let hud = MenuLayout::strip(ui);
-                hud.panel(ui, [12.0, 7.0, 350.0, 76.0], CYAN);
-                hud.art(ui, &self.assets.menu_reference, [22.0, 12.0, 65.0, 65.0], [27.0, 16.0, 89.0, 84.0]);
-                hud.text(ui, [98.0, 13.0, 255.0, 27.0], &me.name, 23.0, PALE, false);
-                hud.text(ui, [98.0, 40.0, 255.0, 23.0], &format!("Здоровье базы   {} / {}", me.hp.max(0), me.max_hp), 18.0, MUTED, false);
+                let pct = ((me.hp.max(0) as f32 / me.max_hp.max(1) as f32) * 100.0).round() as i32;
                 let health = (me.hp as f32 / me.max_hp.max(1) as f32).clamp(0.0, 1.0);
-                hud.fill(ui, [100.0, 69.0, 229.0, 7.0], Color32::from_rgb(20, 51, 61));
-                hud.fill(ui, [100.0, 69.0, 229.0 * health, 7.0], GREEN);
+                hud.panel(ui, [12.0, 7.0, 360.0, 76.0], CYAN);
+                hud.image(ui, &self.assets.avatar, [22.0, 13.0, 64.0, 64.0], Some(CYAN));
+                hud.text(ui, [98.0, 12.0, 262.0, 27.0], &me.name, 22.0, PALE, false);
+                hud.text(ui, [98.0, 39.0, 262.0, 22.0], &format!("Здоровье базы: {pct}% ({}/{})", me.hp.max(0), me.max_hp), 16.5, MUTED, false);
+                hud.fill(ui, [98.0, 67.0, 256.0, 8.0], Color32::from_rgb(18, 46, 56));
+                hud.fill(ui, [98.0, 67.0, 256.0 * health, 8.0], if health > 0.35 { GREEN } else { ACCENT_RED });
 
-                hud.panel(ui, [374.0, 7.0, 245.0, 76.0], BORDER_STRONG);
-                draw_icon(ui.painter(), hud.rect([389.0, 21.0, 45.0, 45.0]).center(), 38.0 * hud.scale, UiIcon::Coin, pal.gold_color);
-                hud.text(ui, [449.0, 12.0, 155.0, 42.0], &format_gold(me.gold), 34.0, pal.gold_color, false);
-                hud.text(ui, [449.0, 53.0, 155.0, 23.0], "Золото", 18.0, MUTED, false);
+                hud.panel(ui, [384.0, 7.0, 238.0, 76.0], BORDER_STRONG);
+                draw_icon(ui.painter(), hud.rect([398.0, 21.0, 44.0, 44.0]).center(), 36.0 * hud.scale, UiIcon::Coin, pal.gold_color);
+                hud.text(ui, [454.0, 12.0, 156.0, 38.0], &format_gold(me.gold), 32.0, pal.gold_color, false);
+                hud.text(ui, [454.0, 50.0, 156.0, 24.0], &format!("+{} / 6 с", me.income), 17.5, MUTED, false);
 
-                hud.panel(ui, [631.0, 7.0, 354.0, 76.0], CYAN);
-                hud.text(ui, [641.0, 11.0, 334.0, 32.0], &format!("Волна {}", snap.wave), 28.0, PALE, true);
+                hud.panel(ui, [634.0, 7.0, 356.0, 76.0], CYAN);
+                draw_icon(ui.painter(), hud.rect([648.0, 14.0, 38.0, 38.0]).center(), 28.0 * hud.scale, UiIcon::Skull, PALE);
+                hud.text(ui, [688.0, 11.0, 244.0, 34.0], &format!("Волна {}", snap.wave), 27.0, PALE, true);
                 let seconds = snap.wave_timer.max(0.0).ceil() as u32;
-                hud.text(ui, [641.0, 45.0, 334.0, 35.0], &format!("{:02}:{:02}", seconds / 60, seconds % 60), 28.0, CYAN, true);
-                if (is_solo || snap.mode == GameMode::RaceSurvival) && hud.button(ui, [924.0, 46.0, 49.0, 30.0], "»", None, false, can_act)
+                hud.text(ui, [688.0, 45.0, 244.0, 32.0], &format!("{:02}:{:02}", seconds / 60, seconds % 60), 25.0, CYAN, true);
+                if (is_solo || snap.mode == GameMode::RaceSurvival) && hud.button(ui, [934.0, 22.0, 46.0, 46.0], "»", None, false, can_act)
                     .on_hover_text("Следующая волна [Пробел]").clicked()
                 {
                     pending_actions.push(PlayerAction::CallNextWave);
                 }
 
-                hud.panel(ui, [997.0, 7.0, 216.0, 76.0], BORDER_STRONG);
-                hud.text(ui, [1013.0, 12.0, 185.0, 37.0], &format!("+{} / 6 с", me.income), 27.0, ACCENT_GOLD, false);
-                hud.text(ui, [1013.0, 51.0, 185.0, 24.0], &format!("Доход через {} с", snap.income_timer.max(0.0).ceil() as u32), 17.0, MUTED, false);
+                hud.panel(ui, [1002.0, 7.0, 266.0, 76.0], BORDER_STRONG);
+                hud.text(ui, [1018.0, 12.0, 236.0, 22.0], "Доход:", 16.5, MUTED, false);
+                draw_icon(ui.painter(), hud.rect([1018.0, 39.0, 28.0, 28.0]).center(), 24.0 * hud.scale, UiIcon::Coin, ACCENT_GOLD);
+                hud.text(ui, [1052.0, 36.0, 204.0, 34.0], &format!("+{} · через {} с", me.income, snap.income_timer.max(0.0).ceil() as u32), 20.0, ACCENT_GOLD, false);
+
                 if snap.chaos_event != ChaosEvent::None {
-                    hud.text(ui, [1223.0, 13.0, 154.0, 35.0], snap.chaos_event.display_name(), 16.0, ACCENT_GOLD, true);
+                    hud.text(ui, [1274.0, 10.0, 180.0, 30.0], snap.chaos_event.display_name(), 15.0, ACCENT_GOLD, true);
                 }
-                if is_solo && hud.button(ui, [1291.0, 42.0, 82.0, 36.0], &format!("{solo_speed:.0}×"), None, false, true)
+                if is_solo && hud.button(ui, [1328.0, 42.0, 82.0, 34.0], &format!("{solo_speed:.0}×"), None, false, true)
                     .on_hover_text("Скорость игры").clicked()
                 {
                     toggle_speed = true;
                 }
-                if hud.button(ui, [1385.0, 16.0, 78.0, 59.0], "?", None, false, true).on_hover_text("Справка").clicked() {
+                if hud.button(ui, [1422.0, 16.0, 72.0, 58.0], "", Some(UiIcon::Help), false, true)
+                    .on_hover_text("Справка и горячие клавиши").clicked()
+                {
                     self.show_help = !self.show_help;
                 }
-                if hud.button(ui, [1474.0, 16.0, 78.0, 59.0], if is_paused { "▶" } else { "Ⅱ" }, None, false, true)
+                if hud.button(ui, [1504.0, 16.0, 72.0, 58.0], "", Some(if is_paused { UiIcon::Play } else { UiIcon::Pause }), false, true)
                     .on_hover_text("Пауза / продолжить [P]").clicked()
                 {
                     toggle_pause = true;
                 }
-                if hud.button(ui, [1563.0, 16.0, 97.0, 59.0], "Выход", None, false, true).clicked() {
+                if hud.button(ui, [1586.0, 16.0, 72.0, 58.0], "", Some(UiIcon::Exit), false, true)
+                    .on_hover_text("Выйти в меню").clicked()
+                {
                     exit_to_menu = true;
                 }
             });
 
         egui::TopBottomPanel::bottom("hud_bottom")
             .exact_height(176.0 * hud_height)
-            .frame(egui::Frame::none().fill(Color32::from_rgb(10, 19, 32)))
+            .frame(egui::Frame::none().fill(Color32::from_rgb(8, 17, 30)))
             .show(ctx, |ui| {
                 let hud = MenuLayout::strip(ui);
                 let owned = snap.towers.iter().filter(|tower| tower.owner == local_player).count();
-                hud.panel(ui, [10.0, 6.0, 386.0, 162.0], BORDER_STRONG);
-                hud.text(ui, [22.0, 13.0, 154.0, 32.0], &format!("{owned} / {MAX_TOWERS_PER_PLAYER}"), 29.0, PALE, true);
-                hud.text(ui, [22.0, 46.0, 154.0, 21.0], "Башен", 19.0, MUTED, true);
-                if hud.button(ui, [178.0, 15.0, 202.0, 53.0], "Дерево [B]", Some(UiIcon::Tech), false, true)
-                    .on_hover_text(format!("Дерево технологий · уровень {me_r_tier}/6")).clicked()
+                hud.panel(ui, [10.0, 6.0, 144.0, 162.0], BORDER_STRONG);
+                draw_icon(ui.painter(), hud.rect([42.0, 18.0, 80.0, 54.0]).center(), 46.0 * hud.scale, UiIcon::TowerEmblem, PALE);
+                hud.text(ui, [16.0, 82.0, 132.0, 36.0], &format!("{owned} / {MAX_TOWERS_PER_PLAYER}"), 28.0, PALE, true);
+                hud.text(ui, [16.0, 122.0, 132.0, 26.0], "Башен", 19.0, MUTED, true);
+
+                hud.panel(ui, [162.0, 6.0, 240.0, 162.0], BORDER_STRONG);
+                if hud.button(ui, [170.0, 14.0, 224.0, 44.0], "Дерево технологий", Some(UiIcon::Tech), false, true)
+                    .on_hover_text(format!("Дерево технологий [B] · Тир {me_r_tier}/6")).clicked()
                 {
                     self.show_research = !self.show_research;
                 }
-                hud.text(ui, [30.0, 72.0, 345.0, 24.0], "Способности командира", 19.0, ACCENT_GOLD, false);
+                hud.text(ui, [174.0, 63.0, 216.0, 22.0], "Способности командира", 16.5, ACCENT_GOLD, true);
                 for (index, ability) in AbilityKind::ALL.into_iter().enumerate() {
                     let (label, icon) = match ability {
                         AbilityKind::OrbitalStrike => ("Удар", UiIcon::Crosshair),
                         AbilityKind::CryoStorm => ("Крио", UiIcon::Frost),
-                        AbilityKind::TowerOverdrive => ("Форсаж", UiIcon::Bolt),
+                        AbilityKind::TowerOverdrive => ("Форс.", UiIcon::Bolt),
                     };
                     let cost = ability.cost(wave);
                     let cooldown = me.ability_cd[ability.index()];
-                    let title = if cooldown > 0.0 { format!("{label} {:.0}с", cooldown.ceil()) } else { label.to_string() };
+                    let title = if cooldown > 0.0 { format!("{:.0}с", cooldown.ceil()) } else { label.to_string() };
                     let enabled = can_act && me.gold >= cost && cooldown <= 0.0;
-                    if hud.button(ui, [23.0 + index as f32 * 122.0, 99.0, 113.0, 29.0], &title, Some(icon), false, enabled)
+                    if hud.button(ui, [170.0 + index as f32 * 74.0, 92.0, 70.0, 32.0], &title, Some(icon), false, enabled)
                         .on_hover_text(format!("{} [{}] · {} зол.\n{}", ability.display_name(), ability.hotkey(), cost, ability.short_desc())).clicked()
                     {
                         pending_actions.push(PlayerAction::UseAbility(ability));
                     }
                 }
                 let invest = econ_upgrade_cost(me.econ_level);
-                if hud.button(ui, [23.0, 133.0, 177.0, 28.0], &format!("Доход · {invest}"), None, false, can_act && me.gold >= invest)
+                if hud.button(ui, [170.0, 130.0, 108.0, 30.0], &format!("Дох. {invest}"), None, false, can_act && me.gold >= invest)
                     .on_hover_text("Инвестиция в доход [G]").clicked()
                 {
                     pending_actions.push(PlayerAction::UpgradeEconomy);
                 }
                 let repair = base_repair_cost(wave);
                 let hp_cap = me.max_hp + if snap.mode == GameMode::TugOfWar { 150 } else { 5 };
-                if hud.button(ui, [210.0, 133.0, 170.0, 28.0], &format!("Ремонт · {repair}"), None, false,
+                if hud.button(ui, [282.0, 130.0, 108.0, 30.0], &format!("Рем. {repair}"), None, false,
                     can_act && me.gold >= repair && me.repair_cd <= 0.0 && me.hp < hp_cap)
                     .on_hover_text("Ремонт и укрепление базы [H]").clicked()
                 {
@@ -2083,23 +1969,28 @@ impl BastionApp {
                 }
 
                 for (index, kind) in TowerKind::ALL.into_iter().enumerate() {
-                    let x = 411.0 + index as f32 * 113.0;
+                    let x = 408.0 + index as f32 * 113.0;
                     let unlocked = is_chaos_mode || kind.is_unlocked_at(me_r_tier);
                     let selected = self.selected_build == Some(kind) || self.dragging_build == Some(kind);
-                    let name = if is_chaos_mode { "Случайная башня" } else { snap.theme.tower_name(kind) };
+                    let name = if is_chaos_mode { "Случайная" } else { snap.theme.tower_name(kind) };
                     let cost = if is_chaos_mode { TowerKind::chaos_roll_cost(owned, wave) } else { kind.dynamic_build_cost(owned, wave) };
-                    let card = [x, 12.0, 106.0, 151.0];
-                    hud.panel(ui, card, if selected { CYAN } else { BORDER_STRONG });
+                    let card = [x, 10.0, 106.0, 154.0];
+                    hud.panel(ui, card, if selected { CYAN } else if unlocked { BORDER_STRONG } else { Color32::from_rgb(42, 54, 68) });
                     let response = ui.interact(hud.rect(card), ui.make_persistent_id(("build", kind)), egui::Sense::click_and_drag());
-                    let tint = if unlocked { Color32::WHITE } else { Color32::from_gray(125) };
-                    hud.sprite(ui, self.assets.tower_icon(snap.theme, kind), [x + 12.0, 22.0, 82.0, 73.0], tint);
-                    hud.text(ui, [x + 9.0, 17.0, 22.0, 19.0], kind.hotkey(), 16.0, MUTED, true);
-                    ui.allocate_ui_at_rect(hud.rect([x + 3.0, 95.0, 100.0, 34.0]), |ui| {
+                    let tint = if unlocked { Color32::WHITE } else { Color32::from_gray(110) };
+                    hud.sprite(ui, self.assets.tower_icon(snap.theme, kind), [x + 12.0, 18.0, 82.0, 74.0], tint);
+                    hud.text(ui, [x + 8.0, 15.0, 24.0, 20.0], kind.hotkey(), 16.0, MUTED, true);
+                    if !unlocked {
+                        draw_icon(ui.painter(), hud.rect([x + 76.0, 15.0, 24.0, 24.0]).center(), 18.0 * hud.scale, UiIcon::Lock, ACCENT_GOLD);
+                    }
+                    ui.allocate_ui_at_rect(hud.rect([x + 4.0, 93.0, 98.0, 34.0]), |ui| {
                         ui.vertical_centered(|ui| {
-                            ui.label(RichText::new(name).size(15.0 * hud.scale).color(PALE));
+                            ui.label(RichText::new(name).size(14.5 * hud.scale).color(if unlocked { PALE } else { MUTED }));
                         });
                     });
-                    hud.text(ui, [x + 4.0, 132.0, 98.0, 25.0], &cost.to_string(), 23.0, if unlocked && owned < MAX_TOWERS_PER_PLAYER && me.gold >= cost { ACCENT_GOLD } else { MUTED }, true);
+                    let affordable = unlocked && owned < MAX_TOWERS_PER_PLAYER && me.gold >= cost;
+                    draw_icon(ui.painter(), hud.rect([x + 14.0, 131.0, 22.0, 24.0]).center(), 17.0 * hud.scale, UiIcon::Coin, if affordable { ACCENT_GOLD } else { MUTED });
+                    hud.text(ui, [x + 34.0, 130.0, 64.0, 26.0], &cost.to_string(), 21.0, if affordable { ACCENT_GOLD } else { MUTED }, true);
                     let state = if !unlocked { format!("Требуется уровень исследований {}", kind.required_research_tier()) } else if owned >= MAX_TOWERS_PER_PLAYER { "Достигнут лимит башен".to_string() } else { "Выберите карту или перетащите башню".to_string() };
                     let response = response.on_hover_text(format!("{name} [{}] · {cost} зол.\n{state}", kind.hotkey()));
                     if response.clicked() && can_act && !unlocked {
@@ -3553,30 +3444,36 @@ impl BastionApp {
 fn setup_header(
     layout: &crate::menu_layout::MenuLayout,
     ui: &mut egui::Ui,
+    avatar: &egui::TextureHandle,
     player: &str,
     title: &str,
     fullscreen: &mut bool,
 ) -> bool {
-    use crate::menu_layout::{MUTED, PALE, PANEL};
-    layout.fill(ui, [296.0, 19.0, 195.0, 68.0], PANEL);
-    layout.text(ui, [308.0, 21.0, 176.0, 36.0], player, 23.0, PALE, false);
-    layout.text(ui, [308.0, 58.0, 176.0, 22.0], "Профиль игрока", 16.0, MUTED, false);
-    layout.fill(ui, [594.0, 17.0, 492.0, 57.0], PANEL);
-    layout.text(ui, [596.0, 18.0, 488.0, 55.0], title, 31.0, PALE, true);
-    layout.fill(ui, [1156.0, 14.0, 506.0, 56.0], PANEL);
-    layout.text(ui, [1166.0, 16.0, 353.0, 51.0], "BASTION CLASH", 21.0, MUTED, true);
-    if layout.button(ui, [1537.0, 17.0, 55.0, 49.0], if *fullscreen { "↙" } else { "↗" }, None, false, true)
+    use crate::menu_layout::{CYAN, MUTED, PALE};
+    let back = layout.button(ui, [26.0, 18.0, 152.0, 54.0], "‹  Назад", None, false, true).clicked();
+
+    layout.panel(ui, [196.0, 16.0, 326.0, 58.0], CYAN);
+    layout.image(ui, avatar, [206.0, 22.0, 46.0, 46.0], Some(CYAN));
+    layout.text(ui, [264.0, 20.0, 246.0, 28.0], player, 21.0, PALE, false);
+    layout.text(ui, [264.0, 48.0, 246.0, 20.0], "Профиль игрока", 14.5, MUTED, false);
+
+    layout.panel(ui, [542.0, 16.0, 588.0, 58.0], CYAN);
+    layout.text(ui, [554.0, 18.0, 564.0, 54.0], title, 28.0, PALE, true);
+
+    layout.panel(ui, [1150.0, 16.0, 496.0, 58.0], BORDER_STRONG);
+    layout.text(ui, [1166.0, 18.0, 344.0, 54.0], concat!("BASTION CLASH  •  v", env!("CARGO_PKG_VERSION")), 18.0, MUTED, true);
+    if layout.button(ui, [1522.0, 21.0, 50.0, 48.0], if *fullscreen { "↙" } else { "↗" }, None, false, true)
         .on_hover_text("Полноэкранный режим").clicked()
     {
         *fullscreen = !*fullscreen;
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(*fullscreen));
     }
-    if layout.button(ui, [1605.0, 17.0, 49.0, 49.0], "×", None, false, true)
+    if layout.button(ui, [1582.0, 21.0, 50.0, 48.0], "×", None, false, true)
         .on_hover_text("Выйти из игры").clicked()
     {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
     }
-    layout.button(ui, [25.0, 18.0, 160.0, 49.0], "‹  Назад", None, false, true).clicked()
+    back
 }
 
 fn rotate<T: Copy>(items: &[T], index: usize, step: isize) -> T {
@@ -3638,7 +3535,8 @@ fn draw_route_preview(layout: &crate::menu_layout::MenuLayout, ui: &egui::Ui, bo
     let rect = layout.rect(bounds);
     let palette = theme.palette();
     let painter = ui.painter().with_clip_rect(rect);
-    painter.rect_filled(rect, 2.0, palette.board_bg);
+    let bg = Color32::from_rgba_unmultiplied(palette.board_bg.r(), palette.board_bg.g(), palette.board_bg.b(), 140);
+    painter.rect_filled(rect, 2.0, bg);
     let (paths, width) = if mode == GameMode::TugOfWar {
         (vec![crate::map::tug_waypoints(0, PlayerId::P2), crate::map::tug_waypoints(1, PlayerId::P2)], 18.0)
     } else {
@@ -3749,60 +3647,4 @@ fn configure_visuals(ctx: &egui::Context) {
     visuals.widgets.hovered.rounding = 5.0.into();
     visuals.widgets.active.rounding = 5.0.into();
     ctx.set_visuals(visuals);
-}
-
-fn draw_theme_mini_preview(assets: &GameAssets, ui: &mut egui::Ui, theme: VisualTheme) {
-    let pal = theme.palette();
-    let desired = Vec2::new(ui.available_width().max(180.0), 66.0);
-    let (rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
-    let p = ui.painter_at(rect);
-
-    p.rect_filled(rect, 6.0_f32, pal.tile_even);
-    p.circle_filled(
-        egui::Pos2::new(rect.left() + rect.width() * 0.25, rect.top() + 18.0),
-        22.0,
-        Color32::from_rgba_unmultiplied(pal.tile_odd.r(), pal.tile_odd.g(), pal.tile_odd.b(), 140),
-    );
-    p.circle_filled(
-        egui::Pos2::new(rect.right() - rect.width() * 0.24, rect.bottom() - 16.0),
-        24.0,
-        Color32::from_rgba_unmultiplied(pal.tile_odd.r(), pal.tile_odd.g(), pal.tile_odd.b(), 140),
-    );
-
-    let pts = vec![
-        egui::Pos2::new(rect.left() + 6.0, rect.center().y),
-        egui::Pos2::new(rect.right() - 6.0, rect.center().y),
-    ];
-    p.add(egui::Shape::line(pts.clone(), Stroke::new(16.0_f32, pal.road_outer)));
-    p.add(egui::Shape::line(pts, Stroke::new(10.0_f32, pal.road_inner)));
-
-    let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0));
-    let span = rect.width();
-    for (idx, kind) in TowerKind::ALL.iter().enumerate() {
-        let tx = rect.left() + span * (0.10 + idx as f32 * 0.16);
-        let ty = if idx % 2 == 0 {
-            rect.top() + 17.0
-        } else {
-            rect.bottom() - 17.0
-        };
-        let t_rect = egui::Rect::from_center_size(egui::Pos2::new(tx, ty), Vec2::splat(25.0));
-        p.image(assets.tower_icon(theme, *kind).id(), t_rect, uv, Color32::WHITE);
-    }
-
-    // Unit sprites walking along the mini road
-    let u1_rect = egui::Rect::from_center_size(
-        egui::Pos2::new(rect.left() + span * 0.24, rect.center().y),
-        Vec2::splat(15.0),
-    );
-    let u2_rect = egui::Rect::from_center_size(
-        egui::Pos2::new(rect.left() + span * 0.52, rect.center().y),
-        Vec2::splat(17.0),
-    );
-    let u3_rect = egui::Rect::from_center_size(
-        egui::Pos2::new(rect.left() + span * 0.78, rect.center().y),
-        Vec2::splat(20.0),
-    );
-    p.image(assets.unit_sprite(theme, UnitKind::Scout).id(), u1_rect, uv, Color32::WHITE);
-    p.image(assets.unit_sprite(theme, UnitKind::Specter).id(), u2_rect, uv, Color32::WHITE);
-    p.image(assets.unit_sprite(theme, UnitKind::Boss).id(), u3_rect, uv, Color32::WHITE);
 }
