@@ -12,7 +12,7 @@ use crate::model::{
     DropKind, EffectKind, EnemyUnit, FloatingKind, GameMode, MapLayout, PlayerId, SimSnapshot,
     SupplyDrop, Tower, TowerKind, MAX_PLAYERS,
 };
-use crate::neon_ui::{draw_corner_brackets, draw_perimeter_comet, NEON_AMBER};
+use crate::neon_ui::NEON_AMBER;
 use crate::theme::{ThemePalette, VisualTheme};
 
 pub struct CanvasInput {
@@ -291,36 +291,9 @@ pub fn draw_battlefield(
     let rect = response.rect;
     let pal = sim.theme.palette();
 
-    // Rich animated outer backdrop with subtle neon ambient glows
+    // Clean classic matte backdrop around battlefields
     painter.rect_filled(rect, 0.0, pal.bg_outer);
-    let pulse = 0.5 + 0.5 * (input.ui_time * 1.4).sin();
-    let glow_r = rect.height() * 0.55;
     let local_col = input.local_player.color();
-    let opp_col = input
-        .target_opponent
-        .map(|id| id.color())
-        .unwrap_or(pal.p2_accent);
-
-    painter.circle_filled(
-        Pos2::new(rect.left() + rect.width() * 0.22, rect.center().y),
-        glow_r,
-        Color32::from_rgba_unmultiplied(
-            opp_col.r(),
-            opp_col.g(),
-            opp_col.b(),
-            (9.0 + (1.0 - pulse) * 9.0) as u8,
-        ),
-    );
-    painter.circle_filled(
-        Pos2::new(rect.right() - rect.width() * 0.25, rect.center().y),
-        glow_r,
-        Color32::from_rgba_unmultiplied(
-            local_col.r(),
-            local_col.g(),
-            local_col.b(),
-            (11.0 + pulse * 10.0) as u8,
-        ),
-    );
 
     let xf = ArenaTransform::from_rect(sim, rect, input.local_player);
     let hover_pos = response.hover_pos().or(input.pointer_pos);
@@ -803,42 +776,11 @@ fn draw_dual_board(
         ui_time,
     );
 
-    // Animated neon arena border
+    // Clean classic arena border
     if is_local {
-        let pulse = 0.6 + 0.4 * (ui_time * 2.8).sin();
-        painter.rect_stroke(
-            board_rect.expand(3.0),
-            9.0_f32,
-            Stroke::new(
-                4.0_f32,
-                Color32::from_rgba_unmultiplied(
-                    accent.r(),
-                    accent.g(),
-                    accent.b(),
-                    (38.0 * pulse) as u8,
-                ),
-            ),
-        );
         painter.rect_stroke(board_rect, 6.0_f32, Stroke::new(2.2_f32, accent));
-        draw_perimeter_comet(painter, board_rect, (ui_time * 0.16) % 1.0, accent);
-        draw_corner_brackets(painter, board_rect, 16.0, accent);
     } else if is_target {
-        let pulse = 0.65 + 0.35 * (ui_time * 4.0).sin();
-        painter.rect_stroke(
-            board_rect.expand(2.5),
-            7.0_f32,
-            Stroke::new(
-                3.0_f32,
-                Color32::from_rgba_unmultiplied(
-                    NEON_AMBER.r(),
-                    NEON_AMBER.g(),
-                    NEON_AMBER.b(),
-                    (75.0 * pulse) as u8,
-                ),
-            ),
-        );
-        painter.rect_stroke(board_rect, 6.0_f32, Stroke::new(2.0_f32, NEON_AMBER));
-        draw_corner_brackets(painter, board_rect, (tile * 0.45).clamp(6.0, 12.0), NEON_AMBER);
+        painter.rect_stroke(board_rect, 6.0_f32, Stroke::new(2.4_f32, NEON_AMBER));
     } else if is_hovered_opp && !p_state.eliminated {
         painter.rect_stroke(
             board_rect,
@@ -1038,23 +980,7 @@ fn draw_tug_board(
         ui_time,
     );
 
-    let accent = if local_player.tug_side() == 0 {
-        pal.p1_accent
-    } else {
-        pal.p2_accent
-    };
-    let pulse = 0.6 + 0.4 * (ui_time * 2.6).sin();
-    painter.rect_stroke(
-        board_rect.expand(3.0),
-        9.0_f32,
-        Stroke::new(
-            3.5_f32,
-            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), (32.0 * pulse) as u8),
-        ),
-    );
     painter.rect_stroke(board_rect, 6.0_f32, Stroke::new(2.0_f32, pal.panel_border));
-    draw_perimeter_comet(painter, board_rect, (ui_time * 0.14) % 1.0, accent);
-    draw_corner_brackets(painter, board_rect, 16.0, accent);
 }
 
 fn draw_board_atmosphere(painter: &Painter, rect: Rect, theme: VisualTheme) {

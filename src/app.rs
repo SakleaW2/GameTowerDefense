@@ -17,9 +17,8 @@ use crate::model::{
     MAX_PLAYERS, RESEARCH_TREE,
 };
 use crate::neon_ui::{
-    draw_animated_neon_backdrop, draw_corner_brackets, draw_perimeter_comet, draw_radar_scanner,
-    neon_button, neon_card, NEON_AMBER, NEON_BLUE, NEON_CYAN, NEON_GREEN, NEON_MAGENTA,
-    NEON_PURPLE,
+    draw_animated_neon_backdrop, draw_radar_scanner, neon_button, neon_card, NEON_AMBER,
+    NEON_BLUE, NEON_CYAN, NEON_GREEN, NEON_MAGENTA, NEON_PURPLE,
 };
 use crate::net::{
     default_player_name, detect_local_ip, spawn_lan_scan, ClientNet, ClientNetEvent,
@@ -961,12 +960,15 @@ impl eframe::App for BastionApp {
             AppScreen::InGame => self.ui_in_game(ctx),
         }
 
-        if self.show_help && matches!(self.screen, AppScreen::InGame) {
+        if self.show_help {
             self.ui_help_modal(ctx);
         }
 
-        // Smooth 60 FPS neon animation across all screens
-        ctx.request_repaint();
+        if matches!(self.screen, AppScreen::InGame) {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
     }
 }
 
@@ -990,49 +992,49 @@ impl BastionApp {
                         ui.vertical_centered(|ui| {
                             ui.set_max_width(1080.0);
 
-                            // Top Hub Header Card
+                            // Classic Clean Header Card
                             neon_card(ui, t, NEON_CYAN, false, 14.0, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.vertical(|ui| {
                                         ui.label(
-                                            RichText::new("NEXUS LAN ARCADE")
-                                                .size(26.0)
+                                            RichText::new("BASTION CLASH  •  Игровой лаунчер")
+                                                .size(23.0)
                                                 .strong()
-                                                .color(NEON_CYAN),
+                                                .color(Color32::from_rgb(236, 242, 250)),
                                         );
                                         ui.label(
-                                            RichText::new("Игровой хаб для локальной сети колледжа  •  Выберите игру")
+                                            RichText::new("Классический тактический Tower Defense на 2–10 игроков (против ИИ и по LAN)")
                                                 .size(13.0)
-                                                .color(Color32::from_rgb(148, 163, 184)),
+                                                .color(Color32::from_rgb(160, 174, 194)),
                                         );
                                     });
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         ui.label(
-                                            RichText::new(format!("LAN IP: {}", detect_local_ip()))
-                                                .size(13.5)
+                                            RichText::new(format!("Ваш IP: {}", detect_local_ip()))
+                                                .size(13.0)
                                                 .strong()
                                                 .color(NEON_AMBER),
                                         );
                                         ui.separator();
                                         ui.add(
                                             egui::TextEdit::singleline(&mut self.player_name)
-                                                .desired_width(190.0)
+                                                .desired_width(180.0)
                                                 .char_limit(18),
                                         );
-                                        ui.label(RichText::new("Позывной:").size(14.5).strong());
+                                        ui.label(RichText::new("Имя игрока:").size(14.0).strong());
                                     });
                                 });
                             });
 
                             ui.add_space(16.0);
 
-                            // Main Game Hub (Card 1: Tower Defense 1v1 + Card 2: Future Game Slot)
+                            // Main Hub (Card 1: Bastion Clash + Card 2: Help & Future Slot)
                             let avail_w = ui.available_width().min(1080.0);
                             let left_w = (avail_w * 0.65).max(520.0);
                             let right_w = (avail_w - left_w - 18.0).max(260.0);
 
                             ui.horizontal_top(|ui| {
-                                // GAME 1: BASTION CLASH 1v1 (TOWER DEFENSE)
+                                // GAME 1: BASTION CLASH
                                 ui.allocate_ui_with_layout(
                                     Vec2::new(left_w, 460.0),
                                     Layout::top_down(Align::LEFT),
@@ -1041,22 +1043,22 @@ impl BastionApp {
                                             ui.set_min_width(left_w - 36.0);
                                             ui.horizontal(|ui| {
                                                 ui.label(
-                                                    RichText::new("ИГРА #1  •  TOWER DEFENSE 1v1")
+                                                    RichText::new("ИГРА #1  •  TOWER DEFENSE")
                                                         .size(12.5)
                                                         .strong()
                                                         .color(NEON_GREEN),
                                                 );
                                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                                     ui.label(
-                                                        RichText::new("2–10 игроков • 4 режима • 3 карты • Аирдропы")
+                                                        RichText::new("Древо [B] • 6 башен • 8 врагов • 4 режима")
                                                             .size(12.0)
-                                                            .color(NEON_CYAN),
+                                                            .color(Color32::from_rgb(174, 188, 208)),
                                                     );
                                                 });
                                             });
                                             ui.label(
                                                 RichText::new("BASTION CLASH")
-                                                    .size(30.0)
+                                                    .size(28.0)
                                                     .strong()
                                                     .color(Color32::WHITE),
                                             );
@@ -1065,30 +1067,17 @@ impl BastionApp {
                                             let card_inner_w = (left_w - 38.0).max(320.0);
                                             let img_w = card_inner_w;
                                             let img_h = (img_w * (520.0 / 1170.0)).round();
-                                            let img_frame = egui::Frame::none()
-                                                .fill(Color32::from_rgb(8, 12, 24))
-                                                .stroke(Stroke::new(1.8_f32, NEON_CYAN))
-                                                .rounding(10.0)
+                                            egui::Frame::none()
+                                                .fill(Color32::from_rgb(24, 29, 38))
+                                                .stroke(Stroke::new(1.2_f32, Color32::from_rgb(72, 84, 102)))
+                                                .rounding(8.0)
                                                 .show(ui, |ui| {
                                                     ui.add(
                                                         egui::Image::new(&self.assets.menu_banner)
                                                             .fit_to_exact_size(Vec2::new(img_w, img_h))
-                                                            .rounding(9.0),
+                                                            .rounding(7.0),
                                                     );
                                                 });
-                                            let b_rect = img_frame.response.rect;
-                                            draw_perimeter_comet(
-                                                ui.painter(),
-                                                b_rect,
-                                                (t * 0.16) % 1.0,
-                                                NEON_CYAN,
-                                            );
-                                            draw_corner_brackets(
-                                                ui.painter(),
-                                                b_rect,
-                                                14.0,
-                                                NEON_MAGENTA,
-                                            );
 
                                             ui.add_space(12.0);
                                             let btn_w = card_inner_w;
@@ -1097,8 +1086,8 @@ impl BastionApp {
                                                 ui,
                                                 t,
                                                 "▶   ИГРАТЬ ПРОТИВ ИИ (2–10 ИГРОКОВ)",
-                                                NEON_CYAN,
-                                                Vec2::new(btn_w, 48.0),
+                                                NEON_GREEN,
+                                                Vec2::new(btn_w, 46.0),
                                                 true,
                                             )
                                             .clicked()
@@ -1112,9 +1101,9 @@ impl BastionApp {
                                                 if neon_button(
                                                     ui,
                                                     t,
-                                                    "★  СОЗДАТЬ ЛОББИ (LAN 2–10)",
+                                                    "★  Создать лобби (LAN 2–10)",
                                                     NEON_BLUE,
-                                                    Vec2::new(half_w, 48.0),
+                                                    Vec2::new(half_w, 44.0),
                                                     true,
                                                 )
                                                 .clicked()
@@ -1124,9 +1113,9 @@ impl BastionApp {
                                                 if neon_button(
                                                     ui,
                                                     t,
-                                                    "🔍  ПОИСК ЛОББИ (LAN)",
-                                                    NEON_MAGENTA,
-                                                    Vec2::new(half_w, 48.0),
+                                                    "🔍  Поиск лобби (LAN)",
+                                                    NEON_CYAN,
+                                                    Vec2::new(half_w, 44.0),
                                                     true,
                                                 )
                                                 .clicked()
@@ -1142,84 +1131,97 @@ impl BastionApp {
 
                                 ui.add_space(10.0);
 
-                                // GAME 2: FUTURE GAME SLOT
+                                // RIGHT COLUMN: QUICK GUIDE + FUTURE GAME #2 SLOT
                                 ui.allocate_ui_with_layout(
                                     Vec2::new(right_w, 460.0),
                                     Layout::top_down(Align::LEFT),
                                     |ui| {
                                         neon_card(ui, t, NEON_PURPLE, false, 18.0, |ui| {
                                             ui.set_min_width(right_w - 36.0);
-                                            ui.set_min_height(492.0);
+                                            ui.set_min_height(482.0);
                                             ui.label(
-                                                RichText::new("ИГРА #2  •  МОДУЛЬ РАСШИРЕНИЯ")
+                                                RichText::new("СПРАВКА И РАСШИРЕНИЯ")
                                                     .size(12.0)
                                                     .strong()
-                                                    .color(NEON_PURPLE),
+                                                    .color(NEON_CYAN),
                                             );
                                             ui.label(
-                                                RichText::new("НОВАЯ ИГРА")
-                                                    .size(26.0)
+                                                RichText::new("Правила и Игры")
+                                                    .size(22.0)
                                                     .strong()
-                                                    .color(Color32::from_rgb(226, 232, 240)),
+                                                    .color(Color32::from_rgb(232, 238, 246)),
                                             );
-                                            ui.add_space(16.0);
+                                            ui.add_space(10.0);
 
-                                            // Animated glowing Cyber Core icon
-                                            let core_sz = Vec2::new(right_w - 40.0, 170.0);
-                                            let (core_rect, _) =
-                                                ui.allocate_exact_size(core_sz, egui::Sense::hover());
-                                            let cp = ui.painter_at(core_rect);
-                                            let cc = core_rect.center();
-                                            cp.rect_filled(
-                                                core_rect,
-                                                8.0_f32,
-                                                Color32::from_rgba_unmultiplied(15, 18, 36, 200),
-                                            );
-                                            cp.rect_stroke(
-                                                core_rect,
-                                                8.0_f32,
-                                                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(168, 85, 247, 90)),
-                                            );
-                                            let pulse = 0.7 + 0.3 * (t * 2.5).sin();
-                                            cp.circle_stroke(
-                                                cc,
-                                                52.0 * pulse,
-                                                Stroke::new(2.0_f32, Color32::from_rgba_unmultiplied(168, 85, 247, 130)),
-                                            );
-                                            cp.circle_stroke(
-                                                cc,
-                                                36.0,
-                                                Stroke::new(2.2_f32, NEON_CYAN),
-                                            );
-                                            for i in 0..4 {
-                                                let a = t * 1.4 + (i as f32) * std::f32::consts::FRAC_PI_2;
-                                                let op = cc + Vec2::new(a.cos(), a.sin()) * 46.0;
-                                                cp.circle_filled(op, 4.0, NEON_MAGENTA);
+                                            if neon_button(
+                                                ui,
+                                                t,
+                                                "?   КАК ИГРАТЬ И БАШНИ",
+                                                NEON_BLUE,
+                                                Vec2::new(right_w - 40.0, 44.0),
+                                                true,
+                                            )
+                                            .clicked()
+                                            {
+                                                self.show_help = true;
                                             }
-                                            cp.text(
-                                                cc,
-                                                egui::Align2::CENTER_CENTER,
-                                                "+",
-                                                egui::FontId::proportional(34.0),
-                                                Color32::WHITE,
-                                            );
+                                            ui.add_space(10.0);
 
-                                            ui.add_space(16.0);
-                                            ui.label(
-                                                RichText::new(
-                                                    "Слот главного меню для следующей LAN-игры.\n\
-                                                     Сюда легко подключить вторую игру для запуска в одной программе.",
-                                                )
-                                                .size(13.5)
-                                                .color(Color32::from_rgb(148, 163, 184)),
-                                            );
-                                            ui.add_space(22.0);
+                                            egui::Frame::none()
+                                                .fill(Color32::from_rgb(27, 33, 44))
+                                                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(58, 69, 86)))
+                                                .rounding(7.0)
+                                                .inner_margin(12.0)
+                                                .show(ui, |ui| {
+                                                    ui.set_min_width(right_w - 64.0);
+                                                    ui.label(
+                                                        RichText::new("Коротко об игре (v1.7)")
+                                                            .size(13.5)
+                                                            .strong()
+                                                            .color(Color32::from_rgb(226, 232, 240)),
+                                                    );
+                                                    ui.add_space(5.0);
+                                                    ui.label(
+                                                        RichText::new(
+                                                            "• Старт с базовой турелью [1] Ур.1\n\
+                                                             • [B] — Древо технологий (открывает Теслу [4], Яд [6] и Ур.2–5)\n\
+                                                             • Перетаскивайте башни прямо на поле\n\
+                                                             • [Q–R / A–F] — отправка 8 видов врагов",
+                                                        )
+                                                        .size(12.0)
+                                                        .color(Color32::from_rgb(174, 188, 206)),
+                                                    );
+                                                });
+
+                                            ui.add_space(14.0);
+                                            egui::Frame::none()
+                                                .fill(Color32::from_rgb(26, 31, 41))
+                                                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(52, 62, 78)))
+                                                .rounding(7.0)
+                                                .inner_margin(12.0)
+                                                .show(ui, |ui| {
+                                                    ui.set_min_width(right_w - 64.0);
+                                                    ui.label(
+                                                        RichText::new("ИГРА #2  •  Модуль расширения")
+                                                            .size(12.5)
+                                                            .strong()
+                                                            .color(Color32::from_rgb(164, 174, 192)),
+                                                    );
+                                                    ui.add_space(4.0);
+                                                    ui.label(
+                                                        RichText::new("Слот для следующей игры по локальной сети.")
+                                                            .size(12.0)
+                                                            .color(Color32::from_rgb(138, 150, 168)),
+                                                    );
+                                                });
+
+                                            ui.add_space(12.0);
                                             let _ = neon_button(
                                                 ui,
                                                 t,
-                                                "СКОРО  •  СЛЕДУЮЩИЙ ПРОЕКТ",
+                                                "Скоро  •  Следующий проект",
                                                 NEON_PURPLE,
-                                                Vec2::new(right_w - 40.0, 44.0),
+                                                Vec2::new(right_w - 40.0, 38.0),
                                                 false,
                                             );
                                         });
@@ -2190,17 +2192,17 @@ impl BastionApp {
                         };
                         let fill = if selected {
                             if *mode == GameMode::ChaosRandom {
-                                Color32::from_rgb(56, 20, 74)
+                                Color32::from_rgb(56, 46, 72)
                             } else {
-                                Color32::from_rgb(12, 68, 108)
+                                Color32::from_rgb(38, 68, 102)
                             }
                         } else {
-                            Color32::from_rgb(18, 26, 44)
+                            Color32::from_rgb(36, 43, 56)
                         };
                         let stroke = if selected {
-                            Stroke::new(2.2_f32, accent)
+                            Stroke::new(2.0_f32, accent)
                         } else {
-                            Stroke::new(1.0_f32, Color32::from_rgb(45, 65, 96))
+                            Stroke::new(1.0_f32, Color32::from_rgb(64, 76, 96))
                         };
                         let resp = egui::Frame::none()
                             .fill(fill)
@@ -2495,12 +2497,12 @@ impl BastionApp {
         let mut host_to_lobby = false;
         let mut toggle_speed = false;
 
-        // TOP HUD BAR (Clean High-Contrast Tactical Header)
+        // TOP HUD BAR (Clean Classic Header)
         egui::TopBottomPanel::top("hud_top")
             .frame(
                 egui::Frame::none()
-                    .fill(Color32::from_rgb(9, 14, 26))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(38, 56, 86)))
+                    .fill(Color32::from_rgb(27, 33, 44))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(58, 69, 86)))
                     .inner_margin(egui::Margin::symmetric(12.0, 6.0)),
             )
             .show(ctx, |ui| {
@@ -2545,10 +2547,10 @@ impl BastionApp {
                             } else if is_boss_wave {
                                 NEON_AMBER
                             } else {
-                                Color32::from_rgb(48, 72, 108)
+                                Color32::from_rgb(64, 76, 94)
                             };
                             egui::Frame::none()
-                                .fill(Color32::from_rgb(14, 21, 38))
+                                .fill(Color32::from_rgb(35, 42, 54))
                                 .stroke(Stroke::new(1.1_f32, border_col))
                                 .rounding(7.0)
                                 .inner_margin(egui::Margin::symmetric(10.0, 4.0))
@@ -2685,8 +2687,8 @@ impl BastionApp {
                                 .add_sized(
                                     Vec2::new(66.0, 32.0),
                                     egui::Button::new(RichText::new("Выход").size(12.0).strong())
-                                        .fill(Color32::from_rgb(76, 28, 42))
-                                        .stroke(Stroke::new(1.0_f32, NEON_MAGENTA)),
+                                        .fill(Color32::from_rgb(86, 40, 46))
+                                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(148, 74, 84))),
                                 )
                                 .clicked()
                             {
@@ -2701,13 +2703,13 @@ impl BastionApp {
                                             .strong(),
                                     )
                                     .fill(if is_paused {
-                                        Color32::from_rgb(20, 108, 62)
+                                        Color32::from_rgb(36, 96, 62)
                                     } else {
-                                        Color32::from_rgb(24, 36, 60)
+                                        Color32::from_rgb(42, 52, 68)
                                     })
                                     .stroke(Stroke::new(
                                         1.0_f32,
-                                        if is_paused { NEON_GREEN } else { NEON_CYAN },
+                                        if is_paused { NEON_GREEN } else { Color32::from_rgb(78, 94, 116) },
                                     )),
                                 )
                                 .on_hover_text("Пауза / Продолжить [P или Esc]")
@@ -2721,8 +2723,8 @@ impl BastionApp {
                                     egui::Button::new(
                                         RichText::new("? Помощь").size(11.5).strong(),
                                     )
-                                    .fill(Color32::from_rgb(20, 44, 74))
-                                    .stroke(Stroke::new(1.0_f32, NEON_BLUE)),
+                                    .fill(Color32::from_rgb(40, 56, 78))
+                                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(76, 106, 146))),
                                 )
                                 .on_hover_text("Башни, юниты, навыки и клавиши")
                                 .clicked()
@@ -2733,16 +2735,16 @@ impl BastionApp {
                             let can_research_now =
                                 next_r_cost.map_or(false, |c| me.gold >= c) && !is_paused;
                             let r_fill = if self.show_research {
-                                Color32::from_rgb(20, 82, 92)
+                                Color32::from_rgb(44, 78, 106)
                             } else if can_research_now {
-                                Color32::from_rgb(16, 74, 54)
+                                Color32::from_rgb(34, 88, 60)
                             } else {
-                                Color32::from_rgb(20, 38, 56)
+                                Color32::from_rgb(40, 52, 68)
                             };
                             let r_stroke = if can_research_now {
                                 NEON_GREEN
                             } else {
-                                NEON_CYAN
+                                Color32::from_rgb(78, 98, 124)
                             };
                             if ui
                                 .add_sized(
@@ -2795,15 +2797,12 @@ impl BastionApp {
                 });
             });
 
-        // BOTTOM COMMAND DOCK (Living Neon Tower Cards + Inspector + Unit Send Cards)
+        // BOTTOM COMMAND DOCK (Classic Matte Tower Cards + Inspector + Unit Cards)
         egui::TopBottomPanel::bottom("hud_bottom")
             .frame(
                 egui::Frame::none()
-                    .fill(Color32::from_rgb(8, 13, 25))
-                    .stroke(Stroke::new(
-                        1.4_f32,
-                        Color32::from_rgba_unmultiplied(NEON_CYAN.r(), NEON_CYAN.g(), NEON_CYAN.b(), 145),
-                    ))
+                    .fill(Color32::from_rgb(27, 33, 44))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(58, 69, 86)))
                     .inner_margin(egui::Margin::symmetric(12.0, 8.0)),
             )
             .show(ctx, |ui| {
@@ -2854,13 +2853,13 @@ impl BastionApp {
                                             .color(Color32::WHITE),
                                     )
                                     .fill(if can_res {
-                                        Color32::from_rgb(16, 86, 58)
+                                        Color32::from_rgb(36, 92, 62)
                                     } else {
-                                        Color32::from_rgb(20, 40, 62)
+                                        Color32::from_rgb(42, 54, 72)
                                     })
                                     .stroke(Stroke::new(
-                                        1.1_f32,
-                                        if can_res { NEON_GREEN } else { NEON_CYAN },
+                                        1.0_f32,
+                                        if can_res { NEON_GREEN } else { Color32::from_rgb(76, 94, 120) },
                                     ));
                                     if ui
                                         .add_sized(Vec2::new(152.0, 20.0), r_btn)
@@ -2892,18 +2891,18 @@ impl BastionApp {
                                         let req_tier = kind.required_research_tier();
 
                                         let frame_fill = if locked {
-                                            Color32::from_rgb(14, 18, 28)
+                                            Color32::from_rgb(28, 33, 43)
                                         } else if selected {
-                                            Color32::from_rgb(28, 48, 82)
+                                            Color32::from_rgb(44, 62, 88)
                                         } else {
-                                            Color32::from_rgb(20, 29, 46)
+                                            Color32::from_rgb(36, 44, 57)
                                         };
                                         let frame_stroke = if locked {
-                                            Stroke::new(1.0_f32, Color32::from_rgb(52, 62, 82))
+                                            Stroke::new(1.0_f32, Color32::from_rgb(56, 65, 80))
                                         } else if selected {
-                                            Stroke::new(2.0_f32, tcol)
+                                            Stroke::new(1.8_f32, tcol)
                                         } else {
-                                            Stroke::new(1.0_f32, pal.panel_border)
+                                            Stroke::new(1.0_f32, Color32::from_rgb(66, 78, 98))
                                         };
 
                                         let hover_txt = if locked {
@@ -3085,7 +3084,7 @@ impl BastionApp {
                                 let eff_iv = st.fire_interval / research_speed_mult(me_r_tier);
                                 let eff_rng = st.range * research_range_mult(me_r_tier);
                                 egui::Frame::none()
-                                    .fill(Color32::from_rgb(16, 24, 40))
+                                    .fill(Color32::from_rgb(34, 41, 53))
                                     .stroke(Stroke::new(1.1_f32, pal.tower_colors[t.kind.index()]))
                                     .rounding(7.0)
                                     .inner_margin(egui::Margin::symmetric(8.0, 5.0))
@@ -3203,8 +3202,8 @@ impl BastionApp {
                                     });
                             } else {
                                 egui::Frame::none()
-                                    .fill(Color32::from_rgb(14, 21, 38))
-                                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(44, 68, 102)))
+                                    .fill(Color32::from_rgb(34, 41, 53))
+                                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(64, 76, 94)))
                                     .rounding(7.0)
                                     .inner_margin(egui::Margin::symmetric(8.0, 5.0))
                                     .show(ui, |ui| {
@@ -3359,16 +3358,16 @@ impl BastionApp {
                                             }),
                                     )
                                     .fill(if can_cast {
-                                        Color32::from_rgb(22, 38, 66)
+                                        Color32::from_rgb(42, 54, 72)
                                     } else {
-                                        Color32::from_rgb(18, 22, 32)
+                                        Color32::from_rgb(31, 36, 46)
                                     })
                                     .stroke(Stroke::new(
-                                        1.1_f32,
+                                        1.0_f32,
                                         if can_cast {
                                             ab_col
                                         } else {
-                                            Color32::from_rgb(52, 62, 84)
+                                            Color32::from_rgb(60, 68, 84)
                                         },
                                     ));
                                     if ui
@@ -3420,13 +3419,13 @@ impl BastionApp {
                                     }),
                                 )
                                 .fill(if can_econ {
-                                    Color32::from_rgb(18, 56, 44)
+                                    Color32::from_rgb(36, 80, 58)
                                 } else {
-                                    Color32::from_rgb(18, 22, 32)
+                                    Color32::from_rgb(31, 36, 46)
                                 })
                                 .stroke(Stroke::new(
                                     1.0_f32,
-                                    if can_econ { NEON_GREEN } else { Color32::from_rgb(52, 62, 84) },
+                                    if can_econ { NEON_GREEN } else { Color32::from_rgb(60, 68, 84) },
                                 ));
                                 if ui
                                     .add_sized(Vec2::new(half_w, 23.0), g_btn)
@@ -3454,13 +3453,13 @@ impl BastionApp {
                                     }),
                                 )
                                 .fill(if can_repair {
-                                    Color32::from_rgb(20, 48, 86)
+                                    Color32::from_rgb(38, 64, 96)
                                 } else {
-                                    Color32::from_rgb(18, 22, 32)
+                                    Color32::from_rgb(31, 36, 46)
                                 })
                                 .stroke(Stroke::new(
                                     1.0_f32,
-                                    if can_repair { NEON_BLUE } else { Color32::from_rgb(52, 62, 84) },
+                                    if can_repair { NEON_BLUE } else { Color32::from_rgb(60, 68, 84) },
                                 ));
                                 if ui
                                     .add_sized(Vec2::new(half_w, 23.0), h_btn)
@@ -3492,16 +3491,8 @@ impl BastionApp {
                                 );
                                 ui.add_space(4.0);
                                 egui::Frame::none()
-                                    .fill(Color32::from_rgba_unmultiplied(13, 20, 38, 240))
-                                    .stroke(Stroke::new(
-                                        1.2_f32,
-                                        Color32::from_rgba_unmultiplied(
-                                            NEON_CYAN.r(),
-                                            NEON_CYAN.g(),
-                                            NEON_CYAN.b(),
-                                            135,
-                                        ),
-                                    ))
+                                    .fill(Color32::from_rgb(35, 42, 54))
+                                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(68, 82, 102)))
                                     .rounding(7.0)
                                     .inner_margin(8.0)
                                     .show(ui, |ui| {
@@ -3589,16 +3580,16 @@ impl BastionApp {
                                             };
                                             let card_resp = egui::Frame::none()
                                                 .fill(if can_afford {
-                                                    Color32::from_rgb(38, 18, 42)
+                                                    Color32::from_rgb(43, 40, 50)
                                                 } else {
-                                                    Color32::from_rgb(20, 18, 28)
+                                                    Color32::from_rgb(29, 32, 41)
                                                 })
                                                 .stroke(Stroke::new(
-                                                    if can_afford { 1.3_f32 } else { 1.0_f32 },
+                                                    1.0_f32,
                                                     if can_afford {
-                                                        NEON_MAGENTA
+                                                        Color32::from_rgb(104, 82, 92)
                                                     } else {
-                                                        Color32::from_rgb(70, 54, 68)
+                                                        Color32::from_rgb(56, 62, 74)
                                                     },
                                                 ))
                                                 .rounding(6.0)
@@ -3688,15 +3679,6 @@ impl BastionApp {
                         },
                     );
                 });
-
-                let bot_frame = ui.clip_rect().shrink2(Vec2::new(3.0, 2.0));
-                draw_perimeter_comet(
-                    ui.painter(),
-                    bot_frame,
-                    (t_ui * 0.14 + 0.5) % 1.0,
-                    NEON_MAGENTA,
-                );
-                draw_corner_brackets(ui.painter(), bot_frame, 10.0, NEON_CYAN);
             });
 
         // CENTER BATTLEFIELD CANVAS
@@ -3817,12 +3799,12 @@ impl BastionApp {
                                     .order(egui::Order::Foreground)
                                     .show(ctx, |ui| {
                                         egui::Frame::none()
-                                            .fill(Color32::from_rgba_unmultiplied(10, 16, 32, 238))
+                                            .fill(Color32::from_rgba_unmultiplied(32, 39, 50, 244))
                                             .stroke(Stroke::new(
-                                                1.3_f32,
-                                                pal.tower_colors[t.kind.index()],
+                                                1.2_f32,
+                                                Color32::from_rgb(84, 98, 120),
                                             ))
-                                            .rounding(7.0)
+                                            .rounding(6.0)
                                             .inner_margin(egui::Margin::symmetric(6.0, 4.0))
                                             .show(ui, |ui| {
                                                 ui.horizontal(|ui| {
@@ -3937,21 +3919,21 @@ impl BastionApp {
                     egui::Order::Middle,
                     egui::Id::new("pause_dim"),
                 ))
-                .rect_filled(screen_rect, 0.0_f32, Color32::from_rgba_unmultiplied(4, 8, 16, 175));
+                .rect_filled(screen_rect, 0.0_f32, Color32::from_rgba_unmultiplied(12, 16, 22, 175));
 
                 let t = self.ui_time;
                 egui::Area::new(egui::Id::new("pause_overlay"))
                     .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                     .order(egui::Order::Foreground)
                     .show(ctx, |ui| {
-                        neon_card(ui, t, NEON_CYAN, true, 24.0, |ui| {
+                        neon_card(ui, t, NEON_CYAN, false, 24.0, |ui| {
                             ui.set_min_width(360.0);
                             ui.vertical_centered(|ui| {
                                 ui.label(
                                     RichText::new("⏸   ИГРА НА ПАУЗЕ")
-                                        .size(26.0)
+                                        .size(24.0)
                                         .strong()
-                                        .color(NEON_CYAN),
+                                        .color(Color32::from_rgb(236, 242, 250)),
                                 );
                                 ui.add_space(4.0);
                                 ui.label(
@@ -4199,9 +4181,9 @@ impl BastionApp {
             .show(ctx, |ui| {
                 ui.set_max_width(760.0);
                 egui::Frame::none()
-                    .fill(Color32::from_rgb(13, 21, 36))
-                    .stroke(Stroke::new(1.1_f32, NEON_CYAN))
-                    .rounding(7.0)
+                    .fill(Color32::from_rgb(38, 45, 58))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(68, 82, 102)))
+                    .rounding(6.0)
                     .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -4247,11 +4229,11 @@ impl BastionApp {
                             let can_buy = is_next && me.gold >= cost && !is_paused;
 
                             let (fill, border) = if done {
-                                (Color32::from_rgb(16, 44, 38), NEON_GREEN)
+                                (Color32::from_rgb(31, 56, 46), NEON_GREEN)
                             } else if is_next {
-                                (Color32::from_rgb(20, 34, 58), if can_buy { NEON_AMBER } else { NEON_CYAN })
+                                (Color32::from_rgb(38, 50, 70), if can_buy { NEON_AMBER } else { Color32::from_rgb(86, 118, 156) })
                             } else {
-                                (Color32::from_rgb(14, 18, 28), Color32::from_rgb(48, 58, 78))
+                                (Color32::from_rgb(30, 35, 45), Color32::from_rgb(58, 68, 84))
                             };
 
                             egui::Frame::none()
@@ -4431,8 +4413,8 @@ impl BastionApp {
                 ui.horizontal(|ui| {
                     for kind in TowerKind::ALL {
                         egui::Frame::none()
-                            .fill(Color32::from_rgb(16, 24, 42))
-                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(56, 189, 248)))
+                            .fill(Color32::from_rgb(38, 45, 58))
+                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(70, 84, 106)))
                             .rounding(6.0)
                             .inner_margin(5.0)
                             .show(ui, |ui| {
@@ -4473,8 +4455,8 @@ impl BastionApp {
                     ui.horizontal(|ui| {
                         for &kind in row {
                             egui::Frame::none()
-                                .fill(Color32::from_rgb(28, 18, 36))
-                                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(168, 85, 247)))
+                                .fill(Color32::from_rgb(44, 42, 52))
+                                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(96, 82, 102)))
                                 .rounding(6.0)
                                 .inner_margin(5.0)
                                 .show(ui, |ui| {
@@ -4546,7 +4528,19 @@ fn configure_fonts(ctx: &egui::Context) {
 
 fn configure_visuals(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
-    visuals.window_rounding = 8.0.into();
+    visuals.window_fill = Color32::from_rgb(33, 39, 50);
+    visuals.panel_fill = Color32::from_rgb(26, 31, 40);
+    visuals.extreme_bg_color = Color32::from_rgb(20, 25, 33);
+    visuals.faint_bg_color = Color32::from_rgb(38, 45, 58);
+    visuals.window_stroke = Stroke::new(1.0_f32, Color32::from_rgb(64, 76, 94));
+    visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(35, 42, 54);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(60, 71, 88));
+    visuals.widgets.inactive.bg_fill = Color32::from_rgb(44, 52, 66);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(70, 82, 100));
+    visuals.widgets.hovered.bg_fill = Color32::from_rgb(58, 69, 86);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(102, 126, 158));
+    visuals.widgets.active.bg_fill = Color32::from_rgb(48, 82, 124);
+    visuals.window_rounding = 7.0.into();
     visuals.widgets.inactive.rounding = 5.0.into();
     visuals.widgets.hovered.rounding = 5.0.into();
     visuals.widgets.active.rounding = 5.0.into();
@@ -4560,22 +4554,21 @@ fn draw_player_hud_card(
     gold_color: Color32,
     is_local: bool,
     is_target: bool,
-    ui_time: f32,
+    _ui_time: f32,
 ) {
-    let pulse = 0.65 + 0.35 * (ui_time * 2.6).sin();
     let frame_col = if is_target { NEON_AMBER } else { accent };
+    let border_col = if is_local || is_target {
+        Color32::from_rgba_unmultiplied(frame_col.r(), frame_col.g(), frame_col.b(), 200)
+    } else {
+        Color32::from_rgb(64, 76, 94)
+    };
     let res = egui::Frame::none()
-        .fill(Color32::from_rgba_unmultiplied(13, 20, 38, 240))
+        .fill(Color32::from_rgb(35, 42, 54))
         .stroke(Stroke::new(
-            if is_local || is_target { 1.8_f32 } else { 1.1_f32 },
-            Color32::from_rgba_unmultiplied(
-                frame_col.r(),
-                frame_col.g(),
-                frame_col.b(),
-                (140.0 + 75.0 * pulse) as u8,
-            ),
+            if is_local || is_target { 1.6_f32 } else { 1.0_f32 },
+            border_col,
         ))
-        .rounding(7.0)
+        .rounding(6.0)
         .inner_margin(egui::Margin::symmetric(8.0, 4.0))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -4639,20 +4632,7 @@ fn draw_player_hud_card(
                 });
             });
         });
-    let r = res.response.rect;
-    ui.painter().rect_stroke(
-        r.expand(2.0),
-        9.0_f32,
-        Stroke::new(
-            2.2_f32,
-            Color32::from_rgba_unmultiplied(
-                frame_col.r(),
-                frame_col.g(),
-                frame_col.b(),
-                (28.0 * pulse) as u8,
-            ),
-        ),
-    );
+    let _ = res;
 }
 
 fn draw_mini_progress(
@@ -4664,7 +4644,7 @@ fn draw_mini_progress(
 ) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 13.0), egui::Sense::hover());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, 3.0, Color32::from_rgb(10, 14, 22));
+    p.rect_filled(rect, 3.0, Color32::from_rgb(22, 27, 36));
     p.rect_filled(
         egui::Rect::from_min_size(
             rect.min + Vec2::splat(1.5),

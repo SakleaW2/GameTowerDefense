@@ -17,7 +17,7 @@ impl VisualTheme {
 
     pub fn display_name(self) -> &'static str {
         match self {
-            VisualTheme::SciFi => "Кибер-неон (Sci-Fi)",
+            VisualTheme::SciFi => "Хай-тек (Sci-Fi)",
             VisualTheme::Fantasy => "Фэнтези (Королевство)",
             VisualTheme::Military => "Военная (Техно)",
         }
@@ -25,7 +25,7 @@ impl VisualTheme {
 
     pub fn short_desc(self) -> &'static str {
         match self {
-            VisualTheme::SciFi => "Лазерные турели, плазма, дроны и неоновая тактическая арена",
+            VisualTheme::SciFi => "Лазерные турели, плазма, дроны и тактическая арена будущего",
             VisualTheme::Fantasy => "Лучники, огненные маги, ледяные обелиски, орки и драконы",
             VisualTheme::Military => "ДОТы, ракетницы, танки, БТР и камуфляжное поле боя",
         }
@@ -92,19 +92,19 @@ impl VisualTheme {
     pub fn palette(self) -> ThemePalette {
         match self {
             VisualTheme::SciFi => ThemePalette {
-                bg_outer: Color32::from_rgb(9, 13, 24),
-                board_bg: Color32::from_rgb(14, 21, 36),
-                tile_even: Color32::from_rgb(19, 28, 48),
-                tile_odd: Color32::from_rgb(23, 34, 57),
-                grid_line: Color32::from_rgba_unmultiplied(56, 189, 248, 38),
-                road_outer: Color32::from_rgb(12, 48, 72),
-                road_inner: Color32::from_rgb(22, 84, 118),
-                road_marking: Color32::from_rgba_unmultiplied(56, 224, 255, 160),
-                p1_accent: Color32::from_rgb(34, 211, 238),
-                p2_accent: Color32::from_rgb(244, 63, 94),
-                gold_color: Color32::from_rgb(250, 204, 21),
-                panel_bg: Color32::from_rgb(15, 23, 42),
-                panel_border: Color32::from_rgb(45, 76, 120),
+                bg_outer: Color32::from_rgb(24, 29, 38),
+                board_bg: Color32::from_rgb(22, 29, 42),
+                tile_even: Color32::from_rgb(28, 37, 52),
+                tile_odd: Color32::from_rgb(33, 43, 60),
+                grid_line: Color32::from_rgba_unmultiplied(120, 148, 184, 34),
+                road_outer: Color32::from_rgb(30, 52, 74),
+                road_inner: Color32::from_rgb(46, 76, 106),
+                road_marking: Color32::from_rgba_unmultiplied(156, 198, 236, 120),
+                p1_accent: Color32::from_rgb(76, 166, 224),
+                p2_accent: Color32::from_rgb(224, 96, 106),
+                gold_color: Color32::from_rgb(234, 188, 64),
+                panel_bg: Color32::from_rgb(32, 39, 50),
+                panel_border: Color32::from_rgb(66, 80, 102),
                 tower_colors: [
                     Color32::from_rgb(56, 189, 248),  // Rapid - cyan laser
                     Color32::from_rgb(129, 140, 248), // Slow - cryo indigo
