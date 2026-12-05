@@ -70,6 +70,7 @@ pub struct BastionApp {
     player_name: String,
     show_help: bool,
     show_research: bool,
+    selected_research_node: Option<u8>,
 
     // Setup / Lobby creation drafts
     draft_lobby_name: String,
@@ -120,6 +121,7 @@ impl BastionApp {
             player_name: default_name.clone(),
             show_help: false,
             show_research: false,
+            selected_research_node: None,
             draft_lobby_name: format!("Арена {}", default_name),
             draft_mode: GameMode::PvpSend,
             draft_theme: VisualTheme::SciFi,
@@ -167,6 +169,7 @@ impl BastionApp {
         self.target_opponent = None;
         self.show_help = false;
         self.show_research = false;
+        self.selected_research_node = None;
     }
 
     fn start_solo_match(&mut self) {
@@ -4219,15 +4222,22 @@ impl BastionApp {
 
         let mut open = self.show_research;
         let mut close_clicked = false;
+        let t_ui = self.ui_time;
+        let next_avail_tier = (tier + 1).min(6);
+        let inspect_tier = self
+            .selected_research_node
+            .filter(|&v| (1..=6).contains(&v))
+            .unwrap_or(next_avail_tier);
+
         egui::Window::new("Древо исследований [B]")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.set_max_width(780.0);
+                ui.set_max_width(846.0);
 
-                // Верхняя сводка: прогресс, лимит уровня и глобальные бонусы
+                // Верхняя сводка прогресса, лимита башен и суммарных бонусов
                 egui::Frame::none()
                     .fill(BG_INSET)
                     .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
@@ -4237,23 +4247,23 @@ impl BastionApp {
                         ui.horizontal(|ui| {
                             ui_vector_icon(ui, 20.0, UiIcon::Tech, ACCENT_BLUE);
                             ui.label(
-                                RichText::new(format!("Прогресс: Тир {}/6", tier))
+                                RichText::new(format!("Тир {}/6", tier))
                                     .size(14.0)
                                     .strong()
                                     .color(TEXT_PRIMARY),
                             );
                             tactical_progress_bar(
                                 ui,
-                                &format!("{} / 6 изучено", tier),
+                                &format!("Изучено {} из 6", tier),
                                 tier as f32 / 6.0,
                                 ACCENT_GREEN,
-                                150.0,
+                                155.0,
                                 18.0,
                             );
                             ui.separator();
                             draw_pill_badge(
                                 ui,
-                                &format!("Макс. башни: Ур.{}", max_lv),
+                                &format!("Лимит башен: Ур.{}", max_lv),
                                 ACCENT_GOLD,
                                 BG_PANEL,
                                 ACCENT_GOLD,
@@ -4262,7 +4272,7 @@ impl BastionApp {
                             ui.separator();
                             ui.label(
                                 RichText::new(format!(
-                                    "Бонусы: Урон +{}%  •  Скор. +{}%  •  Дальн. +{}%  •  КД −{}%",
+                                    "Урон +{}%  •  Скор. +{}%  •  Дальн. +{}%  •  КД −{}%",
                                     dmg_pct, spd_pct, rng_pct, cd_pct
                                 ))
                                 .size(11.5)
@@ -4270,220 +4280,649 @@ impl BastionApp {
                             );
                         });
                     });
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new("Технологии открываются последовательно (1 → 6). На старте у всех доступна только базовая турель [1] Ур.1.")
-                        .size(12.0)
-                        .color(TEXT_SECONDARY),
-                );
-                ui.add_space(8.0);
+                ui.add_space(10.0);
 
-                let mut node_rects: [Option<egui::Rect>; 6] = [None; 6];
-                for row in RESEARCH_TREE.chunks(3) {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 18.0;
-                        for node in row {
-                            let done = tier >= node.tier;
-                            let is_next = tier + 1 == node.tier;
-                            let cost = research_node_cost(node.tier, snap.mode).unwrap_or(node.cost);
-                            let can_buy = is_next && me.gold >= cost && !is_paused;
+                ui.horizontal_top(|ui| {
+                    // ЛЕВАЯ ЧАСТЬ: НАСТОЯЩЕЕ ВЕТВИСТОЕ ДЕРЕВО (от Корня снизу вверх к Кроне)
+                    let tree_size = Vec2::new(520.0, 428.0);
+                    let (tree_rect, tree_resp) =
+                        ui.allocate_exact_size(tree_size, egui::Sense::click());
+                    let pointer_hover = tree_resp.hover_pos();
+                    let p = ui.painter_at(tree_rect);
 
-                            let (fill, border) = if done {
-                                (Color32::from_rgb(30, 52, 44), ACCENT_GREEN)
-                            } else if is_next {
-                                (Color32::from_rgb(38, 49, 68), if can_buy { ACCENT_GOLD } else { ACCENT_BLUE })
+                    // Глубокий фон поля дерева с тонкой рамкой и сеткой высот
+                    p.rect_filled(tree_rect, 8.0, Color32::from_rgb(17, 22, 31));
+                    p.rect_stroke(tree_rect, 8.0, Stroke::new(1.2_f32, BORDER_STRONG));
+
+                    let pt = |nx: f32, ny: f32| -> egui::Pos2 {
+                        egui::Pos2::new(
+                            tree_rect.left() + nx * tree_rect.width(),
+                            tree_rect.top() + ny * tree_rect.height(),
+                        )
+                    };
+
+                    // Координаты узлов настоящего дерева (снизу от Корня к Кроне)
+                    let root_pos = pt(0.50, 0.89);
+                    let node_pos: [egui::Pos2; 6] = [
+                        pt(0.27, 0.74), // Тир 1: левая нижняя ветвь
+                        pt(0.71, 0.61), // Тир 2: правая ветвь
+                        pt(0.25, 0.47), // Тир 3: левая средняя ветвь
+                        pt(0.73, 0.34), // Тир 4: правая верхняя ветвь
+                        pt(0.35, 0.21), // Тир 5: верхняя левая ветвь
+                        pt(0.54, 0.09), // Тир 6: вершина кроны (Корона)
+                    ];
+
+                    // Горизонтальные ориентиры тиров
+                    for idx in 0..6 {
+                        let y = node_pos[idx].y;
+                        p.line_segment(
+                            [
+                                egui::Pos2::new(tree_rect.left() + 10.0, y),
+                                egui::Pos2::new(tree_rect.right() - 10.0, y),
+                            ],
+                            Stroke::new(
+                                1.0_f32,
+                                Color32::from_rgba_unmultiplied(80, 96, 124, 24),
+                            ),
+                        );
+                    }
+
+                    // Декоративные корни внизу
+                    for (dx1, dx2) in [(-46.0, -76.0), (-18.0, -30.0), (20.0, 34.0), (48.0, 82.0)] {
+                        let c1 = root_pos + Vec2::new(dx1 * 0.5, 16.0);
+                        let e1 = egui::Pos2::new(root_pos.x + dx2, tree_rect.bottom() - 4.0);
+                        let mut prev = root_pos;
+                        for s in 1..=8 {
+                            let ft = s as f32 / 8.0;
+                            let inv = 1.0 - ft;
+                            let q = egui::Pos2::new(
+                                inv * inv * root_pos.x + 2.0 * inv * ft * c1.x + ft * ft * e1.x,
+                                inv * inv * root_pos.y + 2.0 * inv * ft * c1.y + ft * ft * e1.y,
+                            );
+                            p.line_segment(
+                                [prev, q],
+                                Stroke::new(
+                                    (4.5 - ft * 2.5).max(1.2),
+                                    Color32::from_rgba_unmultiplied(64, 148, 108, 120),
+                                ),
+                            );
+                            prev = q;
+                        }
+                    }
+
+                    // Отрисовка плавных изогнутых ветвей ствола (Root -> 1 -> 2 -> 3 -> 4 -> 5 -> 6)
+                    let mut chain_pts = Vec::with_capacity(7);
+                    chain_pts.push(root_pos);
+                    chain_pts.extend_from_slice(&node_pos);
+
+                    let pulse = 0.5 + 0.5 * (t_ui * 3.8).sin();
+                    let sample_cubic = |a: egui::Pos2, b: egui::Pos2, step_idx: usize| -> [egui::Pos2; 19] {
+                        let mid = egui::Pos2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+                        let sway = if step_idx % 2 == 0 { -22.0 } else { 22.0 };
+                        let c1 = egui::Pos2::new(a.x + sway, mid.y + 12.0);
+                        let c2 = egui::Pos2::new(b.x - sway * 0.5, mid.y - 12.0);
+                        let mut out = [a; 19];
+                        for i in 0..=18 {
+                            let ft = i as f32 / 18.0;
+                            let u = 1.0 - ft;
+                            out[i] = egui::Pos2::new(
+                                u * u * u * a.x
+                                    + 3.0 * u * u * ft * c1.x
+                                    + 3.0 * u * ft * ft * c2.x
+                                    + ft * ft * ft * b.x,
+                                u * u * u * a.y
+                                    + 3.0 * u * u * ft * c1.y
+                                    + 3.0 * u * ft * ft * c2.y
+                                    + ft * ft * ft * b.y,
+                            );
+                        }
+                        out
+                    };
+
+                    for seg_idx in 0..6 {
+                        let a = chain_pts[seg_idx];
+                        let b = chain_pts[seg_idx + 1];
+                        let target_tier = (seg_idx + 1) as u8;
+                        let curve = sample_cubic(a, b, seg_idx);
+                        let done = tier >= target_tier;
+                        let is_active_branch = tier + 1 == target_tier;
+
+                        if done {
+                            for w in curve.windows(2) {
+                                p.line_segment(
+                                    [w[0], w[1]],
+                                    Stroke::new(4.2_f32, Color32::from_rgb(46, 146, 98)),
+                                );
+                                p.line_segment(
+                                    [w[0], w[1]],
+                                    Stroke::new(1.5_f32, ACCENT_GREEN),
+                                );
+                            }
+                        } else if is_active_branch {
+                            let branch_glow = Color32::from_rgba_unmultiplied(
+                                ACCENT_GOLD.r(),
+                                ACCENT_GOLD.g(),
+                                ACCENT_GOLD.b(),
+                                (55.0 + 65.0 * pulse) as u8,
+                            );
+                            for w in curve.windows(2) {
+                                p.line_segment([w[0], w[1]], Stroke::new(8.5_f32, branch_glow));
+                                p.line_segment([w[0], w[1]], Stroke::new(3.2_f32, ACCENT_GOLD));
+                            }
+                            // Бегущая искра по активной ветви к светящемуся узлу
+                            let spark_t = (t_ui * 0.85) % 1.0;
+                            let si = ((spark_t * 17.99) as usize).min(17);
+                            let sub_f = spark_t * 17.99 - si as f32;
+                            let sp = curve[si].lerp(curve[si + 1], sub_f);
+                            p.circle_filled(
+                                sp,
+                                5.5,
+                                Color32::from_rgba_unmultiplied(255, 232, 130, 120),
+                            );
+                            p.circle_filled(sp, 2.8, Color32::WHITE);
+                        } else {
+                            for w in curve.windows(2) {
+                                p.line_segment(
+                                    [w[0], w[1]],
+                                    Stroke::new(2.2_f32, Color32::from_rgb(56, 65, 82)),
+                                );
+                            }
+                        }
+                    }
+
+                    // Декоративные боковые листочки-ответвления бонусов на узлах
+                    let leaf_offsets: [(f32, f32, &str); 6] = [
+                        (-68.0, -14.0, "Ур.2"),
+                        (66.0, -14.0, "+10% ур."),
+                        (-66.0, -14.0, "Ур.3"),
+                        (66.0, -14.0, "Ур.4"),
+                        (-68.0, -14.0, "Ур.5"),
+                        (72.0, 2.0, "+12 дох."),
+                    ];
+                    for (idx, (ox, oy, lbl)) in leaf_offsets.iter().enumerate() {
+                        let base_p = node_pos[idx];
+                        let leaf_p = egui::Pos2::new(base_p.x + ox, base_p.y + oy);
+                        let target_t = (idx + 1) as u8;
+                        let done = tier >= target_t;
+                        let active = tier + 1 == target_t;
+                        let line_col = if done {
+                            ACCENT_GREEN
+                        } else if active {
+                            ACCENT_GOLD
+                        } else {
+                            Color32::from_rgb(54, 62, 76)
+                        };
+                        p.line_segment(
+                            [base_p, leaf_p],
+                            Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(line_col.r(), line_col.g(), line_col.b(), 155)),
+                        );
+                        let leaf_r = 12.0_f32;
+                        p.circle_filled(leaf_p, leaf_r, Color32::from_rgb(24, 30, 40));
+                        p.circle_stroke(leaf_p, leaf_r, Stroke::new(1.2_f32, line_col));
+                        p.text(
+                            leaf_p,
+                            egui::Align2::CENTER_CENTER,
+                            *lbl,
+                            egui::FontId::proportional(9.5),
+                            if done || active { TEXT_PRIMARY } else { TEXT_MUTED },
+                        );
+                    }
+
+                    // Корневой узел (Тир 0: Стартовая турель [1])
+                    let root_r = 21.0_f32;
+                    p.circle_filled(root_pos, root_r, Color32::from_rgb(28, 50, 42));
+                    p.circle_stroke(root_pos, root_r, Stroke::new(2.0_f32, ACCENT_GREEN));
+                    let root_img_r =
+                        egui::Rect::from_center_size(root_pos, Vec2::splat(26.0));
+                    let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0));
+                    p.image(
+                        self.assets.tower_icon(snap.theme, TowerKind::Rapid).id(),
+                        root_img_r,
+                        uv,
+                        Color32::WHITE,
+                    );
+                    p.text(
+                        root_pos + Vec2::new(0.0, root_r + 10.0),
+                        egui::Align2::CENTER_CENTER,
+                        "СТАРТ: [1] Турель (Ур.1)",
+                        egui::FontId::proportional(10.5),
+                        ACCENT_GREEN,
+                    );
+
+                    // Основные 6 узлов-медальонов Древа
+                    let mut hovered_node: Option<u8> = None;
+                    for (idx, node) in RESEARCH_TREE.iter().enumerate() {
+                        let pos = node_pos[idx];
+                        let done = tier >= node.tier;
+                        let is_next = tier + 1 == node.tier;
+                        let is_locked = node.tier > tier + 1;
+                        let cost = research_node_cost(node.tier, snap.mode).unwrap_or(node.cost);
+                        let can_buy = is_next && me.gold >= cost && !is_paused;
+                        let is_selected = inspect_tier == node.tier;
+
+                        let base_r = if is_next { 27.0_f32 } else { 23.0_f32 };
+                        let is_hov = pointer_hover
+                            .map_or(false, |hp| hp.distance(pos) <= base_r + 6.0);
+                        if is_hov {
+                            hovered_node = Some(node.tier);
+                        }
+                        let r = if is_hov { base_r + 2.5 } else { base_r };
+
+                        if is_next {
+                            // Яркое живое свечение вокруг узла, который нужно открыть!
+                            let glow_col = if can_buy { ACCENT_GREEN } else { ACCENT_GOLD };
+                            for (mult, base_a) in [(1.80, 26.0), (1.48, 52.0), (1.22, 95.0)] {
+                                let a = (base_a * (0.65 + 0.55 * pulse)).clamp(0.0, 255.0) as u8;
+                                p.circle_filled(
+                                    pos,
+                                    r * mult,
+                                    Color32::from_rgba_unmultiplied(
+                                        glow_col.r(),
+                                        glow_col.g(),
+                                        glow_col.b(),
+                                        a,
+                                    ),
+                                );
+                            }
+                            p.circle_stroke(
+                                pos,
+                                r * (1.20 + 0.08 * pulse),
+                                Stroke::new(1.6_f32, glow_col),
+                            );
+                            p.circle_filled(pos, r, Color32::from_rgb(32, 48, 62));
+                            p.circle_stroke(pos, r, Stroke::new(2.6_f32, glow_col));
+                        } else if done {
+                            p.circle_filled(pos, r, Color32::from_rgb(28, 52, 44));
+                            p.circle_stroke(
+                                pos,
+                                r,
+                                Stroke::new(
+                                    if is_selected { 2.6_f32 } else { 2.0_f32 },
+                                    if is_selected { ACCENT_GOLD } else { ACCENT_GREEN },
+                                ),
+                            );
+                        } else {
+                            // Закрытый будущий узел (с замочком!)
+                            p.circle_filled(pos, r, Color32::from_rgb(24, 28, 37));
+                            p.circle_stroke(
+                                pos,
+                                r,
+                                Stroke::new(
+                                    if is_selected { 2.0_f32 } else { 1.3_f32 },
+                                    if is_selected { ACCENT_BLUE } else { Color32::from_rgb(66, 76, 94) },
+                                ),
+                            );
+                        }
+
+                        // Спрайт башни или корона внутри узла
+                        if let Some(tk) = node.unlocks_tower {
+                            let img_tint = if is_locked {
+                                Color32::from_rgba_unmultiplied(120, 130, 148, 58)
                             } else {
-                                (BG_INSET, BORDER_SUBTLE)
+                                Color32::WHITE
                             };
+                            let img_r = egui::Rect::from_center_size(pos, Vec2::splat(r * 1.25));
+                            p.image(
+                                self.assets.tower_icon(snap.theme, tk).id(),
+                                img_r,
+                                uv,
+                                img_tint,
+                            );
+                        } else {
+                            draw_icon(
+                                &p,
+                                pos,
+                                r * 1.05,
+                                UiIcon::Crown,
+                                if is_locked {
+                                    Color32::from_rgba_unmultiplied(150, 160, 178, 70)
+                                } else {
+                                    ACCENT_GOLD
+                                },
+                            );
+                        }
 
-                            let clean_title = node
-                                .title
-                                .trim_start_matches(|c: char| !c.is_alphanumeric() && c != ' ')
-                                .trim();
+                        // Поверх закрытых узлов — чёткий ЗНАЧОК ЗАМКА!
+                        if is_locked {
+                            let lock_bg = pos;
+                            p.circle_filled(
+                                lock_bg,
+                                11.5,
+                                Color32::from_rgba_unmultiplied(18, 22, 30, 215),
+                            );
+                            p.circle_stroke(
+                                lock_bg,
+                                11.5,
+                                Stroke::new(1.1_f32, Color32::from_rgb(92, 106, 132)),
+                            );
+                            draw_icon(&p, lock_bg, 16.0, UiIcon::Lock, Color32::from_rgb(194, 206, 226));
+                        } else if done {
+                            // Зелёная галочка в углу изученного узла
+                            let chk_pos = pos + Vec2::new(r * 0.68, r * 0.68);
+                            p.circle_filled(chk_pos, 8.5, Color32::from_rgb(24, 96, 62));
+                            p.circle_stroke(chk_pos, 8.5, Stroke::new(1.2_f32, ACCENT_GREEN));
+                            draw_icon(&p, chk_pos, 12.0, UiIcon::Check, Color32::WHITE);
+                        }
 
-                            let card_res = egui::Frame::none()
-                                .fill(fill)
-                                .stroke(Stroke::new(if is_next || done { 1.5_f32 } else { 1.0_f32 }, border))
-                                .rounding(8.0)
-                                .inner_margin(9.0)
+                        // Подписи к узлам
+                        if is_next {
+                            let badge_p = pos - Vec2::new(0.0, r + 11.0);
+                            let tag_col = if can_buy { ACCENT_GREEN } else { ACCENT_GOLD };
+                            let badge_rect =
+                                egui::Rect::from_center_size(badge_p, Vec2::new(72.0, 15.0));
+                            p.rect_filled(badge_rect, 4.0, Color32::from_rgb(22, 34, 42));
+                            p.rect_stroke(badge_rect, 4.0, Stroke::new(1.0_f32, tag_col));
+                            p.text(
+                                badge_p,
+                                egui::Align2::CENTER_CENTER,
+                                if can_buy { "ОТКРЫТЬ!" } else { "СЛЕДУЮЩИЙ" },
+                                egui::FontId::proportional(9.5),
+                                tag_col,
+                            );
+
+                            p.text(
+                                pos + Vec2::new(0.0, r + 10.0),
+                                egui::Align2::CENTER_CENTER,
+                                format!("Т.{} • {} зол.", node.tier, cost),
+                                egui::FontId::proportional(11.0),
+                                tag_col,
+                            );
+                        } else {
+                            let short_name = if let Some(tk) = node.unlocks_tower {
+                                format!("Т.{} [{}]", node.tier, tk.hotkey())
+                            } else {
+                                format!("Т.{} Финал", node.tier)
+                            };
+                            p.text(
+                                pos + Vec2::new(0.0, r + 9.0),
+                                egui::Align2::CENTER_CENTER,
+                                short_name,
+                                egui::FontId::proportional(10.0),
+                                if done { ACCENT_GREEN } else { TEXT_MUTED },
+                            );
+                        }
+                    }
+
+                    if hovered_node.is_some() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if tree_resp.clicked() {
+                        if let Some(clicked_t) = hovered_node {
+                            self.selected_research_node = Some(clicked_t);
+                            if clicked_t == tier + 1 {
+                                let cost = research_node_cost(clicked_t, snap.mode).unwrap_or(9999);
+                                if me.gold >= cost && !is_paused {
+                                    pending_actions.push(PlayerAction::UnlockResearch);
+                                    self.selected_research_node = None;
+                                }
+                            }
+                        }
+                    }
+
+                    ui.add_space(10.0);
+
+                    // ПРАВАЯ ПАНЕЛЬ: ПОДРОБНЫЙ ИНСПЕКТОР ВЫБРАННОГО / СЛЕДУЮЩЕГО УЗЛА
+                    let node_idx = (inspect_tier as usize).saturating_sub(1).min(5);
+                    let sel_node = &RESEARCH_TREE[node_idx];
+                    let sel_done = tier >= sel_node.tier;
+                    let sel_next = tier + 1 == sel_node.tier;
+                    let sel_cost = research_node_cost(sel_node.tier, snap.mode).unwrap_or(sel_node.cost);
+                    let sel_can_buy = sel_next && me.gold >= sel_cost && !is_paused;
+                    let card_accent = if sel_done {
+                        ACCENT_GREEN
+                    } else if sel_next {
+                        ACCENT_GOLD
+                    } else {
+                        ACCENT_SLATE
+                    };
+                    let clean_title = sel_node
+                        .title
+                        .trim_start_matches(|c: char| !c.is_alphanumeric() && c != ' ')
+                        .trim();
+
+                    tactical_card(ui, card_accent, sel_next || sel_done, 14.0, |ui| {
+                        ui.set_min_size(Vec2::new(266.0, 400.0));
+                        ui.set_max_size(Vec2::new(266.0, 400.0));
+
+                        ui.horizontal(|ui| {
+                            draw_pill_badge(
+                                ui,
+                                &format!("ТИР {} / 6", sel_node.tier),
+                                card_accent,
+                                BG_INSET,
+                                card_accent,
+                                11.0,
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let st_lbl = if sel_done {
+                                    "Изучено"
+                                } else if sel_next {
+                                    "Доступен сейчас"
+                                } else {
+                                    "На замке"
+                                };
+                                draw_pill_badge(
+                                    ui,
+                                    st_lbl,
+                                    card_accent,
+                                    BG_INSET,
+                                    BORDER_SUBTLE,
+                                    10.5,
+                                );
+                            });
+                        });
+                        ui.add_space(6.0);
+
+                        ui.label(
+                            RichText::new(clean_title)
+                                .size(17.5)
+                                .strong()
+                                .color(TEXT_PRIMARY),
+                        );
+                        ui.add_space(8.0);
+
+                        if let Some(tk) = sel_node.unlocks_tower {
+                            let st = tk.stats(1);
+                            egui::Frame::none()
+                                .fill(BG_INSET)
+                                .stroke(Stroke::new(1.0_f32, pal.tower_colors[tk.index()]))
+                                .rounding(7.0)
+                                .inner_margin(10.0)
                                 .show(ui, |ui| {
-                                    ui.set_min_size(Vec2::new(226.0, 152.0));
-                                    ui.set_max_width(226.0);
-                                    ui.vertical(|ui| {
-                                        ui.horizontal(|ui| {
-                                            draw_pill_badge(
-                                                ui,
-                                                &format!("ТИР {}", node.tier),
-                                                if done {
-                                                    ACCENT_GREEN
-                                                } else if is_next {
-                                                    ACCENT_GOLD
-                                                } else {
-                                                    TEXT_MUTED
-                                                },
-                                                BG_PANEL,
-                                                border,
-                                                10.5,
-                                            );
-                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                if let Some(lv) = node.unlocks_max_level {
-                                                    draw_pill_badge(
-                                                        ui,
-                                                        &format!("Ур.{}", lv),
-                                                        ACCENT_GOLD,
-                                                        BG_PANEL,
-                                                        BORDER_SUBTLE,
-                                                        10.0,
-                                                    );
-                                                }
-                                                if node.income_bonus > 0 {
-                                                    draw_pill_badge(
-                                                        ui,
-                                                        &format!("+{} дох.", node.income_bonus),
-                                                        ACCENT_GREEN,
-                                                        BG_PANEL,
-                                                        BORDER_SUBTLE,
-                                                        10.0,
-                                                    );
-                                                }
-                                            });
-                                        });
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            RichText::new(clean_title)
-                                                .size(13.5)
-                                                .strong()
-                                                .color(TEXT_PRIMARY),
-                                        );
-                                        ui.add_space(4.0);
-
-                                        if let Some(tk) = node.unlocks_tower {
-                                            ui.horizontal(|ui| {
-                                                let tint = if done || is_next {
-                                                    Color32::WHITE
-                                                } else {
-                                                    Color32::from_rgba_unmultiplied(150, 160, 180, 120)
-                                                };
-                                                ui.add(
-                                                    egui::Image::new(self.assets.tower_icon(snap.theme, tk))
-                                                        .fit_to_exact_size(Vec2::splat(34.0))
-                                                        .tint(tint),
-                                                );
-                                                ui.vertical(|ui| {
-                                                    ui.label(
-                                                        RichText::new(format!(
-                                                            "[{}] {}",
-                                                            tk.hotkey(),
-                                                            snap.theme.tower_name(tk)
-                                                        ))
-                                                        .size(11.5)
-                                                        .strong()
-                                                        .color(pal.tower_colors[tk.index()]),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(format!("{} • {} зол.", tk.role_tag(), tk.build_cost()))
-                                                            .size(10.0)
-                                                            .color(TEXT_SECONDARY),
-                                                    );
-                                                });
-                                            });
-                                            ui.add_space(3.0);
-                                        }
-
-                                        ui.label(
-                                            RichText::new(node.subtitle)
-                                                .size(10.5)
-                                                .color(TEXT_SECONDARY),
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::Image::new(self.assets.tower_icon(snap.theme, tk))
+                                                .fit_to_exact_size(Vec2::splat(48.0)),
                                         );
                                         ui.add_space(6.0);
-
-                                        if done {
-                                            ui.horizontal(|ui| {
-                                                ui_vector_icon(ui, 15.0, UiIcon::Check, ACCENT_GREEN);
-                                                ui.label(
-                                                    RichText::new("Изучено")
-                                                        .size(12.0)
-                                                        .strong()
-                                                        .color(ACCENT_GREEN),
-                                                );
-                                            });
-                                        } else if is_next {
-                                            let btn_text = if is_paused {
-                                                format!("На паузе ({} зол.)", cost)
-                                            } else {
-                                                format!("Изучить ({} зол.)", cost)
-                                            };
-                                            if tactical_button(
-                                                ui,
-                                                &btn_text,
-                                                if can_buy { ACCENT_GREEN } else { ACCENT_GOLD },
-                                                Vec2::new(208.0, 28.0),
-                                                can_buy,
-                                                Some(UiIcon::Tech),
-                                                None,
-                                            )
-                                            .clicked()
-                                            {
-                                                pending_actions.push(PlayerAction::UnlockResearch);
-                                            }
-                                        } else {
-                                            ui.horizontal(|ui| {
-                                                ui_vector_icon(ui, 14.0, UiIcon::Lock, TEXT_MUTED);
-                                                ui.label(
-                                                    RichText::new(format!("Нужен Тир {}", node.tier - 1))
-                                                        .size(11.0)
-                                                        .color(TEXT_SECONDARY),
-                                                );
-                                            });
-                                        }
+                                        ui.vertical(|ui| {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "[{}] {}",
+                                                    tk.hotkey(),
+                                                    snap.theme.tower_name(tk)
+                                                ))
+                                                .size(13.5)
+                                                .strong()
+                                                .color(pal.tower_colors[tk.index()]),
+                                            );
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} • Постройка: {} зол.",
+                                                    tk.role_tag(),
+                                                    tk.build_cost()
+                                                ))
+                                                .size(11.0)
+                                                .color(ACCENT_GOLD),
+                                            );
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "Урон {:.0} | Скор. {:.2}с | Дальн. {:.1}",
+                                                    st.damage, st.fire_interval, st.range
+                                                ))
+                                                .size(10.5)
+                                                .color(TEXT_SECONDARY),
+                                            );
+                                        });
                                     });
                                 });
-                            if let Some(slot) = node_rects.get_mut((node.tier - 1) as usize) {
-                                *slot = Some(card_res.response.rect);
+                            ui.add_space(8.0);
+                        } else {
+                            egui::Frame::none()
+                                .fill(BG_INSET)
+                                .stroke(Stroke::new(1.0_f32, ACCENT_GOLD))
+                                .rounding(7.0)
+                                .inner_margin(10.0)
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui_vector_icon(ui, 36.0, UiIcon::Crown, ACCENT_GOLD);
+                                        ui.add_space(6.0);
+                                        ui.vertical(|ui| {
+                                            ui.label(
+                                                RichText::new("Вершина Древа технологий")
+                                                    .size(13.0)
+                                                    .strong()
+                                                    .color(ACCENT_GOLD),
+                                            );
+                                            ui.label(
+                                                RichText::new("Максимальное усиление всех башен и навыков командира")
+                                                    .size(11.0)
+                                                    .color(TEXT_SECONDARY),
+                                            );
+                                        });
+                                    });
+                                });
+                            ui.add_space(8.0);
+                        }
+
+                        draw_section_title(ui, "ЭФФЕКТЫ ТЕХНОЛОГИИ", card_accent, 11.5);
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(sel_node.subtitle)
+                                .size(12.0)
+                                .color(TEXT_PRIMARY),
+                        );
+                        ui.add_space(6.0);
+                        if let Some(lv) = sel_node.unlocks_max_level {
+                            ui.horizontal(|ui| {
+                                ui_vector_icon(ui, 14.0, UiIcon::ArrowUp, ACCENT_GOLD);
+                                ui.label(
+                                    RichText::new(format!("Апгрейды башен открыты до Ур.{}", lv))
+                                        .size(11.5)
+                                        .color(ACCENT_GOLD),
+                                );
+                            });
+                        }
+                        if sel_node.income_bonus > 0 {
+                            ui.horizontal(|ui| {
+                                ui_vector_icon(ui, 14.0, UiIcon::TrendUp, ACCENT_GREEN);
+                                ui.label(
+                                    RichText::new(format!("Пассивный доход: +{} зол. / 6с", sel_node.income_bonus))
+                                        .size(11.5)
+                                        .color(ACCENT_GREEN),
+                                );
+                            });
+                        }
+
+                        ui.add_space(16.0);
+
+                        if sel_done {
+                            ui.horizontal(|ui| {
+                                ui_vector_icon(ui, 18.0, UiIcon::Check, ACCENT_GREEN);
+                                ui.label(
+                                    RichText::new("Технология уже изучена")
+                                        .size(13.5)
+                                        .strong()
+                                        .color(ACCENT_GREEN),
+                                );
+                            });
+                        } else if sel_next {
+                            let btn_lbl = if is_paused {
+                                format!("Игра на паузе ({} зол.)", sel_cost)
+                            } else if sel_can_buy {
+                                format!("ИЗУЧИТЬ ({} зол.)", sel_cost)
+                            } else {
+                                format!("Нужно {} зол. (не хв. {})", sel_cost, sel_cost - me.gold)
+                            };
+                            if tactical_button(
+                                ui,
+                                &btn_lbl,
+                                if sel_can_buy { ACCENT_GREEN } else { ACCENT_GOLD },
+                                Vec2::new(260.0, 42.0),
+                                sel_can_buy,
+                                Some(UiIcon::Tech),
+                                None,
+                            )
+                            .clicked()
+                            {
+                                pending_actions.push(PlayerAction::UnlockResearch);
+                                self.selected_research_node = None;
+                            }
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("Совет: можно кликать прямо по светящемуся узлу на Древе!")
+                                    .size(10.5)
+                                    .color(TEXT_SECONDARY),
+                            );
+                        } else {
+                            egui::Frame::none()
+                                .fill(BG_INSET)
+                                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                .rounding(6.0)
+                                .inner_margin(8.0)
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui_vector_icon(ui, 16.0, UiIcon::Lock, TEXT_MUTED);
+                                        ui.label(
+                                            RichText::new(format!("Сначала откройте Тир {}", sel_node.tier - 1))
+                                                .size(12.0)
+                                                .strong()
+                                                .color(TEXT_SECONDARY),
+                                        );
+                                    });
+                                });
+                            if tier < 6 {
+                                ui.add_space(8.0);
+                                if tactical_button(
+                                    ui,
+                                    &format!("Перейти к доступному Тир {}", next_avail_tier),
+                                    ACCENT_BLUE,
+                                    Vec2::new(260.0, 32.0),
+                                    true,
+                                    None,
+                                    None,
+                                )
+                                .clicked()
+                                {
+                                    self.selected_research_node = Some(next_avail_tier);
+                                }
                             }
                         }
                     });
-                    ui.add_space(12.0);
-                }
+                });
 
-                // Соединительные стрелки последовательности 1 -> 2 -> 3 -> 4 -> 5 -> 6
-                let p = ui.painter();
-                for pair in [(0, 1), (1, 2), (3, 4), (4, 5)] {
-                    if let (Some(a), Some(b)) = (node_rects[pair.0], node_rects[pair.1]) {
-                        let done = tier > (pair.0 as u8);
-                        let col = if done { ACCENT_GREEN } else { BORDER_STRONG };
-                        let p1 = egui::Pos2::new(a.right() + 1.0, a.center().y);
-                        let p2 = egui::Pos2::new(b.left() - 2.0, b.center().y);
-                        p.line_segment([p1, p2], Stroke::new(2.0_f32, col));
-                        p.line_segment([p2, p2 + Vec2::new(-5.0, -4.0)], Stroke::new(2.0_f32, col));
-                        p.line_segment([p2, p2 + Vec2::new(-5.0, 4.0)], Stroke::new(2.0_f32, col));
-                    }
-                }
-                if let (Some(r3), Some(r4)) = (node_rects[2], node_rects[3]) {
-                    let done = tier >= 3;
-                    let col = if done { ACCENT_GREEN } else { BORDER_STRONG };
-                    let start = egui::Pos2::new(r3.center().x, r3.bottom() + 2.0);
-                    let mid_y = (r3.bottom() + r4.top()) * 0.5;
-                    let end = egui::Pos2::new(r4.center().x, r4.top() - 2.0);
-                    p.line_segment([start, egui::Pos2::new(start.x, mid_y)], Stroke::new(1.8_f32, col));
-                    p.line_segment([egui::Pos2::new(start.x, mid_y), egui::Pos2::new(end.x, mid_y)], Stroke::new(1.8_f32, col));
-                    p.line_segment([egui::Pos2::new(end.x, mid_y), end], Stroke::new(1.8_f32, col));
-                }
-
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if tactical_button(
-                        ui,
-                        "Закрыть",
-                        ACCENT_SLATE,
-                        Vec2::new(124.0, 28.0),
-                        true,
-                        None,
-                        Some("B"),
-                    )
-                    .clicked()
-                    {
-                        close_clicked = true;
-                    }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Кликните по любому узлу Древа для просмотра или нажмите по светящемуся узлу для мгновенного открытия.")
+                            .size(11.5)
+                            .color(TEXT_SECONDARY),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if tactical_button(
+                            ui,
+                            "Закрыть",
+                            ACCENT_SLATE,
+                            Vec2::new(124.0, 28.0),
+                            true,
+                            None,
+                            Some("B"),
+                        )
+                        .clicked()
+                        {
+                            close_clicked = true;
+                        }
+                    });
                 });
             });
         if close_clicked {
