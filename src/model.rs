@@ -154,6 +154,7 @@ pub struct ResearchNode {
     pub title: &'static str,
     pub subtitle: &'static str,
     pub cost: i32,
+    pub prereqs: &'static [u8],
     pub unlocks_tower: Option<TowerKind>,
     pub unlocks_max_level: Option<u8>,
     pub income_bonus: i32,
@@ -164,7 +165,8 @@ pub const RESEARCH_TREE: [ResearchNode; 6] = [
         tier: 1,
         title: "❄ Крио-контур",
         subtitle: "Открывает Крио/Лёд/ЭМИ [2] + Апгрейды до Ур.2 + +3 дохода",
-        cost: 75,
+        cost: 95,
+        prereqs: &[],
         unlocks_tower: Some(TowerKind::Slow),
         unlocks_max_level: Some(2),
         income_bonus: 3,
@@ -173,7 +175,8 @@ pub const RESEARCH_TREE: [ResearchNode; 6] = [
         tier: 2,
         title: "💥 Плазменный заряд",
         subtitle: "Открывает Сплеш-пушку [3] + +10% к урону всех башен",
-        cost: 115,
+        cost: 145,
+        prereqs: &[1],
         unlocks_tower: Some(TowerKind::Splash),
         unlocks_max_level: None,
         income_bonus: 0,
@@ -182,7 +185,8 @@ pub const RESEARCH_TREE: [ResearchNode; 6] = [
         tier: 3,
         title: "⚡ Дуговой генератор",
         subtitle: "Открывает Тесла-башню [4] + Апгрейды до Ур.3 + +8% скор.",
-        cost: 165,
+        cost: 215,
+        prereqs: &[2],
         unlocks_tower: Some(TowerKind::Tesla),
         unlocks_max_level: Some(3),
         income_bonus: 0,
@@ -191,7 +195,8 @@ pub const RESEARCH_TREE: [ResearchNode; 6] = [
         tier: 4,
         title: "🎯 Тяжёлая баллистика",
         subtitle: "Открывает Снайпер/САУ [5] + Апгрейды до Ур.4 + +10% дальн.",
-        cost: 235,
+        cost: 260,
+        prereqs: &[1],
         unlocks_tower: Some(TowerKind::Sniper),
         unlocks_max_level: Some(4),
         income_bonus: 0,
@@ -199,17 +204,19 @@ pub const RESEARCH_TREE: [ResearchNode; 6] = [
     ResearchNode {
         tier: 5,
         title: "☣ Термитный синтез",
-        subtitle: "Открывает Био-отравитель [6] + Апгрейды до Ур.5 + +7 дох.",
-        cost: 320,
+        subtitle: "Открывает Био-отравитель [6] + Апгрейды до Ур.5 + +6 дох.",
+        cost: 360,
+        prereqs: &[4],
         unlocks_tower: Some(TowerKind::Venom),
         unlocks_max_level: Some(5),
-        income_bonus: 7,
+        income_bonus: 6,
     },
     ResearchNode {
         tier: 6,
         title: "👑 Доктрина Оверлорд",
         subtitle: "+18% урон и скорость всех башен, −20% КД навыков, +12 дохода",
-        cost: 450,
+        cost: 540,
+        prereqs: &[3, 5],
         unlocks_tower: None,
         unlocks_max_level: None,
         income_bonus: 12,
@@ -220,12 +227,33 @@ pub fn research_node_cost(tier: u8, mode: GameMode) -> Option<i32> {
     let idx = tier.checked_sub(1)? as usize;
     let base = RESEARCH_TREE.get(idx)?.cost;
     if mode == GameMode::ChaosRandom {
-        Some((((base as f32 * 0.80) / 5.0).round() as i32 * 5).max(40))
+        Some((((base as f32 * 0.82) / 5.0).round() as i32 * 5).max(50))
     } else {
         Some(base)
     }
 }
 
+/// Cost for upgrading a node's dedicated "+10% / +20% / +30%" Damage Bonus sub-branch (`cur_level`: 0..3).
+pub fn tech_bonus_cost(tier: u8, cur_level: u8, mode: GameMode) -> Option<i32> {
+    if !(1..=6).contains(&tier) || cur_level >= 3 {
+        return None;
+    }
+    let idx = (tier - 1) as i32;
+    let base = 75 + idx * 25 + if tier == 6 { 10 } else { 0 };
+    let lv_mult = match cur_level {
+        0 => 1.0,
+        1 => 1.75,
+        _ => 2.65,
+    };
+    let raw = ((base as f32 * lv_mult) / 5.0).round() as i32 * 5;
+    if mode == GameMode::ChaosRandom {
+        Some((((raw as f32 * 0.82) / 5.0).round() as i32 * 5).max(40))
+    } else {
+        Some(raw)
+    }
+}
+
+#[allow(dead_code)]
 pub fn max_tower_level_for_tier(research_tier: u8) -> u8 {
     match research_tier {
         0 => 1,
@@ -236,11 +264,13 @@ pub fn max_tower_level_for_tier(research_tier: u8) -> u8 {
     }
 }
 
+#[allow(dead_code)]
 pub fn research_damage_mult(research_tier: u8) -> f32 {
     1.0 + (if research_tier >= 2 { 0.10 } else { 0.0 })
         + (if research_tier >= 6 { 0.18 } else { 0.0 })
 }
 
+#[allow(dead_code)]
 pub fn research_speed_mult(research_tier: u8) -> f32 {
     1.0 + (if research_tier >= 3 { 0.08 } else { 0.0 })
         + (if research_tier >= 6 { 0.18 } else { 0.0 })
@@ -251,6 +281,7 @@ pub fn research_range_mult(research_tier: u8) -> f32 {
         + (if research_tier >= 6 { 0.06 } else { 0.0 })
 }
 
+#[allow(dead_code)]
 pub fn research_cd_mult(research_tier: u8, mode: GameMode) -> f32 {
     let base = if mode == GameMode::ChaosRandom { 0.65 } else { 1.0 };
     if research_tier >= 6 {
@@ -362,6 +393,7 @@ impl TowerKind {
         }
     }
 
+    #[allow(dead_code)]
     pub fn is_unlocked_at(self, research_tier: u8) -> bool {
         research_tier >= self.required_research_tier()
     }
@@ -830,16 +862,16 @@ pub fn wave_hp_multiplier(wave: u32, _intense: bool) -> f32 {
 }
 
 pub fn wave_armor_bonus(wave: u32) -> f32 {
-    ((wave.saturating_sub(5) as f32) * 0.45).min(45.0)
+    ((wave.saturating_sub(4) as f32) * 0.65).min(55.0)
 }
 
 pub fn wave_speed_multiplier(wave: u32) -> f32 {
-    1.0 + ((wave.saturating_sub(1) as f32) * 0.0045).min(0.40)
+    1.0 + ((wave.saturating_sub(1) as f32) * 0.0065).min(0.45)
 }
 
-/// Diminishing kill gold scaling (caps at 2.15x base bounty) so income & strategic upgrades matter.
+/// Diminishing kill gold scaling (caps at 1.85x base bounty) so income & strategic upgrades matter.
 pub fn wave_reward_multiplier(wave: u32) -> f32 {
-    1.0 + ((wave.saturating_sub(1) as f32) * 0.025).min(1.15)
+    1.0 + ((wave.saturating_sub(1) as f32) * 0.020).min(0.85)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1303,6 +1335,104 @@ pub struct PlayerState {
     pub repair_cd: f32,
     #[serde(default)]
     pub research_tier: u8,
+    #[serde(default)]
+    pub unlocked_techs: [bool; 6],
+    /// Individual damage bonus tier (0..=3 => +0%, +10%, +20%, +30%) per research branch.
+    #[serde(default)]
+    pub tech_damage_bonus: [u8; 6],
+}
+
+impl PlayerState {
+    pub fn has_tech(&self, tier: u8) -> bool {
+        if !(1..=6).contains(&tier) {
+            return false;
+        }
+        let idx = (tier - 1) as usize;
+        self.unlocked_techs[idx]
+            || (self.unlocked_techs == [false; 6] && self.research_tier >= tier)
+    }
+
+    pub fn can_unlock_tech(&self, tier: u8) -> bool {
+        if !(1..=6).contains(&tier) || self.has_tech(tier) {
+            return false;
+        }
+        RESEARCH_TREE[(tier - 1) as usize]
+            .prereqs
+            .iter()
+            .all(|&req| self.has_tech(req))
+    }
+
+    pub fn next_unlockable_tier(&self) -> Option<u8> {
+        (1..=6).find(|&t| self.can_unlock_tech(t))
+    }
+
+    pub fn max_tower_level(&self) -> u8 {
+        if self.has_tech(5) || self.research_tier >= 5 {
+            5
+        } else if self.has_tech(4) || self.research_tier >= 4 {
+            4
+        } else if self.has_tech(3) || self.research_tier >= 3 {
+            3
+        } else if self.has_tech(1) || self.research_tier >= 1 {
+            2
+        } else {
+            1
+        }
+    }
+
+    pub fn is_tower_unlocked(&self, kind: TowerKind) -> bool {
+        let req = kind.required_research_tier();
+        req == 0 || self.has_tech(req)
+    }
+
+    pub fn bonus_level(&self, tier: u8) -> u8 {
+        if (1..=6).contains(&tier) {
+            self.tech_damage_bonus[(tier - 1) as usize].min(3)
+        } else {
+            0
+        }
+    }
+
+    /// Combines core Plasma/Overlord multipliers with the tower's own orange branch bonus (+10%/+20%/+30%)
+    /// and Doctrine bonus (+10%/+20%/+30% global).
+    pub fn effective_tower_damage_mult(&self, kind: TowerKind) -> f32 {
+        let mut mult = 1.0;
+        if self.has_tech(2) {
+            mult += 0.10;
+        }
+        if self.has_tech(6) {
+            mult += 0.18;
+        }
+        let branch_lv = match kind {
+            TowerKind::Rapid => 0,
+            TowerKind::Slow => self.bonus_level(1),
+            TowerKind::Splash => self.bonus_level(2),
+            TowerKind::Tesla => self.bonus_level(3),
+            TowerKind::Sniper => self.bonus_level(4),
+            TowerKind::Venom => self.bonus_level(5),
+        };
+        let doctrine_lv = self.bonus_level(6);
+        mult + (branch_lv as f32) * 0.10 + (doctrine_lv as f32) * 0.10
+    }
+
+    pub fn effective_speed_mult(&self) -> f32 {
+        1.0 + (if self.has_tech(3) { 0.08 } else { 0.0 })
+            + (if self.has_tech(6) { 0.18 } else { 0.0 })
+    }
+
+    pub fn effective_range_mult(&self) -> f32 {
+        1.0 + (if self.has_tech(4) { 0.10 } else { 0.0 })
+            + (if self.has_tech(6) { 0.06 } else { 0.0 })
+    }
+
+    pub fn effective_cd_mult(&self, mode: GameMode) -> f32 {
+        let base = if mode == GameMode::ChaosRandom { 0.65 } else { 1.0 };
+        if self.has_tech(6) {
+            base * 0.80
+        } else {
+            base
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1359,6 +1489,8 @@ pub enum PlayerAction {
     UpgradeEconomy,
     RepairBase,
     UnlockResearch,
+    UnlockTech(u8),
+    UpgradeTechBonus(u8),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

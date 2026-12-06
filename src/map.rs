@@ -1,10 +1,10 @@
 use crate::model::{GameMode, MapLayout, PlayerId, Tower};
 
-pub const DUAL_COLS: i32 = 10;
-pub const DUAL_ROWS: i32 = 10;
+pub const DUAL_COLS: i32 = 13;
+pub const DUAL_ROWS: i32 = 13;
 
-pub const TUG_COLS: i32 = 18;
-pub const TUG_ROWS: i32 = 10;
+pub const TUG_COLS: i32 = 22;
+pub const TUG_ROWS: i32 = 13;
 
 /// Free-placement radii (in tile-world units)
 pub const TOWER_RADIUS: f32 = 0.35;
@@ -16,34 +16,34 @@ pub const TOWER_MIN_SPACING: f32 = TOWER_RADIUS * 2.02; // ~0.707
 pub fn dual_waypoints(layout: MapLayout, _player: PlayerId) -> Vec<(f32, f32)> {
     match layout {
         MapLayout::Snake => vec![
-            (0.0, 1.5),
-            (7.5, 1.5),
-            (7.5, 4.5),
-            (2.5, 4.5),
-            (2.5, 7.5),
-            (8.5, 7.5),
-            (8.5, 8.6),
+            (0.0, 2.0),
+            (10.0, 2.0),
+            (10.0, 5.8),
+            (3.0, 5.8),
+            (3.0, 9.8),
+            (11.0, 9.8),
+            (11.0, 11.2),
         ],
         MapLayout::Spiral => vec![
-            (0.0, 1.2),
-            (8.8, 1.2),
+            (0.0, 1.5),
+            (11.5, 1.5),
+            (11.5, 11.5),
+            (1.5, 11.5),
+            (1.5, 4.2),
+            (8.8, 4.2),
             (8.8, 8.8),
-            (1.2, 8.8),
-            (1.2, 3.3),
-            (6.7, 3.3),
-            (6.7, 6.7),
-            (4.2, 6.7),
-            (4.2, 5.0),
+            (5.2, 8.8),
+            (5.2, 6.5),
         ],
         MapLayout::Zigzag => vec![
-            (0.0, 2.0),
-            (2.2, 2.0),
-            (2.2, 8.0),
-            (5.0, 8.0),
-            (5.0, 1.6),
-            (7.8, 1.6),
-            (7.8, 8.2),
-            (8.8, 8.2),
+            (0.0, 2.5),
+            (2.8, 2.5),
+            (2.8, 10.5),
+            (6.5, 10.5),
+            (6.5, 2.0),
+            (10.2, 2.0),
+            (10.2, 10.6),
+            (11.4, 10.6),
         ],
     }
 }
@@ -52,12 +52,12 @@ pub fn dual_waypoints(layout: MapLayout, _player: PlayerId) -> Vec<(f32, f32)> {
 /// `lane` = 0 (Top) or 1 (Bottom).
 pub fn tug_waypoints(lane: u8, march_toward: PlayerId) -> Vec<(f32, f32)> {
     let top_lr = [
-        (0.8, 2.5),
-        (4.5, 2.5),
-        (4.5, 3.5),
-        (13.5, 3.5),
-        (13.5, 2.5),
-        (17.2, 2.5),
+        (0.9, 3.2),
+        (5.5, 3.2),
+        (5.5, 4.5),
+        (16.5, 4.5),
+        (16.5, 3.2),
+        (TUG_COLS as f32 - 0.9, 3.2),
     ];
     let mut pts: Vec<(f32, f32)> = if lane == 0 {
         top_lr.to_vec()
@@ -176,9 +176,9 @@ pub fn check_free_placement(
                 return Err("Выход за границы карты");
             }
             let valid_x = if owner.tug_side() == 0 {
-                (1.12..=8.62).contains(&x)
+                (1.25..=(TUG_COLS as f32 * 0.5 - 0.40)).contains(&x)
             } else {
-                (9.38..=16.88).contains(&x)
+                ((TUG_COLS as f32 * 0.5 + 0.40)..=(TUG_COLS as f32 - 1.25)).contains(&x)
             };
             if !valid_x {
                 return Err("Нельзя строить на чужой территории или у цитадели!");
@@ -211,18 +211,19 @@ pub fn check_free_placement(
 /// Candidate free-placement points for AI bot (sampled at 0.5-tile resolution)
 pub fn bot_candidate_spots(mode: GameMode, layout: MapLayout, owner: PlayerId) -> Vec<(f32, f32)> {
     let mut out = Vec::new();
-    let (x_min, x_max) = match mode {
+    let (x_min, x_max, y_max) = match mode {
         GameMode::TugOfWar => {
+            let half = TUG_COLS as f32 * 0.5;
             if owner.tug_side() == 0 {
-                (1.3, 8.4)
+                (1.4, half - 0.65, TUG_ROWS as f32 - 0.65)
             } else {
-                (9.6, 16.7)
+                (half + 0.65, TUG_COLS as f32 - 1.4, TUG_ROWS as f32 - 0.65)
             }
         }
-        _ => (0.6, DUAL_COLS as f32 - 0.6),
+        _ => (0.65, DUAL_COLS as f32 - 0.65, DUAL_ROWS as f32 - 0.65),
     };
     let mut y = 0.65_f32;
-    while y <= 9.35 {
+    while y <= y_max {
         let mut x = x_min;
         while x <= x_max {
             if check_free_placement(mode, layout, owner, x, y, &[]).is_ok() {

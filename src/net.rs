@@ -115,12 +115,6 @@ pub fn detect_local_ip() -> String {
     "127.0.0.1".to_string()
 }
 
-pub fn default_player_name() -> String {
-    std::env::var("USERNAME")
-        .or_else(|_| std::env::var("USER"))
-        .unwrap_or_else(|_| "Игрок".to_string())
-}
-
 pub fn spawn_lan_scan() -> mpsc::Receiver<Vec<DiscoveredLobbyEntry>> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {

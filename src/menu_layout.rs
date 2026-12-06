@@ -3,9 +3,8 @@ use eframe::egui::{
     TextureHandle, Ui, Vec2,
 };
 
-use crate::ui_kit::{draw_icon, UiIcon};
+use crate::ui_kit::{draw_icon, draw_scifi_button_visual, UiIcon, ACCENT_CYAN, ACCENT_RED};
 
-pub const PANEL: Color32 = Color32::from_rgb(10, 26, 43);
 pub const PANEL_SOLID: Color32 = Color32::from_rgb(12, 26, 44);
 pub const PALE: Color32 = Color32::from_rgb(227, 240, 255);
 pub const MUTED: Color32 = Color32::from_rgb(164, 190, 216);
@@ -13,7 +12,7 @@ pub const CYAN: Color32 = Color32::from_rgb(63, 212, 255);
 pub const GREEN: Color32 = Color32::from_rgb(113, 250, 133);
 
 fn panel_bg() -> Color32 {
-    Color32::from_rgba_unmultiplied(11, 25, 42, 226)
+    Color32::from_rgba_unmultiplied(8, 21, 38, 224)
 }
 
 pub struct MenuLayout {
@@ -28,42 +27,14 @@ impl MenuLayout {
         Self { origin: ui.max_rect().min, scale: ui.available_width() / Self::SIZE.x }
     }
 
-    pub fn new(ui: &Ui, background: &TextureHandle) -> Self {
-        let screen = ui.max_rect();
-        let painter = ui.painter();
-        painter.rect_filled(screen, 0.0, Color32::from_rgb(5, 11, 20));
-
-        // Cover-fit background across full window without letterbox bars
-        let bg_size = background.size_vec2();
-        let screen_ratio = screen.width() / screen.height().max(1.0);
-        let bg_ratio = bg_size.x / bg_size.y.max(1.0);
-        let uv = if bg_ratio > screen_ratio {
-            let uv_w = (screen_ratio / bg_ratio).clamp(0.05, 1.0);
-            let pad = (1.0 - uv_w) * 0.5;
-            Rect::from_min_max(pos2(pad, 0.0), pos2(1.0 - pad, 1.0))
-        } else {
-            let uv_h = (bg_ratio / screen_ratio).clamp(0.05, 1.0);
-            let pad = (1.0 - uv_h) * 0.5;
-            Rect::from_min_max(pos2(0.0, pad), pos2(1.0, 1.0 - pad))
-        };
-        painter.image(background.id(), screen, uv, Color32::WHITE);
-
-        // Dark edge vignette + subtle top/bottom HUD band for sharp contrast
-        painter.rect_filled(screen, 0.0, Color32::from_rgba_unmultiplied(4, 10, 19, 55));
-        painter.rect_filled(
-            Rect::from_min_max(screen.min, pos2(screen.right(), screen.top() + screen.height() * 0.14)),
-            0.0,
-            Color32::from_rgba_unmultiplied(4, 9, 18, 130),
-        );
-        painter.rect_filled(
-            Rect::from_min_max(pos2(screen.left(), screen.bottom() - screen.height() * 0.16), screen.max),
-            0.0,
-            Color32::from_rgba_unmultiplied(4, 9, 18, 135),
-        );
-
-        let scale = (screen.width() / Self::SIZE.x).min(screen.height() / Self::SIZE.y);
-        let canvas = Rect::from_center_size(screen.center(), Self::SIZE * scale);
-        Self { origin: canvas.min, scale }
+    pub fn in_region(region: Rect, y_min_virtual: f32, y_max_virtual: f32) -> Self {
+        let virt_h = (y_max_virtual - y_min_virtual).max(100.0);
+        let scale = (region.width() / Self::SIZE.x).min(region.height() / virt_h);
+        let used_w = Self::SIZE.x * scale;
+        let used_h = virt_h * scale;
+        let left = region.center().x - used_w * 0.5;
+        let top = region.center().y - used_h * 0.5 - y_min_virtual * scale;
+        Self { origin: pos2(left, top), scale }
     }
 
     pub fn panel(&self, ui: &Ui, bounds: [f32; 4], accent: Color32) {
@@ -120,6 +91,13 @@ impl MenuLayout {
         ui.painter().image(texture.id(), rect, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), tint);
     }
 
+    pub fn sprite_uv(&self, ui: &Ui, texture: &TextureHandle, bounds: [f32; 4], uv: Rect, cell_size: Vec2, tint: Color32) {
+        let slot = self.rect(bounds);
+        let scale = (slot.width() / cell_size.x.max(1.0)).min(slot.height() / cell_size.y.max(1.0));
+        let rect = Rect::from_center_size(slot.center(), cell_size * scale);
+        ui.painter().image(texture.id(), rect, uv, tint);
+    }
+
     pub fn image(&self, ui: &Ui, texture: &TextureHandle, bounds: [f32; 4], border: Option<Color32>) {
         let slot = self.rect(bounds);
         let tex_size = texture.size_vec2();
@@ -159,49 +137,6 @@ impl MenuLayout {
         painter.text(point, align, label, FontId::proportional(size * self.scale), color);
     }
 
-    pub fn title_logo(&self, ui: &Ui, bounds: [f32; 4]) {
-        let rect = self.rect(bounds);
-        let painter = ui.painter();
-        let center_x = rect.center().x;
-        let top_y = rect.top();
-
-        // Tactical crown crest above title
-        let crest_y = top_y + 26.0 * self.scale;
-        draw_icon(painter, pos2(center_x, crest_y), 44.0 * self.scale, UiIcon::Shield, CYAN);
-        painter.line_segment(
-            [pos2(rect.left() + 26.0 * self.scale, crest_y + 26.0 * self.scale), pos2(rect.right() - 26.0 * self.scale, crest_y + 26.0 * self.scale)],
-            Stroke::new(2.0 * self.scale, CYAN.gamma_multiply(0.7)),
-        );
-
-        // Layered shadow + bold "BASTION"
-        let main_font = FontId::proportional(68.0 * self.scale);
-        let sub_font = FontId::proportional(58.0 * self.scale);
-        let y1 = top_y + 106.0 * self.scale;
-        let y2 = top_y + 168.0 * self.scale;
-        for (dx, dy) in [(0.0, 4.0), (2.0, 2.0), (-2.0, -2.0)] {
-            painter.text(
-                pos2(center_x + dx * self.scale, y1 + dy * self.scale),
-                Align2::CENTER_CENTER,
-                "BASTION",
-                main_font.clone(),
-                Color32::from_rgba_unmultiplied(4, 12, 24, 210),
-            );
-            painter.text(
-                pos2(center_x + dx * self.scale, y2 + dy * self.scale),
-                Align2::CENTER_CENTER,
-                "CLASH",
-                sub_font.clone(),
-                Color32::from_rgba_unmultiplied(4, 18, 36, 220),
-            );
-        }
-        painter.text(pos2(center_x, y1), Align2::CENTER_CENTER, "BASTION", main_font, Color32::from_rgb(235, 244, 255));
-        painter.text(pos2(center_x, y2), Align2::CENTER_CENTER, "CLASH", sub_font, CYAN);
-        painter.line_segment(
-            [pos2(rect.left() + 48.0 * self.scale, y2 + 38.0 * self.scale), pos2(rect.right() - 48.0 * self.scale, y2 + 38.0 * self.scale)],
-            Stroke::new(1.6 * self.scale, CYAN.gamma_multiply(0.45)),
-        );
-    }
-
     pub fn edit(&self, ui: &mut Ui, bounds: [f32; 4], text: &mut String, hint: &str, limit: usize) -> Response {
         ui.put(
             self.rect(bounds),
@@ -212,12 +147,13 @@ impl MenuLayout {
         )
     }
 
-    pub fn button(
+    pub fn button_variant(
         &self,
         ui: &mut Ui,
         bounds: [f32; 4],
         label: &str,
         icon: Option<UiIcon>,
+        accent: Color32,
         primary: bool,
         enabled: bool,
     ) -> Response {
@@ -229,62 +165,68 @@ impl MenuLayout {
         );
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, label));
         let active = response.hovered() || response.has_focus();
+        let down = enabled && response.is_pointer_button_down_on();
         if enabled && response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        let (top, middle, edge) = match (primary, enabled, active) {
-            (_, false, _) => ([29, 43, 56], [14, 24, 34], MUTED.gamma_multiply(0.48)),
-            (true, true, true) => ([66, 221, 67], [16, 94, 25], GREEN),
-            (true, true, false) => ([36, 181, 49], [8, 69, 23], GREEN),
-            (_, true, true) => ([54, 117, 171], [15, 42, 66], CYAN),
-            _ => ([41, 79, 118], [11, 25, 43], Color32::from_rgb(111, 169, 213)),
-        };
         let painter = ui.painter();
-        let cut = rect.height().min(rect.width()) * 0.22;
-        let points = bevel(rect, cut);
-        if primary && enabled {
-            for (spread, alpha) in [(11.0, 30), (5.0, 70)] {
-                painter.add(Shape::convex_polygon(
-                    bevel(rect.expand(spread * self.scale), cut),
-                    Color32::from_rgba_unmultiplied(61, 251, 85, alpha),
-                    Stroke::NONE,
-                ));
-            }
-        }
-        let mut mesh = egui::epaint::Mesh::default();
-        mesh.colored_vertex(rect.center(), Color32::from_rgb(middle[0], middle[1], middle[2]));
-        for (index, &point) in points.iter().enumerate() {
-            let color = if matches!(index, 0 | 1 | 2 | 7) { top } else { middle };
-            mesh.colored_vertex(point, Color32::from_rgb(color[0], color[1], color[2]));
-            mesh.add_triangle(0, index as u32 + 1, ((index + 1) % points.len()) as u32 + 1);
-        }
-        painter.add(Shape::mesh(mesh));
-        painter.add(Shape::closed_line(points, Stroke::new(1.8 * self.scale, edge)));
+        draw_scifi_button_visual(painter, rect, accent, enabled, active, down, primary);
+        let icon_col = if !enabled {
+            MUTED
+        } else if primary {
+            GREEN
+        } else if accent == ACCENT_RED {
+            ACCENT_RED
+        } else {
+            CYAN
+        };
         let mut text_bounds = bounds;
         if let Some(icon) = icon {
             draw_icon(
                 painter,
-                rect.left_center() + vec2(rect.height() * 0.53, 0.0),
-                rect.height() * 0.47,
+                rect.left_center() + vec2(rect.height() * 0.46, 0.0),
+                rect.height() * 0.42,
                 icon,
-                edge,
+                icon_col,
             );
-            text_bounds[0] += bounds[3] * 0.65;
-            text_bounds[2] -= bounds[3] * 0.65;
+            text_bounds[0] += bounds[3] * 0.72;
+            text_bounds[2] -= bounds[3] * 0.84;
         }
-        self.text(
-            ui,
-            text_bounds,
+        let base_font = if primary {
+            (bounds[3] * 0.35).min(38.0)
+        } else {
+            (bounds[3] * 0.42).clamp(15.0, 24.0)
+        };
+        let fit_font = (text_bounds[2] / (label.chars().count().max(1) as f32 * 0.64)).max(13.0);
+        let btn_rect = self.rect(text_bounds);
+        let painter = ui.painter().with_clip_rect(btn_rect);
+        let f_sz = base_font.min(fit_font) * self.scale;
+        let f_id = if primary {
+            crate::ui_kit::font_bold(f_sz)
+        } else {
+            crate::ui_kit::font_medium(f_sz)
+        };
+        painter.text(
+            btn_rect.center(),
+            Align2::CENTER_CENTER,
             label,
-            if primary {
-                (bounds[3] * 0.37).min(45.0)
-            } else {
-                (bounds[3] * 0.43).clamp(15.0, 25.0)
-            },
+            f_id,
             if enabled { PALE } else { MUTED },
-            true,
         );
         response
+    }
+
+    pub fn button(
+        &self,
+        ui: &mut Ui,
+        bounds: [f32; 4],
+        label: &str,
+        icon: Option<UiIcon>,
+        primary: bool,
+        enabled: bool,
+    ) -> Response {
+        let accent = if primary { GREEN } else { ACCENT_CYAN };
+        self.button_variant(ui, bounds, label, icon, accent, primary, enabled)
     }
 
     pub fn card(&self, ui: &mut Ui, bounds: [f32; 4], label: &str, selected: bool) -> Response {
@@ -302,12 +244,21 @@ impl MenuLayout {
         ui.painter().add(Shape::convex_polygon(
             bevel(rect, 13.0 * self.scale),
             if selected {
-                Color32::from_rgba_unmultiplied(15, 55, 84, 238)
+                Color32::from_rgba_unmultiplied(15, 55, 84, 240)
             } else {
-                PANEL
+                Color32::from_rgba_unmultiplied(10, 24, 41, 228)
             },
-            Stroke::new(if selected { 2.8 * self.scale } else { self.scale }, outline),
+            Stroke::new(if selected { 2.4 * self.scale } else { 1.3 * self.scale }, outline),
         ));
+        if selected {
+            ui.painter().line_segment(
+                [
+                    rect.left_top() + vec2(18.0, 2.5) * self.scale,
+                    rect.right_top() + vec2(-18.0, 2.5) * self.scale,
+                ],
+                Stroke::new(2.0 * self.scale, CYAN.gamma_multiply(0.85)),
+            );
+        }
         response
     }
 
@@ -320,7 +271,9 @@ impl MenuLayout {
             4.0 * self.scale,
             Stroke::new(self.scale, Color32::from_rgb(66, 102, 134)),
         );
-        self.text(ui, [x + arrow, y, width - 2.0 * arrow, height], value, 21.0, PALE, true);
+        let inner_w = (width - 2.0 * arrow - 8.0).max(40.0);
+        let fit = (inner_w / (value.chars().count().max(1) as f32 * 0.58)).max(12.5);
+        self.text(ui, [x + arrow + 4.0, y, inner_w, height], value, 21.0_f32.min(fit), PALE, true);
         let left = self.button(ui, [x, y, arrow, height], "‹", None, false, prev);
         let right = self.button(ui, [x + width - arrow, y, arrow, height], "›", None, false, next);
         right.clicked() as isize - left.clicked() as isize

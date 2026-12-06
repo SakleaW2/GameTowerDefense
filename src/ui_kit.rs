@@ -1,29 +1,41 @@
+#![allow(dead_code)]
+
+use eframe::egui::epaint::Mesh;
 use eframe::egui::{
-    self, Align2, Color32, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2,
+    self, pos2, Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, Response, Sense, Shape,
+    Stroke, Ui, Vec2,
 };
 
-// Спокойная, контрастная тактическая палитра («Tactical Slate & Gold»)
-pub const BG_PANEL: Color32 = Color32::from_rgb(17, 25, 36);
-pub const BG_CARD: Color32 = Color32::from_rgb(23, 34, 47);
-pub const BG_INSET: Color32 = Color32::from_rgb(13, 22, 32);
+pub fn font_medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("medium".into()))
+}
 
-pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(50, 70, 82);
-pub const BORDER_STRONG: Color32 = Color32::from_rgb(78, 110, 123);
+pub fn font_bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("bold".into()))
+}
 
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(236, 241, 248);
-pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(156, 170, 192);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(112, 124, 145);
+// Единая Sci-Fi / High-Tech палитра для всех 8 экранов Bastion Clash
+pub const BG_PANEL: Color32 = Color32::from_rgb(10, 22, 38);
+pub const BG_CARD: Color32 = Color32::from_rgb(13, 28, 48);
+pub const BG_INSET: Color32 = Color32::from_rgb(8, 18, 32);
 
-pub const ACCENT_BLUE: Color32 = Color32::from_rgb(91, 181, 216);
-pub const ACCENT_TEAL: Color32 = Color32::from_rgb(75, 192, 174);
-pub const ACCENT_GREEN: Color32 = Color32::from_rgb(62, 200, 138);
-pub const ACCENT_GOLD: Color32 = Color32::from_rgb(232, 190, 108);
-pub const ACCENT_RED: Color32 = Color32::from_rgb(222, 94, 94);
-pub const ACCENT_SLATE: Color32 = Color32::from_rgb(142, 154, 176);
+pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(48, 76, 104);
+pub const BORDER_STRONG: Color32 = Color32::from_rgb(72, 118, 156);
+
+pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(232, 243, 255);
+pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(164, 192, 220);
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(112, 138, 166);
+
+pub const ACCENT_CYAN: Color32 = Color32::from_rgb(63, 212, 255);
+pub const ACCENT_BLUE: Color32 = Color32::from_rgb(63, 212, 255);
+pub const ACCENT_TEAL: Color32 = Color32::from_rgb(45, 206, 186);
+pub const ACCENT_GREEN: Color32 = Color32::from_rgb(66, 221, 96);
+pub const ACCENT_GOLD: Color32 = Color32::from_rgb(250, 204, 21);
+pub const ACCENT_RED: Color32 = Color32::from_rgb(239, 83, 80);
+pub const ACCENT_SLATE: Color32 = Color32::from_rgb(122, 146, 174);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiIcon {
-    #[allow(dead_code)]
     TowerEmblem,
     Tech,
     Shield,
@@ -45,9 +57,10 @@ pub enum UiIcon {
     Users,
     Bot,
     Skull,
+    Gear,
 }
 
-/// Рисует чёткую векторную иконку сглаженными примитивами (никаких битых системных эмодзи).
+/// Рисует чёткую векторную иконку сглаженными примитивами.
 pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: UiIcon, color: Color32) {
     let r = size * 0.44;
     let st = Stroke::new((size * 0.11).clamp(1.3, 2.4), color);
@@ -67,7 +80,6 @@ pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: UiIcon, color
                 Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 36),
                 st,
             ));
-            // Силуэт башни внутри щита
             painter.rect_filled(
                 Rect::from_center_size(
                     center + Vec2::new(0.0, r * 0.08),
@@ -88,17 +100,31 @@ pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: UiIcon, color
             }
         }
         UiIcon::Tech => {
-            // Разветвлённое дерево узлов технологий
             let a = Pos2::new(center.x - r * 0.58, center.y + r * 0.48);
             let b = Pos2::new(center.x, center.y - r * 0.55);
             let c = Pos2::new(center.x + r * 0.58, center.y + r * 0.48);
             painter.line_segment([a, b], thin);
             painter.line_segment([b, c], thin);
-            painter.line_segment([a, c], Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 110)));
+            painter.line_segment(
+                [a, c],
+                Stroke::new(
+                    1.0_f32,
+                    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 110),
+                ),
+            );
             let nr = (r * 0.27).max(2.0);
             painter.circle_filled(b, nr * 1.1, color);
             painter.circle_filled(a, nr * 0.9, color);
             painter.circle_filled(c, nr * 0.9, color);
+        }
+        UiIcon::Gear => {
+            painter.circle_stroke(center, r * 0.54, st);
+            painter.circle_filled(center, (r * 0.21).max(1.5), color);
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::FRAC_PI_4;
+                let dir = Vec2::angled(a);
+                painter.line_segment([center + dir * (r * 0.58), center + dir * (r * 0.88)], st);
+            }
         }
         UiIcon::Shield => {
             let pts = vec![
@@ -123,7 +149,11 @@ pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: UiIcon, color
             );
         }
         UiIcon::Coin => {
-            painter.circle_filled(center, r * 0.88, Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 48));
+            painter.circle_filled(
+                center,
+                r * 0.88,
+                Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 48),
+            );
             painter.circle_stroke(center, r * 0.88, st);
             painter.circle_stroke(center, r * 0.46, thin);
         }
@@ -143,7 +173,11 @@ pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: UiIcon, color
                 center + Vec2::new(0.0, r * 0.25),
                 Vec2::new(r * 1.18, r * 0.92),
             );
-            painter.rect_filled(body, 2.0, Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 45));
+            painter.rect_filled(
+                body,
+                2.0,
+                Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 45),
+            );
             painter.rect_stroke(body, 2.0, thin);
             let top = center + Vec2::new(0.0, -r * 0.22);
             painter.circle_stroke(top, r * 0.38, thin);
@@ -157,10 +191,22 @@ pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: UiIcon, color
         }
         UiIcon::Crosshair => {
             painter.circle_stroke(center, r * 0.68, thin);
-            painter.line_segment([Pos2::new(center.x - r * 0.95, center.y), Pos2::new(center.x - r * 0.35, center.y)], thin);
-            painter.line_segment([Pos2::new(center.x + r * 0.35, center.y), Pos2::new(center.x + r * 0.95, center.y)], thin);
-            painter.line_segment([Pos2::new(center.x, center.y - r * 0.95), Pos2::new(center.x, center.y - r * 0.35)], thin);
-            painter.line_segment([Pos2::new(center.x, center.y + r * 0.35), Pos2::new(center.x, center.y + r * 0.95)], thin);
+            painter.line_segment(
+                [Pos2::new(center.x - r * 0.95, center.y), Pos2::new(center.x - r * 0.35, center.y)],
+                thin,
+            );
+            painter.line_segment(
+                [Pos2::new(center.x + r * 0.35, center.y), Pos2::new(center.x + r * 0.95, center.y)],
+                thin,
+            );
+            painter.line_segment(
+                [Pos2::new(center.x, center.y - r * 0.95), Pos2::new(center.x, center.y - r * 0.35)],
+                thin,
+            );
+            painter.line_segment(
+                [Pos2::new(center.x, center.y + r * 0.35), Pos2::new(center.x, center.y + r * 0.95)],
+                thin,
+            );
             painter.circle_filled(center, (r * 0.16).max(1.3), color);
         }
         UiIcon::Frost => {
@@ -195,8 +241,16 @@ pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: UiIcon, color
         UiIcon::Pause => {
             let w = (r * 0.34).max(2.2);
             let h = r * 1.32;
-            painter.rect_filled(Rect::from_center_size(center - Vec2::new(r * 0.36, 0.0), Vec2::new(w, h)), 1.0, color);
-            painter.rect_filled(Rect::from_center_size(center + Vec2::new(r * 0.36, 0.0), Vec2::new(w, h)), 1.0, color);
+            painter.rect_filled(
+                Rect::from_center_size(center - Vec2::new(r * 0.36, 0.0), Vec2::new(w, h)),
+                1.0,
+                color,
+            );
+            painter.rect_filled(
+                Rect::from_center_size(center + Vec2::new(r * 0.36, 0.0), Vec2::new(w, h)),
+                1.0,
+                color,
+            );
         }
         UiIcon::FastForward => {
             for dx in [-r * 0.36, r * 0.26] {
@@ -222,7 +276,10 @@ pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: UiIcon, color
         UiIcon::Exit => {
             let d = r * 0.56;
             painter.line_segment([center - Vec2::new(d, d), center + Vec2::new(d, d)], st);
-            painter.line_segment([Pos2::new(center.x + d, center.y - d), Pos2::new(center.x - d, center.y + d)], st);
+            painter.line_segment(
+                [Pos2::new(center.x + d, center.y - d), Pos2::new(center.x - d, center.y + d)],
+                st,
+            );
         }
         UiIcon::Check => {
             let p1 = Pos2::new(center.x - r * 0.68, center.y + r * 0.05);
@@ -258,7 +315,10 @@ pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: UiIcon, color
         UiIcon::Users => {
             painter.circle_filled(center + Vec2::new(-r * 0.25, -r * 0.34), r * 0.32, color);
             painter.rect_filled(
-                Rect::from_center_size(center + Vec2::new(-r * 0.25, r * 0.34), Vec2::new(r * 0.88, r * 0.56)),
+                Rect::from_center_size(
+                    center + Vec2::new(-r * 0.25, r * 0.34),
+                    Vec2::new(r * 0.88, r * 0.56),
+                ),
                 3.0,
                 color,
             );
@@ -269,24 +329,49 @@ pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: UiIcon, color
             );
         }
         UiIcon::Bot => {
-            let head = Rect::from_center_size(center + Vec2::new(0.0, r * 0.12), Vec2::new(r * 1.32, r * 1.02));
+            let head = Rect::from_center_size(
+                center + Vec2::new(0.0, r * 0.12),
+                Vec2::new(r * 1.32, r * 1.02),
+            );
             painter.rect_stroke(head, 3.0, thin);
-            painter.line_segment([Pos2::new(center.x, head.top()), Pos2::new(center.x, center.y - r * 0.82)], thin);
+            painter.line_segment(
+                [Pos2::new(center.x, head.top()), Pos2::new(center.x, center.y - r * 0.82)],
+                thin,
+            );
             painter.circle_filled(Pos2::new(center.x, center.y - r * 0.85), (r * 0.15).max(1.5), color);
-            painter.circle_filled(Pos2::new(center.x - r * 0.28, center.y + r * 0.08), (r * 0.14).max(1.4), color);
-            painter.circle_filled(Pos2::new(center.x + r * 0.28, center.y + r * 0.08), (r * 0.14).max(1.4), color);
+            painter.circle_filled(
+                Pos2::new(center.x - r * 0.28, center.y + r * 0.08),
+                (r * 0.14).max(1.4),
+                color,
+            );
+            painter.circle_filled(
+                Pos2::new(center.x + r * 0.28, center.y + r * 0.08),
+                (r * 0.14).max(1.4),
+                color,
+            );
         }
         UiIcon::Skull => {
             let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 230);
             painter.circle_filled(center - Vec2::new(0.0, r * 0.14), r * 0.66, fill);
             painter.rect_filled(
-                Rect::from_center_size(center + Vec2::new(0.0, r * 0.44), Vec2::new(r * 0.72, r * 0.50)),
+                Rect::from_center_size(
+                    center + Vec2::new(0.0, r * 0.44),
+                    Vec2::new(r * 0.72, r * 0.50),
+                ),
                 2.0,
                 fill,
             );
             let eye_col = Color32::from_rgb(10, 22, 36);
-            painter.circle_filled(center + Vec2::new(-r * 0.25, -r * 0.08), (r * 0.17).max(1.6), eye_col);
-            painter.circle_filled(center + Vec2::new(r * 0.25, -r * 0.08), (r * 0.17).max(1.6), eye_col);
+            painter.circle_filled(
+                center + Vec2::new(-r * 0.25, -r * 0.08),
+                (r * 0.17).max(1.6),
+                eye_col,
+            );
+            painter.circle_filled(
+                center + Vec2::new(r * 0.25, -r * 0.08),
+                (r * 0.17).max(1.6),
+                eye_col,
+            );
             for dx in [-r * 0.18, 0.0, r * 0.18] {
                 painter.line_segment(
                     [center + Vec2::new(dx, r * 0.44), center + Vec2::new(dx, r * 0.68)],
@@ -297,7 +382,164 @@ pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: UiIcon, color
     }
 }
 
-/// Объёмная тактическая карточка с верхней световой кромкой, мягкой тенью и цветным акцентом.
+/// Скошенный восьмиугольный контур Sci-Fi панели / кнопки.
+pub fn chamfer_points(rect: Rect, cut: f32) -> Vec<Pos2> {
+    let c = cut.min(rect.width() * 0.26).min(rect.height() * 0.26);
+    vec![
+        pos2(rect.left() + c, rect.top()),
+        pos2(rect.right() - c, rect.top()),
+        pos2(rect.right(), rect.top() + c),
+        pos2(rect.right(), rect.bottom() - c),
+        pos2(rect.right() - c, rect.bottom()),
+        pos2(rect.left() + c, rect.bottom()),
+        pos2(rect.left(), rect.bottom() - c),
+        pos2(rect.left(), rect.top() + c),
+    ]
+}
+
+/// Единая Sci-Fi панель со скошенными углами, внутренним кантом и верхним бликом.
+pub fn draw_chamfer_panel(
+    painter: &Painter,
+    rect: Rect,
+    cut: f32,
+    fill: Color32,
+    border: Color32,
+    glow: bool,
+) {
+    let pts = chamfer_points(rect, cut);
+    if glow {
+        painter.add(Shape::convex_polygon(
+            chamfer_points(rect.expand(3.0), cut + 2.0),
+            Color32::from_rgba_unmultiplied(border.r(), border.g(), border.b(), 26),
+            Stroke::NONE,
+        ));
+    }
+    painter.add(Shape::convex_polygon(
+        pts.clone(),
+        fill,
+        Stroke::new(1.5_f32, border),
+    ));
+    let inner_c = (cut - 2.0).max(2.0);
+    if rect.width() > 28.0 && rect.height() > 22.0 {
+        painter.add(Shape::closed_line(
+            chamfer_points(rect.shrink(2.0), inner_c),
+            Stroke::new(0.8_f32, border.gamma_multiply(0.28)),
+        ));
+        let inset_x = (cut + 8.0).min(rect.width() * 0.25);
+        painter.line_segment(
+            [
+                pos2(rect.left() + inset_x, rect.top() + 2.2),
+                pos2(rect.right() - inset_x, rect.top() + 2.2),
+            ],
+            Stroke::new(1.5_f32, border.gamma_multiply(0.55)),
+        );
+    }
+}
+
+/// Плавное радиальное свечение без ступенчатых полос (вершинный градиент).
+pub fn draw_radial_glow(painter: &Painter, center: Pos2, radius: f32, color: Color32, center_alpha: u8) {
+    let segs = 28_usize;
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(
+        center,
+        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), center_alpha),
+    );
+    let edge_col = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 0);
+    for i in 0..segs {
+        let a = i as f32 * std::f32::consts::TAU / segs as f32;
+        mesh.colored_vertex(center + Vec2::angled(a) * radius, edge_col);
+    }
+    for i in 0..segs as u32 {
+        let next = if i + 1 < segs as u32 { i + 1 } else { 0 };
+        mesh.add_triangle(0, i + 1, next + 1);
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
+/// Отрисовывает единую скошенную Sci-Fi кнопку по цвету акцента (`ACCENT_GREEN`, `ACCENT_CYAN`, `ACCENT_RED`, `ACCENT_GOLD`, `ACCENT_SLATE`).
+pub fn draw_scifi_button_visual(
+    painter: &Painter,
+    rect: Rect,
+    accent: Color32,
+    enabled: bool,
+    hovered: bool,
+    down: bool,
+    is_primary_green: bool,
+) {
+    let cut = rect.height().min(rect.width()) * 0.22;
+    let pts = chamfer_points(rect, cut);
+
+    let is_red = accent.r() > 190 && accent.g() < 120;
+    let is_gold = accent.r() > 210 && accent.g() > 160 && accent.b() < 100;
+    let is_slate = accent.r().abs_diff(accent.b()) < 60 && accent.g() < 170;
+
+    let (top, mid, edge) = if !enabled {
+        ([29, 43, 56], [14, 24, 34], TEXT_MUTED.gamma_multiply(0.55))
+    } else if is_primary_green {
+        if down {
+            ([26, 145, 40], [10, 62, 22], Color32::from_rgb(113, 250, 133))
+        } else if hovered {
+            ([66, 221, 74], [16, 94, 26], Color32::from_rgb(113, 250, 133))
+        } else {
+            ([36, 181, 52], [8, 69, 23], Color32::from_rgb(98, 240, 124))
+        }
+    } else if is_red {
+        if down {
+            ([122, 32, 38], [58, 16, 20], Color32::from_rgb(248, 113, 113))
+        } else if hovered {
+            ([176, 46, 52], [84, 20, 26], Color32::from_rgb(252, 129, 129))
+        } else {
+            ([138, 36, 42], [62, 16, 22], Color32::from_rgb(239, 83, 80))
+        }
+    } else if is_gold {
+        if down {
+            ([132, 92, 18], [62, 42, 10], Color32::from_rgb(253, 224, 71))
+        } else if hovered {
+            ([182, 128, 26], [88, 58, 12], Color32::from_rgb(253, 224, 71))
+        } else {
+            ([148, 102, 20], [66, 44, 10], Color32::from_rgb(250, 204, 21))
+        }
+    } else if is_slate {
+        if hovered {
+            ([56, 78, 102], [22, 34, 48], Color32::from_rgb(164, 192, 220))
+        } else {
+            ([42, 60, 82], [16, 26, 38], Color32::from_rgb(116, 144, 174))
+        }
+    } else if down {
+        ([32, 74, 112], [11, 28, 46], ACCENT_CYAN)
+    } else if hovered {
+        ([54, 117, 171], [15, 42, 66], ACCENT_CYAN)
+    } else {
+        ([41, 79, 118], [11, 25, 43], Color32::from_rgb(98, 176, 224))
+    };
+
+    if is_primary_green && enabled {
+        for (spread, alpha) in [(8.0_f32, 26_u8), (4.0, 56)] {
+            painter.add(Shape::convex_polygon(
+                chamfer_points(rect.expand(spread), cut + spread * 0.4),
+                Color32::from_rgba_unmultiplied(61, 251, 95, alpha),
+                Stroke::NONE,
+            ));
+        }
+    } else if enabled && hovered {
+        painter.add(Shape::convex_polygon(
+            chamfer_points(rect.expand(3.5), cut + 1.5),
+            Color32::from_rgba_unmultiplied(edge.r(), edge.g(), edge.b(), 34),
+            Stroke::NONE,
+        ));
+    }
+
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(rect.center(), Color32::from_rgb(mid[0], mid[1], mid[2]));
+    for (index, &point) in pts.iter().enumerate() {
+        let color = if matches!(index, 0 | 1 | 2 | 7) { top } else { mid };
+        mesh.colored_vertex(point, Color32::from_rgb(color[0], color[1], color[2]));
+        mesh.add_triangle(0, index as u32 + 1, ((index + 1) % pts.len()) as u32 + 1);
+    }
+    painter.add(Shape::mesh(mesh));
+    painter.add(Shape::closed_line(pts, Stroke::new(1.6_f32, edge)));
+}
+
 pub fn tactical_card<R>(
     ui: &mut Ui,
     accent: Color32,
@@ -306,42 +548,25 @@ pub fn tactical_card<R>(
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> (Response, R) {
     let border_col = if highlighted {
-        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 130)
+        accent
     } else {
-        BORDER_SUBTLE
+        BORDER_STRONG
     };
     let frame_res = egui::Frame::none()
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0_f32, border_col))
-        .rounding(10.0)
+        .fill(Color32::TRANSPARENT)
+        .stroke(Stroke::NONE)
         .inner_margin(inner_margin)
         .show(ui, add_contents);
 
     let rect = frame_res.response.rect;
-    let p = ui.painter();
-    // Тень под панелью
-    p.rect_stroke(
-        rect.expand(1.5),
-        9.0_f32,
-        Stroke::new(2.0_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 75)),
+    draw_chamfer_panel(
+        ui.painter(),
+        rect,
+        11.0,
+        Color32::from_rgba_unmultiplied(10, 22, 38, 240),
+        border_col,
+        highlighted,
     );
-    // Деликатный верхний скос-блик и верхняя полоса акцента
-    p.line_segment(
-        [Pos2::new(rect.left() + 8.0, rect.top() + 1.0), Pos2::new(rect.right() - 8.0, rect.top() + 1.0)],
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 22)),
-    );
-    if highlighted {
-        p.line_segment(
-            [Pos2::new(rect.left() + 10.0, rect.top() + 1.5), Pos2::new(rect.right() - 10.0, rect.top() + 1.5)],
-            Stroke::new(2.2_f32, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 210)),
-        );
-    } else {
-        p.line_segment(
-            [Pos2::new(rect.left() + 10.0, rect.top() + 1.0), Pos2::new((rect.left() + 70.0).min(rect.right() - 10.0), rect.top() + 1.0)],
-            Stroke::new(2.0_f32, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 120)),
-        );
-    }
-
     (frame_res.response, frame_res.inner)
 }
 
@@ -350,11 +575,11 @@ pub fn draw_section_title(ui: &mut Ui, title: &str, accent: Color32, size: f32) 
     ui.horizontal(|ui| {
         let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(4.0, size + 2.0), egui::Sense::hover());
         ui.painter().rect_filled(bar_rect, 2.0, accent);
-        ui.label(egui::RichText::new(title).size(size).strong().color(TEXT_PRIMARY));
+        ui.label(egui::RichText::new(title).font(font_bold(size)).color(TEXT_PRIMARY));
     });
 }
 
-/// Аккуратный бейдж-пилюля (тег статуса, режима или бонуса).
+/// Аккуратный бейдж-пилюля.
 pub fn draw_pill_badge(
     ui: &mut Ui,
     text: &str,
@@ -366,35 +591,35 @@ pub fn draw_pill_badge(
     egui::Frame::none()
         .fill(bg_col)
         .stroke(Stroke::new(1.0_f32, border_col))
-        .rounding(8.0)
-        .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+        .rounding(6.0)
+        .inner_margin(egui::Margin::symmetric(7.0, 2.0))
         .show(ui, |ui| {
-            ui.label(egui::RichText::new(text).size(font_size).strong().color(text_col));
+            ui.label(egui::RichText::new(text).font(font_medium(font_size)).color(text_col));
         });
 }
 
-/// Маленький клавиатурный бейдж (keycap) типа [B], [1], [Space].
+/// Маленький клавиатурный бейдж (keycap) типа [B], [1], [P].
 pub fn draw_keycap(painter: &Painter, center: Pos2, key: &str, accent: Color32) {
-    let w = (key.len() as f32 * 6.5 + 10.0).max(19.0);
-    let h = 16.0_f32;
+    let w = (key.len() as f32 * 6.5 + 11.0).max(20.0);
+    let h = 17.0_f32;
     let rect = Rect::from_center_size(center, Vec2::new(w, h));
-    painter.rect_filled(rect.translate(Vec2::new(0.0, 1.5)), 3.5, Color32::from_rgb(13, 16, 22));
-    painter.rect_filled(rect, 3.5, Color32::from_rgb(44, 53, 70));
+    painter.rect_filled(rect.translate(Vec2::new(0.0, 1.5)), 3.0, Color32::from_rgb(7, 13, 22));
+    painter.rect_filled(rect, 3.0, Color32::from_rgb(16, 36, 58));
     painter.rect_stroke(
         rect,
-        3.5,
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 150)),
+        3.0,
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 175)),
     );
     painter.text(
         rect.center(),
         Align2::CENTER_CENTER,
         key,
-        FontId::proportional(10.0),
+        font_medium(10.5),
         TEXT_PRIMARY,
     );
 }
 
-/// Премиальная тактическая кнопка с векторной иконкой и опциональным keycap справа.
+/// Единая скошенная Sci-Fi кнопка (совпадает с кнопками главного меню и HUD).
 pub fn tactical_button(
     ui: &mut Ui,
     label: &str,
@@ -406,105 +631,57 @@ pub fn tactical_button(
 ) -> Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
-    let p = ui.painter_at(rect.expand(2.0));
-    let hovered = enabled && resp.hovered();
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, label));
+    let hovered = enabled && (resp.hovered() || resp.has_focus());
     let down = enabled && resp.is_pointer_button_down_on();
-
-    let mix = |base: Color32, f: f32, add: f32| -> Color32 {
-        Color32::from_rgb(
-            (add + base.r() as f32 * f).clamp(0.0, 255.0) as u8,
-            (add + base.g() as f32 * f).clamp(0.0, 255.0) as u8,
-            (add + base.b() as f32 * f).clamp(0.0, 255.0) as u8,
-        )
-    };
-
-    let (top_bg, bot_bg) = if !enabled {
-        (Color32::from_rgb(35, 40, 50), Color32::from_rgb(29, 34, 43))
-    } else if down {
-        (mix(accent, 0.34, 22.0), mix(accent, 0.28, 18.0))
-    } else if hovered {
-        (mix(accent, 0.50, 30.0), mix(accent, 0.30, 17.0))
-    } else {
-        (mix(accent, 0.32, 25.0), mix(accent, 0.20, 15.0))
-    };
-
-    // Тень под кнопкой
-    if enabled && !down {
-        p.rect_filled(rect.translate(Vec2::new(0.0, 1.8)), 6.0, Color32::from_rgba_unmultiplied(0, 0, 0, 80));
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
-    // Двухтонный корпус кнопки
-    p.rect_filled(rect, 6.0_f32, bot_bg);
-    let top_half = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.center().y));
-    p.rect_filled(top_half, 6.0_f32, top_bg);
-    // Выравниваем нижнюю стыковку верхней половины
-    let top_mid = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 5.0), Pos2::new(rect.right(), rect.center().y + 1.0));
-    p.rect_filled(top_mid, 0.0_f32, top_bg);
+    let p = ui.painter_at(rect.expand(10.0));
+    let is_green = accent.g() > accent.b().saturating_add(40) && accent.r() < 140;
+    draw_scifi_button_visual(&p, rect, accent, enabled, hovered, down, is_green);
 
-    let border_col = if !enabled {
-        Color32::from_rgb(56, 65, 80)
-    } else if hovered {
-        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 235)
-    } else {
-        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 145)
-    };
-    p.rect_stroke(rect, 6.0_f32, Stroke::new(1.0_f32, border_col));
-
-    // Деликатный блик сверху
-    if enabled {
-        p.line_segment(
-            [Pos2::new(rect.left() + 6.0, rect.top() + 1.2), Pos2::new(rect.right() - 6.0, rect.top() + 1.2)],
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, if hovered { 48 } else { 26 })),
-        );
-    }
-
-    let text_col = if enabled {
-        Color32::from_rgb(244, 248, 253)
-    } else {
+    let text_col = if enabled { TEXT_PRIMARY } else { TEXT_MUTED };
+    let icon_col = if !enabled {
         TEXT_MUTED
+    } else if is_green {
+        Color32::from_rgb(142, 255, 162)
+    } else {
+        accent
     };
 
-    let font_size = (size.y * 0.35).clamp(11.5, 16.0);
-    let icon_size = (size.y * 0.42).clamp(13.0, 18.0);
-    let left_pad = if icon.is_some() { 14.0 + icon_size * 0.5 } else { 0.0 };
-    let right_pad = if let Some(k) = keycap { (k.len() as f32 * 6.5 + 18.0) * 0.5 } else { 0.0 };
+    let right_pad = if let Some(k) = keycap { (k.len() as f32 * 6.5 + 20.0) * 0.5 } else { 0.0 };
+    let icon_pad = if icon.is_some() { size.y * 0.72 } else { 14.0 };
+    let avail_w = (size.x - icon_pad - right_pad - 12.0).max(36.0);
+    let max_by_w = avail_w / (label.chars().count().max(1) as f32 * 0.58);
+    let font_size = (size.y * 0.36).clamp(12.0, 17.0).min(max_by_w.max(10.5));
+    let icon_size = (size.y * 0.44).clamp(14.0, 20.0);
 
     if let Some(ic) = icon {
-        let ic_x = if size.x > 165.0 {
-            rect.left() + 18.0
-        } else {
-            (rect.center().x - (label.chars().count() as f32 * font_size * 0.25) - 6.0).max(rect.left() + 13.0)
-        };
-        draw_icon(
-            &p,
-            Pos2::new(ic_x, rect.center().y),
-            icon_size,
-            ic,
-            if enabled { accent } else { TEXT_MUTED },
-        );
+        let ic_x = rect.left() + size.y * 0.50;
+        draw_icon(&p, Pos2::new(ic_x, rect.center().y), icon_size, ic, icon_col);
     }
 
-    let text_x = if icon.is_some() && size.x > 165.0 {
-        rect.center().x + 4.0 - right_pad * 0.4
-    } else if icon.is_some() {
-        rect.center().x + left_pad * 0.25 - right_pad * 0.35
+    let text_x = if icon.is_some() {
+        rect.center().x + 6.0 - right_pad * 0.35
     } else {
-        rect.center().x - right_pad * 0.4
+        rect.center().x - right_pad * 0.35
     };
 
     p.text(
         Pos2::new(text_x, rect.center().y),
         Align2::CENTER_CENTER,
         label,
-        FontId::proportional(font_size),
+        font_medium(font_size),
         text_col,
     );
 
     if let Some(k) = keycap {
-        let kc_w = (k.len() as f32 * 6.5 + 10.0).max(19.0);
+        let kc_w = (k.len() as f32 * 6.5 + 11.0).max(20.0);
         draw_keycap(
             &p,
-            Pos2::new(rect.right() - kc_w * 0.5 - 8.0, rect.center().y),
+            Pos2::new(rect.right() - kc_w * 0.5 - 10.0, rect.center().y),
             k,
             accent,
         );
@@ -513,7 +690,6 @@ pub fn tactical_button(
     resp
 }
 
-/// Хорошо читаемый тактический прогресс-бар.
 pub fn tactical_progress_bar(
     ui: &mut Ui,
     label: &str,
@@ -525,7 +701,7 @@ pub fn tactical_progress_bar(
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 4.0, BG_INSET);
-    p.rect_stroke(rect, 4.0, Stroke::new(1.0_f32, BORDER_SUBTLE));
+    p.rect_stroke(rect, 4.0, Stroke::new(1.0_f32, BORDER_STRONG));
 
     let f = frac.clamp(0.0, 1.0);
     if f > 0.01 {
@@ -535,7 +711,6 @@ pub fn tactical_progress_bar(
             Vec2::new(inner_w.max(2.0), rect.height() - 3.0),
         );
         p.rect_filled(fill_r, 3.0, fill_col);
-        // Светлый глянец сверху полоски
         let gloss = Rect::from_min_size(
             fill_r.min,
             Vec2::new(fill_r.width(), (fill_r.height() * 0.42).max(2.0)),
@@ -559,4 +734,3 @@ pub fn tactical_progress_bar(
         Color32::WHITE,
     );
 }
-

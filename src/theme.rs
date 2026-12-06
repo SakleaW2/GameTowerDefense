@@ -10,17 +10,37 @@ pub enum VisualTheme {
 
 impl VisualTheme {
     pub const ALL: [VisualTheme; 3] = [
-        VisualTheme::SciFi,
         VisualTheme::Fantasy,
         VisualTheme::Military,
+        VisualTheme::SciFi,
     ];
 
-    pub fn display_name(self) -> &'static str {
+    pub fn epoch_index(self) -> usize {
         match self {
-            VisualTheme::SciFi => "Хай-тек (Sci-Fi)",
-            VisualTheme::Fantasy => "Фэнтези (Королевство)",
-            VisualTheme::Military => "Военная (Техно)",
+            VisualTheme::Fantasy => 0,
+            VisualTheme::Military => 1,
+            VisualTheme::SciFi => 2,
         }
+    }
+
+    pub fn from_epoch_index(index: usize) -> Self {
+        match index % 3 {
+            0 => VisualTheme::Fantasy,
+            1 => VisualTheme::Military,
+            _ => VisualTheme::SciFi,
+        }
+    }
+
+    pub fn epoch_label(self) -> &'static str {
+        match self {
+            VisualTheme::Fantasy => "1500 • Замки",
+            VisualTheme::Military => "2026 • Современный мир",
+            VisualTheme::SciFi => "2077 • Эра технологий",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        self.epoch_label()
     }
 
     pub fn short_desc(self) -> &'static str {
@@ -93,13 +113,10 @@ impl VisualTheme {
         match self {
             VisualTheme::SciFi => ThemePalette {
                 bg_outer: Color32::from_rgb(24, 29, 38),
-                board_bg: Color32::from_rgb(22, 29, 42),
                 tile_even: Color32::from_rgb(28, 37, 52),
                 tile_odd: Color32::from_rgb(33, 43, 60),
                 grid_line: Color32::from_rgba_unmultiplied(120, 148, 184, 34),
-                road_outer: Color32::from_rgb(30, 52, 74),
                 road_inner: Color32::from_rgb(46, 76, 106),
-                road_marking: Color32::from_rgba_unmultiplied(156, 198, 236, 120),
                 p1_accent: Color32::from_rgb(76, 166, 224),
                 p2_accent: Color32::from_rgb(224, 96, 106),
                 gold_color: Color32::from_rgb(234, 188, 64),
@@ -126,13 +143,10 @@ impl VisualTheme {
             },
             VisualTheme::Fantasy => ThemePalette {
                 bg_outer: Color32::from_rgb(20, 27, 19),
-                board_bg: Color32::from_rgb(28, 46, 28),
                 tile_even: Color32::from_rgb(38, 66, 36),
                 tile_odd: Color32::from_rgb(44, 74, 41),
                 grid_line: Color32::from_rgba_unmultiplied(163, 190, 120, 35),
-                road_outer: Color32::from_rgb(86, 67, 47),
                 road_inner: Color32::from_rgb(138, 113, 82),
-                road_marking: Color32::from_rgba_unmultiplied(214, 190, 145, 115),
                 p1_accent: Color32::from_rgb(74, 222, 128),
                 p2_accent: Color32::from_rgb(251, 146, 60),
                 gold_color: Color32::from_rgb(251, 191, 36),
@@ -159,13 +173,10 @@ impl VisualTheme {
             },
             VisualTheme::Military => ThemePalette {
                 bg_outer: Color32::from_rgb(20, 23, 20),
-                board_bg: Color32::from_rgb(34, 40, 32),
                 tile_even: Color32::from_rgb(47, 56, 44),
                 tile_odd: Color32::from_rgb(53, 63, 49),
                 grid_line: Color32::from_rgba_unmultiplied(180, 195, 160, 32),
-                road_outer: Color32::from_rgb(48, 52, 56),
                 road_inner: Color32::from_rgb(74, 80, 86),
-                road_marking: Color32::from_rgba_unmultiplied(234, 179, 8, 145),
                 p1_accent: Color32::from_rgb(96, 165, 250),
                 p2_accent: Color32::from_rgb(248, 113, 113),
                 gold_color: Color32::from_rgb(234, 179, 8),
@@ -197,17 +208,14 @@ impl VisualTheme {
 #[derive(Debug, Clone, Copy)]
 pub struct ThemePalette {
     pub bg_outer: Color32,
-    pub board_bg: Color32,
     #[allow(dead_code)]
     pub tile_even: Color32,
     #[allow(dead_code)]
     pub tile_odd: Color32,
     #[allow(dead_code)]
     pub grid_line: Color32,
-    pub road_outer: Color32,
     #[allow(dead_code)]
     pub road_inner: Color32,
-    pub road_marking: Color32,
     pub p1_accent: Color32,
     pub p2_accent: Color32,
     pub gold_color: Color32,

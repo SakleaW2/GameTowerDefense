@@ -1,14 +1,13 @@
 use crate::map::{
     bot_candidate_spots, check_free_placement, dual_waypoints, path_total_length, sample_path,
-    tug_waypoints,
+    tug_waypoints, DUAL_COLS, DUAL_ROWS, TUG_COLS, TUG_ROWS,
 };
 use crate::model::{
-    base_repair_cost, econ_upgrade_cost, max_tower_level_for_tier, research_cd_mult,
-    research_damage_mult, research_node_cost, research_range_mult, research_speed_mult,
-    wave_armor_bonus, wave_hp_multiplier, wave_reward_multiplier, wave_speed_multiplier,
-    AbilityKind, ChaosEvent, DropKind, EffectKind, EnemyUnit, FloatingKind, FloatingText, GameMode,
-    MatchConfig, PlayerAction, PlayerId, PlayerState, Projectile, SimSnapshot, SupplyDrop,
-    TargetPriority, Tower, TowerKind, UnitKind, VisualEffect, MAX_PLAYERS, MAX_TOWERS_PER_PLAYER, RESEARCH_TREE,
+    base_repair_cost, econ_upgrade_cost, research_node_cost, tech_bonus_cost, wave_armor_bonus,
+    wave_hp_multiplier, wave_reward_multiplier, wave_speed_multiplier, AbilityKind, ChaosEvent,
+    DropKind, EffectKind, EnemyUnit, FloatingKind, FloatingText, GameMode, MatchConfig,
+    PlayerAction, PlayerId, PlayerState, Projectile, SimSnapshot, SupplyDrop, TargetPriority,
+    Tower, TowerKind, UnitKind, VisualEffect, MAX_PLAYERS, MAX_TOWERS_PER_PLAYER, RESEARCH_TREE,
 };
 
 const INCOME_INTERVAL: f32 = 6.0;
@@ -101,6 +100,8 @@ impl GameSim {
                 econ_level: 0,
                 repair_cd: 0.0,
                 research_tier: 0,
+                unlocked_techs: [false; 6],
+                tech_damage_bonus: [0; 6],
             })
             .collect();
 
@@ -223,7 +224,14 @@ impl GameSim {
             PlayerAction::CollectDrop { drop_id } => self.try_collect_drop(actor, drop_id),
             PlayerAction::UpgradeEconomy => self.try_upgrade_economy(actor),
             PlayerAction::RepairBase => self.try_repair_base(actor),
-            PlayerAction::UnlockResearch => self.try_unlock_research(actor),
+            PlayerAction::UnlockResearch => {
+                let tier = self.players[actor.index()]
+                    .next_unlockable_tier()
+                    .ok_or("Все технологии уже изучены")?;
+                self.try_unlock_tech(actor, tier)
+            }
+            PlayerAction::UnlockTech(tier) => self.try_unlock_tech(actor, tier),
+            PlayerAction::UpgradeTechBonus(tier) => self.try_upgrade_tech_bonus(actor, tier),
         }
     }
 
@@ -246,9 +254,9 @@ impl GameSim {
             y,
             &self.towers,
         )?;
-        let r_tier = self.players[actor.index()].research_tier;
+        let player_ref = &self.players[actor.index()];
         let is_chaos = self.config.mode == GameMode::ChaosRandom;
-        if !is_chaos && !kind.is_unlocked_at(r_tier) {
+        if !is_chaos && !player_ref.is_tower_unlocked(kind) {
             return Err("Башня закрыта — изучите её в Древе исследований!");
         }
         let cost = if is_chaos {
@@ -259,16 +267,17 @@ impl GameSim {
         if self.players[actor.index()].gold < cost {
             return Err("Недостаточно золота");
         }
+        let max_lv_now = self.players[actor.index()].max_tower_level();
+        let unlocked_towers: Vec<TowerKind> = TowerKind::ALL
+            .iter()
+            .copied()
+            .filter(|k| self.players[actor.index()].is_tower_unlocked(*k))
+            .collect();
         self.players[actor.index()].gold -= cost;
         self.players[actor.index()].towers_built += 1;
 
         let (actual_kind, level) = if is_chaos {
-            let unlocked: Vec<TowerKind> = TowerKind::ALL
-                .iter()
-                .copied()
-                .filter(|k| k.is_unlocked_at(r_tier))
-                .collect();
-            let k_idx = (self.next_rand() as usize) % unlocked.len().max(1);
+            let k_idx = (self.next_rand() as usize) % unlocked_towers.len().max(1);
             let roll = self.next_rand() % 100;
             let raw_lv = if roll < 9 {
                 3
@@ -277,8 +286,8 @@ impl GameSim {
             } else {
                 1
             };
-            let lv_cap = (max_tower_level_for_tier(r_tier) + 1).min(TowerKind::MAX_LEVEL);
-            (unlocked[k_idx], raw_lv.min(lv_cap))
+            let lv_cap = (max_lv_now + 1).min(TowerKind::MAX_LEVEL);
+            (unlocked_towers[k_idx], raw_lv.min(lv_cap))
         } else {
             (kind, 1)
         };
@@ -323,7 +332,7 @@ impl GameSim {
             .position(|t| t.id == tower_id && t.owner == actor)
             .ok_or("Башня не найдена")?;
         let tower = &self.towers[idx];
-        let max_allowed = max_tower_level_for_tier(self.players[actor.index()].research_tier);
+        let max_allowed = self.players[actor.index()].max_tower_level();
         if tower.level < TowerKind::MAX_LEVEL && tower.level >= max_allowed {
             return Err("Изучите следующий тир в Древе исследований!");
         }
@@ -443,11 +452,19 @@ impl GameSim {
 
         let (fx, fy) = match self.config.mode {
             GameMode::TugOfWar => {
-                let x = if actor.tug_side() == 0 { 1.1 } else { 16.9 };
-                let y = if lane == 0 { 2.5 } else { 7.5 };
+                let x = if actor.tug_side() == 0 {
+                    1.2
+                } else {
+                    TUG_COLS as f32 - 1.2
+                };
+                let y = if lane == 0 {
+                    3.2
+                } else {
+                    TUG_ROWS as f32 - 3.2
+                };
                 (x, y)
             }
-            _ => (5.0, 1.0),
+            _ => (DUAL_COLS as f32 * 0.5, 1.2),
         };
         self.floating_texts.push(FloatingText {
             arena: actor,
@@ -487,12 +504,8 @@ impl GameSim {
                     return Err("На вашей линии нет врагов для удара");
                 };
                 self.players[actor.index()].gold -= cost;
-                self.players[actor.index()].ability_cd[idx] =
-                    ability.cooldown()
-                        * research_cd_mult(
-                            self.players[actor.index()].research_tier,
-                            self.config.mode,
-                        );
+                self.players[actor.index()].ability_cd[idx] = ability.cooldown()
+                    * self.players[actor.index()].effective_cd_mult(self.config.mode);
 
                 let r_sq = 1.85 * 1.85;
                 let victims: Vec<u32> = self
@@ -549,12 +562,8 @@ impl GameSim {
                     return Err("На вашей линии нет врагов");
                 }
                 self.players[actor.index()].gold -= cost;
-                self.players[actor.index()].ability_cd[idx] =
-                    ability.cooldown()
-                        * research_cd_mult(
-                            self.players[actor.index()].research_tier,
-                            self.config.mode,
-                        );
+                self.players[actor.index()].ability_cd[idx] = ability.cooldown()
+                    * self.players[actor.index()].effective_cd_mult(self.config.mode);
 
                 let dmg = 80.0 * wave_hp_multiplier(w, false);
                 for (i, &(vid, ux, uy, arena)) in targets.iter().enumerate() {
@@ -593,12 +602,8 @@ impl GameSim {
                     return Err("Сначала постройте хотя бы одну башню");
                 };
                 self.players[actor.index()].gold -= cost;
-                self.players[actor.index()].ability_cd[idx] =
-                    ability.cooldown()
-                        * research_cd_mult(
-                            self.players[actor.index()].research_tier,
-                            self.config.mode,
-                        );
+                self.players[actor.index()].ability_cd[idx] = ability.cooldown()
+                    * self.players[actor.index()].effective_cd_mult(self.config.mode);
                 self.players[actor.index()].overdrive_timer = 6.5;
                 self.floating_texts.push(FloatingText {
                     arena: actor,
@@ -719,13 +724,14 @@ impl GameSim {
         self.players[actor.index()].econ_level += 1;
         self.players[actor.index()].income += 5;
         let (fx, fy) = if self.config.mode == GameMode::TugOfWar {
+            let cy = TUG_ROWS as f32 * 0.5;
             if actor.tug_side() == 0 {
-                (2.2, 5.0)
+                (2.4, cy)
             } else {
-                (15.8, 5.0)
+                (TUG_COLS as f32 - 2.4, cy)
             }
         } else {
-            (5.0, 8.7)
+            (DUAL_COLS as f32 * 0.5, DUAL_ROWS as f32 - 1.5)
         };
         self.floating_texts.push(FloatingText {
             arena: actor,
@@ -754,7 +760,7 @@ impl GameSim {
         }
         self.players[actor.index()].gold -= cost;
         self.players[actor.index()].repair_cd =
-            22.0 * research_cd_mult(self.players[actor.index()].research_tier, self.config.mode);
+            22.0 * self.players[actor.index()].effective_cd_mult(self.config.mode);
         let gain = if is_tug { 60 } else { 2 };
         if is_tug {
             let side = actor.tug_side();
@@ -768,16 +774,17 @@ impl GameSim {
             pl.hp = (pl.hp + gain).min(cap);
         }
         let (fx, fy) = if is_tug {
+            let cy = TUG_ROWS as f32 * 0.5;
             if actor.tug_side() == 0 {
-                (1.6, 5.0)
+                (1.8, cy)
             } else {
-                (16.4, 5.0)
+                (TUG_COLS as f32 - 1.8, cy)
             }
         } else {
             let base = dual_waypoints(self.config.layout, actor)
                 .last()
                 .copied()
-                .unwrap_or((8.5, 8.6));
+                .unwrap_or((DUAL_COLS as f32 - 2.0, DUAL_ROWS as f32 - 1.8));
             (base.0, (base.1 - 0.5).max(1.0))
         };
         self.floating_texts.push(FloatingText {
@@ -791,29 +798,37 @@ impl GameSim {
         Ok(())
     }
 
-    fn try_unlock_research(&mut self, actor: PlayerId) -> Result<(), &'static str> {
-        let cur = self.players[actor.index()].research_tier;
-        if cur as usize >= RESEARCH_TREE.len() {
-            return Err("Все технологии уже изучены");
+    fn try_unlock_tech(&mut self, actor: PlayerId, tier: u8) -> Result<(), &'static str> {
+        if !(1..=6).contains(&tier) {
+            return Err("Некорректная технология");
         }
-        let next_tier = cur + 1;
-        let node = &RESEARCH_TREE[(next_tier - 1) as usize];
-        let cost = research_node_cost(next_tier, self.config.mode)
+        let p = &self.players[actor.index()];
+        if p.has_tech(tier) {
+            return Err("Технология уже изучена");
+        }
+        if !p.can_unlock_tech(tier) {
+            return Err("Сначала изучите предыдущую ветку технологий");
+        }
+        let node = &RESEARCH_TREE[(tier - 1) as usize];
+        let cost = research_node_cost(tier, self.config.mode)
             .ok_or("Исследование недоступно")?;
-        if self.players[actor.index()].gold < cost {
+        if p.gold < cost {
             return Err("Недостаточно золота для исследования");
         }
-        self.players[actor.index()].gold -= cost;
-        self.players[actor.index()].research_tier = next_tier;
-        self.players[actor.index()].income += node.income_bonus;
+        let pl = &mut self.players[actor.index()];
+        pl.gold -= cost;
+        pl.unlocked_techs[(tier - 1) as usize] = true;
+        pl.research_tier = pl.unlocked_techs.iter().filter(|&&b| b).count() as u8;
+        pl.income += node.income_bonus;
         let (fx, fy) = if self.config.mode == GameMode::TugOfWar {
+            let cy = TUG_ROWS as f32 * 0.5;
             if actor.tug_side() == 0 {
-                (3.0, 5.0)
+                (3.2, cy)
             } else {
-                (15.0, 5.0)
+                (TUG_COLS as f32 - 3.2, cy)
             }
         } else {
-            (5.0, 5.0)
+            (DUAL_COLS as f32 * 0.5, DUAL_ROWS as f32 * 0.5)
         };
         self.floating_texts.push(FloatingText {
             arena: actor,
@@ -822,6 +837,45 @@ impl GameSim {
             text: format!("🧬 {}!", node.title),
             kind: FloatingKind::Info,
             ttl: 2.0,
+        });
+        Ok(())
+    }
+
+    fn try_upgrade_tech_bonus(&mut self, actor: PlayerId, tier: u8) -> Result<(), &'static str> {
+        if !(1..=6).contains(&tier) {
+            return Err("Некорректная ветка бонуса");
+        }
+        let p = &self.players[actor.index()];
+        if !p.has_tech(tier) {
+            return Err("Сначала изучите базовую технологию");
+        }
+        let cur_lv = p.bonus_level(tier);
+        let cost = tech_bonus_cost(tier, cur_lv, self.config.mode)
+            .ok_or("Бонус урона этой ветки уже максимальный (+30%)")?;
+        if p.gold < cost {
+            return Err("Недостаточно золота для усиления ветки");
+        }
+        let pl = &mut self.players[actor.index()];
+        pl.gold -= cost;
+        pl.tech_damage_bonus[(tier - 1) as usize] = cur_lv + 1;
+        let pct = (cur_lv + 1) * 10;
+        let (fx, fy) = if self.config.mode == GameMode::TugOfWar {
+            let cy = TUG_ROWS as f32 * 0.5;
+            if actor.tug_side() == 0 {
+                (3.2, cy)
+            } else {
+                (TUG_COLS as f32 - 3.2, cy)
+            }
+        } else {
+            (DUAL_COLS as f32 * 0.5, DUAL_ROWS as f32 * 0.5)
+        };
+        self.floating_texts.push(FloatingText {
+            arena: actor,
+            x: fx,
+            y: fy,
+            text: format!("⚔ {} +{}% урон!", RESEARCH_TREE[(tier - 1) as usize].title, pct),
+            kind: FloatingKind::Gold,
+            ttl: 1.8,
         });
         Ok(())
     }
@@ -937,13 +991,14 @@ impl GameSim {
                 let pid = self.players[p_idx].id;
                 let (fx, fy) = match self.config.mode {
                     GameMode::TugOfWar => {
+                        let cy = TUG_ROWS as f32 * 0.5;
                         if pid.tug_side() == 0 {
-                            (1.5, 5.0)
+                            (1.6, cy)
                         } else {
-                            (16.5, 5.0)
+                            (TUG_COLS as f32 - 1.6, cy)
                         }
                     }
-                    _ => (5.0, 9.2),
+                    _ => (DUAL_COLS as f32 * 0.5, DUAL_ROWS as f32 - 1.2),
                 };
                 self.floating_texts.push(FloatingText {
                     arena: pid,
@@ -1137,10 +1192,13 @@ impl GameSim {
         let w = self.wave;
         let is_chaos = self.config.mode == GameMode::ChaosRandom;
         let mut hp_scale = wave_hp_multiplier(w, intense);
+        if w >= 3 {
+            hp_scale *= 1.12;
+        }
         let mut reward_scale = wave_reward_multiplier(w);
 
         let mut list: Vec<(UnitKind, f32)> = Vec::new();
-        let mut count = (4 + (w as usize).min(20)).min(24);
+        let mut count = (5 + (w as usize).min(23)).min(28);
         if is_chaos {
             match self.chaos_event {
                 ChaosEvent::SwarmInvasion => {
@@ -1536,11 +1594,17 @@ impl GameSim {
             if tower.cooldown > 0.0 {
                 continue;
             }
-            let r_tier = self.players[tower.owner.index()].research_tier;
+            let owner_st = &self.players[tower.owner.index()];
             let stats = tower.kind.stats(tower.level);
-            let eff_range = stats.range * research_range_mult(r_tier);
-            let eff_interval = stats.fire_interval / research_speed_mult(r_tier);
-            let eff_damage = stats.damage * research_damage_mult(r_tier);
+            let dmg_mult = owner_st.effective_tower_damage_mult(tower.kind);
+            let eff_range = stats.range * owner_st.effective_range_mult();
+            let eff_interval = stats.fire_interval / owner_st.effective_speed_mult();
+            let eff_damage = stats.damage * dmg_mult;
+            let cryo_dur_bonus = if tower.kind == TowerKind::Slow {
+                1.0 + (owner_st.bonus_level(1) as f32) * 0.10
+            } else {
+                1.0
+            };
             let range_sq = eff_range * eff_range;
 
             let mut best_target: Option<(u32, f32, f32, f32)> = None;
@@ -1655,9 +1719,9 @@ impl GameSim {
                         damage: eff_damage,
                         splash_radius: stats.splash_radius,
                         slow_factor: stats.slow_factor,
-                        slow_duration: stats.slow_duration,
+                        slow_duration: stats.slow_duration * cryo_dur_bonus,
                         armor_pierce: stats.armor_pierce,
-                        poison_dps: stats.poison_dps * research_damage_mult(r_tier),
+                        poison_dps: stats.poison_dps * dmg_mult,
                         armor_shred: stats.armor_shred,
                     });
                 }
@@ -1993,35 +2057,35 @@ mod tests {
     #[test]
     fn test_build_upgrade_sell_tower() {
         let mut sim = GameSim::new(mk_cfg(GameMode::PvpSend));
-        // On road (2.5, 1.5) must fail
+        // On road (2.5, 2.0) must fail
         assert!(sim
             .apply_action(
                 PlayerId::P1,
                 PlayerAction::BuildTower {
                     x: 2.5,
-                    y: 1.5,
+                    y: 2.0,
                     kind: TowerKind::Rapid
                 }
             )
             .is_err());
-        // Valid free spot (3.4, 2.7) must succeed
+        // Valid free spot (3.4, 3.6) must succeed
         assert!(sim
             .apply_action(
                 PlayerId::P1,
                 PlayerAction::BuildTower {
                     x: 3.4,
-                    y: 2.7,
+                    y: 3.6,
                     kind: TowerKind::Rapid
                 }
             )
             .is_ok());
-        // Overlapping another tower (3.6, 2.8) must fail
+        // Overlapping another tower (3.6, 3.7) must fail
         assert!(sim
             .apply_action(
                 PlayerId::P1,
                 PlayerAction::BuildTower {
                     x: 3.6,
-                    y: 2.8,
+                    y: 3.7,
                     kind: TowerKind::Rapid
                 }
             )
@@ -2032,7 +2096,7 @@ mod tests {
                 PlayerId::P1,
                 PlayerAction::BuildTower {
                     x: 4.5,
-                    y: 2.7,
+                    y: 3.6,
                     kind: TowerKind::Slow,
                 }
             )
@@ -2048,25 +2112,26 @@ mod tests {
             .apply_action(PlayerId::P1, PlayerAction::UpgradeTower { tower_id: tid })
             .is_err());
 
-        // Unlock Research Tier 1 (75g) -> unlocks Lv2 + Slow + +3 income
+        // Unlock Research Tier 1 (95g) -> unlocks Lv2 + Slow + +3 income
         assert!(sim
-            .apply_action(PlayerId::P1, PlayerAction::UnlockResearch)
+            .apply_action(PlayerId::P1, PlayerAction::UnlockTech(1))
             .is_ok());
         assert_eq!(sim.players[0].research_tier, 1);
-        assert_eq!(sim.players[0].gold, 240 - 75);
+        assert!(sim.players[0].has_tech(1));
+        assert_eq!(sim.players[0].gold, 240 - 95);
 
         assert!(sim
             .apply_action(PlayerId::P1, PlayerAction::UpgradeTower { tower_id: tid })
             .is_ok());
         assert_eq!(sim.towers[0].level, 2);
-        assert_eq!(sim.players[0].gold, 240 - 75 - 80);
+        assert_eq!(sim.players[0].gold, 240 - 95 - 80);
 
         assert!(sim
             .apply_action(PlayerId::P1, PlayerAction::SellTower { tower_id: tid })
             .is_ok());
         assert_eq!(sim.towers.len(), 0);
         // 70% of (60 + 80 = 140) = 98
-        assert_eq!(sim.players[0].gold, 240 - 75 - 80 + 98);
+        assert_eq!(sim.players[0].gold, 240 - 95 - 80 + 98);
     }
 
     #[test]
@@ -2146,7 +2211,7 @@ mod tests {
                 PlayerId::P1,
                 PlayerAction::BuildTower {
                     x: 3.5,
-                    y: 2.6,
+                    y: 3.5,
                     kind: TowerKind::Rapid
                 }
             )
@@ -2217,24 +2282,24 @@ mod tests {
                 }
             )
             .is_err());
-        // P1 cannot build on Top Lane road (2.5, 2.5)
+        // P1 cannot build on Top Lane road (2.5, 3.2)
         assert!(sim
             .apply_action(
                 PlayerId::P1,
                 PlayerAction::BuildTower {
                     x: 2.5,
-                    y: 2.5,
+                    y: 3.2,
                     kind: TowerKind::Rapid
                 }
             )
             .is_err());
-        // P1 CAN build freely in the center island between lanes (6.2, 4.95)
+        // P1 CAN build freely in the center island between lanes (7.0, 6.5)
         assert!(sim
             .apply_action(
                 PlayerId::P1,
                 PlayerAction::BuildTower {
-                    x: 6.2,
-                    y: 4.95,
+                    x: 7.0,
+                    y: 6.5,
                     kind: TowerKind::Rapid
                 }
             )
@@ -2537,25 +2602,37 @@ mod tests {
             theme: VisualTheme::SciFi,
             layout: MapLayout::Snake,
             player_names: vec!["P1".to_string(), "P2".to_string()],
-            starting_gold: 3000,
+            starting_gold: 4000,
             starting_hp: 20,
         });
-        // Sequentially unlock all 6 research nodes
-        for expected in 1..=6u8 {
-            sim.apply_action(PlayerId::P1, PlayerAction::UnlockResearch)
-                .unwrap();
-            assert_eq!(sim.players[0].research_tier, expected);
-        }
+        // Non-linear branching check: cannot skip to Ballistics (4) or Doctrine (6) before Cryo (1)
+        assert!(sim.apply_action(PlayerId::P1, PlayerAction::UnlockTech(4)).is_err());
+        assert!(sim.apply_action(PlayerId::P1, PlayerAction::UnlockTech(6)).is_err());
+        // Unlock Cryo (1), then go Bottom Branch Ballistics (4) -> Venom (5) before Top Branch!
+        sim.apply_action(PlayerId::P1, PlayerAction::UnlockTech(1)).unwrap();
+        sim.apply_action(PlayerId::P1, PlayerAction::UnlockTech(4)).unwrap();
+        sim.apply_action(PlayerId::P1, PlayerAction::UnlockTech(5)).unwrap();
+        // Doctrine (6) still requires Tesla (3) from Top Branch!
+        assert!(sim.apply_action(PlayerId::P1, PlayerAction::UnlockTech(6)).is_err());
+        sim.apply_action(PlayerId::P1, PlayerAction::UnlockTech(2)).unwrap();
+        sim.apply_action(PlayerId::P1, PlayerAction::UnlockTech(3)).unwrap();
+        sim.apply_action(PlayerId::P1, PlayerAction::UnlockTech(6)).unwrap();
+        assert_eq!(sim.players[0].research_tier, 6);
         assert!(sim
             .apply_action(PlayerId::P1, PlayerAction::UnlockResearch)
             .is_err());
+        // Orange Damage Bonus sub-upgrades (+10% -> +20% -> +30%)
+        sim.apply_action(PlayerId::P1, PlayerAction::UpgradeTechBonus(3)).unwrap();
+        sim.apply_action(PlayerId::P1, PlayerAction::UpgradeTechBonus(3)).unwrap();
+        assert_eq!(sim.players[0].bonus_level(3), 2);
+        assert!(sim.players[0].effective_tower_damage_mult(TowerKind::Tesla) > 1.47);
 
-        // Build Tesla & Venom towers now that tier >= 5
+        // Build Tesla & Venom towers now that both branches are unlocked
         sim.apply_action(
             PlayerId::P1,
             PlayerAction::BuildTower {
                 x: 3.4,
-                y: 2.7,
+                y: 3.6,
                 kind: TowerKind::Tesla,
             },
         )
@@ -2564,7 +2641,7 @@ mod tests {
             PlayerId::P1,
             PlayerAction::BuildTower {
                 x: 5.5,
-                y: 2.7,
+                y: 3.6,
                 kind: TowerKind::Venom,
             },
         )

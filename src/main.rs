@@ -7,6 +7,7 @@ mod map;
 mod menu_layout;
 mod model;
 mod net;
+mod profile;
 mod render;
 mod sim;
 mod theme;
@@ -16,23 +17,33 @@ use app::BastionApp;
 use eframe::egui::Vec2;
 
 fn main() -> eframe::Result<()> {
+    let saved_profile = profile::PlayerProfile::load_default();
     let initial_size = std::env::var("BASTION_SIZE")
         .ok()
         .and_then(|s| {
             let (w, h) = s.split_once('x')?;
             Some(Vec2::new(w.parse().ok()?, h.parse().ok()?))
         })
-        .unwrap_or_else(|| Vec2::new(1340.0, 820.0));
+        .unwrap_or_else(|| {
+            Vec2::new(
+                saved_profile.settings.resolution_w as f32,
+                saved_profile.settings.resolution_h as f32,
+            )
+        });
+    let mut viewport = eframe::egui::ViewportBuilder::default()
+        .with_title("Bastion Clash — Стратегический Tower Defense (LAN + ИИ)")
+        .with_inner_size(initial_size)
+        .with_min_inner_size(Vec2::new(1120.0, 630.0));
+    if std::env::var_os("BASTION_SIZE").is_none() && saved_profile.settings.fullscreen {
+        viewport = viewport.with_fullscreen(true);
+    }
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("Bastion Clash 1v1 — Tower Defense (LAN + ИИ)")
-            .with_inner_size(initial_size)
-            .with_min_inner_size(Vec2::new(1040.0, 640.0)),
+        viewport,
         ..Default::default()
     };
 
     eframe::run_native(
-        "Bastion Clash 1v1",
+        "Bastion Clash",
         options,
         Box::new(|cc| Box::new(BastionApp::new(cc))),
     )

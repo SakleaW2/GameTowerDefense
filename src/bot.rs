@@ -6,8 +6,8 @@ use crate::map::{
     tug_waypoints,
 };
 use crate::model::{
-    econ_upgrade_cost, max_tower_level_for_tier, research_node_cost, BotDifficulty, GameMode,
-    PlayerAction, PlayerId, TowerKind, UnitKind,
+    econ_upgrade_cost, research_node_cost, tech_bonus_cost, BotDifficulty, GameMode, PlayerAction,
+    PlayerId, PlayerState, TowerKind, UnitKind,
 };
 use crate::sim::GameSim;
 
@@ -133,20 +133,38 @@ impl BotController {
             }
         }
 
-        // 0c. Unlock next Research Tree step logically when ready
-        let next_tier = me.research_tier + 1;
-        if let Some(rcost) = research_node_cost(next_tier, sim.config.mode) {
-            let min_towers_needed = (next_tier as usize).saturating_sub(1).max(1);
-            let enough_defense = my_tower_count >= min_towers_needed && threats < 6;
-            if gold >= rcost && (enough_defense || gold >= rcost + 80) {
-                let chance = match self.difficulty {
-                    BotDifficulty::Easy => 0.35,
-                    BotDifficulty::Medium => 0.65,
-                    BotDifficulty::Hard | BotDifficulty::Expert => 0.90,
-                };
-                if self.rng.gen_bool(chance) {
-                    let _ = sim.apply_action(self.player, PlayerAction::UnlockResearch);
-                    return;
+        // 0c. Unlock next Research Tree branch or buy orange damage bonus
+        let next_candidates: Vec<u8> = (1..=6).filter(|&t| me.can_unlock_tech(t)).collect();
+        if !next_candidates.is_empty() {
+            let pick = next_candidates[self.rng.gen_range(0..next_candidates.len())];
+            if let Some(rcost) = research_node_cost(pick, sim.config.mode) {
+                let min_towers_needed = (me.research_tier as usize).max(1);
+                let enough_defense = my_tower_count >= min_towers_needed && threats < 6;
+                if gold >= rcost && (enough_defense || gold >= rcost + 80) {
+                    let chance = match self.difficulty {
+                        BotDifficulty::Easy => 0.35,
+                        BotDifficulty::Medium => 0.65,
+                        BotDifficulty::Hard | BotDifficulty::Expert => 0.90,
+                    };
+                    if self.rng.gen_bool(chance) {
+                        let _ = sim.apply_action(self.player, PlayerAction::UnlockTech(pick));
+                        return;
+                    }
+                }
+            }
+        }
+        if matches!(self.difficulty, BotDifficulty::Medium | BotDifficulty::Hard | BotDifficulty::Expert)
+            && my_tower_count >= 3
+            && threats < 5
+        {
+            for tier in 1..=6u8 {
+                if me.has_tech(tier) {
+                    if let Some(bcost) = tech_bonus_cost(tier, me.bonus_level(tier), sim.config.mode) {
+                        if gold >= bcost + 60 && self.rng.gen_bool(0.32) {
+                            let _ = sim.apply_action(self.player, PlayerAction::UpgradeTechBonus(tier));
+                            return;
+                        }
+                    }
                 }
             }
         }
@@ -170,7 +188,7 @@ impl BotController {
         // 2. Build an unlocked tower on a high-coverage free-placement spot
         if my_tower_count < crate::model::MAX_TOWERS_PER_PLAYER
             && (my_tower_count < desired_towers || threats > my_tower_count * 2) {
-            let kind = self.choose_tower_kind(me.research_tier, my_tower_count, sim.wave);
+            let kind = self.choose_tower_kind(me, my_tower_count, sim.wave);
             let req_cost = if sim.config.mode == GameMode::ChaosRandom {
                 TowerKind::chaos_roll_cost(my_tower_count, sim.wave)
             } else {
@@ -231,14 +249,14 @@ impl BotController {
 
     fn choose_tower_kind(
         &mut self,
-        research_tier: u8,
+        me: &PlayerState,
         current_count: usize,
         _wave: u32,
     ) -> TowerKind {
         let unlocked: Vec<TowerKind> = TowerKind::ALL
             .iter()
             .copied()
-            .filter(|k| k.is_unlocked_at(research_tier))
+            .filter(|k| me.is_tower_unlocked(*k))
             .collect();
         if unlocked.is_empty() {
             return TowerKind::Rapid;
@@ -247,7 +265,7 @@ impl BotController {
     }
 
     fn pick_upgrade_target(&mut self, sim: &GameSim, gold: i32) -> Option<u32> {
-        let max_lv = max_tower_level_for_tier(sim.players[self.player.index()].research_tier);
+        let max_lv = sim.players[self.player.index()].max_tower_level();
         let mut candidates: Vec<(u32, i32, u32)> = sim
             .towers
             .iter()

@@ -14,7 +14,18 @@ use crate::model::{
     SupplyDrop, Tower, TowerKind, UnitKind, MAX_PLAYERS, MAX_TOWERS_PER_PLAYER,
 };
 use crate::theme::{ThemePalette, VisualTheme};
-use crate::ui_kit::{draw_icon, UiIcon, ACCENT_GOLD, BG_PANEL, BORDER_SUBTLE};
+use crate::ui_kit::{draw_chamfer_panel, draw_icon, UiIcon, ACCENT_GOLD, BG_PANEL, BORDER_SUBTLE};
+
+/// Global scale & ground-pivot constants measured by `tools/pack_all_tower_sheets.py`
+/// and `tools/pack_citadels_portals.py` across all Blender PBR sprites.
+const TOWER_SHEET_SCALE: f32 = 1.95;
+const TOWER_ANCHOR_Y: f32 = 0.6994;
+const CITADEL_SHEET_SCALE: f32 = 2.60;
+const CITADEL_ANCHOR_Y: f32 = 0.7276;
+const PORTAL_SHEET_SCALE: f32 = 1.92;
+const PORTAL_ANCHOR_Y: f32 = 0.7362;
+/// World (0,0,0) contact anchor measured by `tools/pack_all_unit_sprites.py` across 2x1 strips.
+const UNIT_ANCHOR_Y: f32 = 0.72;
 
 pub struct CanvasInput {
     pub local_player: PlayerId,
@@ -24,17 +35,23 @@ pub struct CanvasInput {
     pub local_gold: i32,
     pub pointer_pos: Option<Pos2>,
     pub ui_time: f32,
+    pub camera_zoom: f32,
+    pub camera_pan: Vec2,
 }
 
 #[derive(Default)]
 pub struct CanvasOutput {
     pub hovered_world: Option<(PlayerId, f32, f32)>,
     pub clicked_world: Option<(PlayerId, f32, f32)>,
+    pub hovered_tower_id: Option<u32>,
     pub clicked_tower_id: Option<u32>,
     pub clicked_drop_id: Option<u32>,
     pub clicked_opponent: Option<PlayerId>,
     pub selected_tower_screen: Option<(Pos2, f32)>,
     pub right_clicked: bool,
+    pub zoom_delta: f32,
+    pub pan_delta: Vec2,
+    pub reset_camera: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -50,7 +67,7 @@ struct ArenaTransform {
 }
 
 impl ArenaTransform {
-    fn from_rect(sim: &SimSnapshot, rect: Rect, local_player: PlayerId) -> Self {
+    fn from_rect(sim: &SimSnapshot, rect: Rect, local_player: PlayerId, zoom: f32, pan: Vec2) -> Self {
         let mut arenas = [None; MAX_PLAYERS];
         let field = rect.shrink2(Vec2::new(10.0, 6.0));
         let shared = sim.mode == GameMode::TugOfWar;
@@ -78,7 +95,10 @@ impl ArenaTransform {
         } else {
             Vec2::splat(DUAL_ROWS as f32)
         };
-        let (origin, tile) = Self::fit(main.shrink2(Vec2::new(12.0, 26.0)), size);
+        let (fit_origin, fit_tile) = Self::fit(main.shrink2(Vec2::new(12.0, 26.0)), size);
+        let z = zoom.clamp(0.62, 1.95);
+        let tile = (fit_tile * z).max(1.0);
+        let origin = fit_origin + Self::project(size * 0.5) * (fit_tile - tile) + pan;
         arenas[local_player.index()] = Some((origin, tile, true));
 
         if let Some(side) = sidebar {
@@ -194,7 +214,7 @@ impl ArenaTransform {
                 let Vec2 { x: wx, y: wy } =
                     Self::unproject((pos - self.tug_origin) / self.tug_tile);
                 if wx >= 0.0 && wx < TUG_COLS as f32 && wy >= 0.0 && wy < TUG_ROWS as f32 {
-                    let hovered_side = if wx <= 9.0 { 0 } else { 1 };
+                    let hovered_side = if wx <= TUG_COLS as f32 * 0.5 { 0 } else { 1 };
                     let owner = if hovered_side == self.local_player.tug_side() {
                         self.local_player
                     } else {
@@ -248,6 +268,11 @@ enum DepthItem<'a> {
         accent: Color32,
         is_enemy_tint: bool,
     },
+    Portal {
+        arena: PlayerId,
+        wx: f32,
+        wy: f32,
+    },
 }
 
 pub fn draw_battlefield(
@@ -258,65 +283,73 @@ pub fn draw_battlefield(
 ) -> CanvasOutput {
     let mut out = CanvasOutput::default();
     let avail = ui.available_rect_before_wrap();
-    let (response, painter) = ui.allocate_painter(avail.size(), Sense::click());
+    let (response, painter) = ui.allocate_painter(avail.size(), Sense::click_and_drag());
     let rect = response.rect;
     let pal = sim.theme.palette();
 
-    // Deep abyssal water / cliff valley backdrop with subtle animated water shimmer
-    let mut backdrop = Mesh::default();
-    let top_col = Color32::from_rgb(10, 22, 36);
-    let bot_col = Color32::from_rgb(6, 13, 23);
-    for (position, color) in [
-        (rect.left_top(), top_col),
-        (rect.right_top(), Color32::from_rgb(13, 29, 46)),
-        (rect.right_bottom(), bot_col),
-        (rect.left_bottom(), bot_col),
-    ] {
-        backdrop.colored_vertex(position, color);
-    }
-    backdrop.add_triangle(0, 1, 2);
-    backdrop.add_triangle(0, 2, 3);
-    painter.add(Shape::mesh(backdrop));
+    let xf = ArenaTransform::from_rect(sim, rect, input.local_player, input.camera_zoom, input.camera_pan);
 
-    let xf = ArenaTransform::from_rect(sim, rect, input.local_player);
-
-    // Subtle water shimmer ripples around the main arena plateau
-    if let Some(main_z) = xf.right_main_zone {
-        let wave_col = Color32::from_rgba_unmultiplied(80, 165, 220, 18);
-        for k in 0..8 {
-            let phase = (input.ui_time * 0.45 + k as f32 * 0.37).sin();
-            let y = main_z.top() + (k as f32 + 0.5) * (main_z.height() / 8.0);
-            let x_off = phase * 24.0;
-            let x0 = main_z.left() + (k % 3) as f32 * 90.0 + x_off;
-            let w = 65.0 + (k % 4) as f32 * 25.0;
-            painter.line_segment(
-                [Pos2::new(x0, y), Pos2::new(x0 + w, y - w * 0.14)],
-                Stroke::new(1.5_f32, wave_col),
-            );
-        }
-    }
+    // Theme-matched full-bleed isometric valley / deck backdrop covering the entire battlefield canvas!
+    draw_green_valley_backdrop(&painter, rect, xf, sim.theme, assets);
 
     let hover_pos = response
         .hover_pos()
         .or(input.pointer_pos.filter(|pos| rect.contains(*pos)));
     let hovered_world = hover_pos.and_then(|p| xf.screen_to_world(p));
     out.hovered_world = hovered_world;
+    if let Some((owner, wx, wy)) = hovered_world {
+        if owner == xf.local_player {
+            let hit_r_sq = (TOWER_RADIUS + 0.14).powi(2);
+            out.hovered_tower_id = sim
+                .towers
+                .iter()
+                .find(|t| t.owner == owner && ((t.x - wx).powi(2) + (t.y - wy).powi(2) <= hit_r_sq))
+                .map(|t| t.id);
+        }
+    }
+
+    // Mouse-wheel camera zoom & middle-drag (or Shift+drag) panning over the main arena
+    let over_main = hover_pos.is_some_and(|p| xf.right_main_zone.map_or(rect.contains(p), |m| m.contains(p)));
+    if over_main {
+        let scroll = ui.input(|i| {
+            let s = i.smooth_scroll_delta.y;
+            if s.abs() > 0.1 { s } else { i.raw_scroll_delta.y }
+        });
+        if scroll.abs() > 0.25 {
+            out.zoom_delta = scroll;
+        }
+        let pan_drag = ui.input(|i| {
+            if i.pointer.button_down(egui::PointerButton::Middle)
+                || (i.modifiers.shift && i.pointer.primary_down())
+            {
+                i.pointer.delta()
+            } else {
+                Vec2::ZERO
+            }
+        });
+        if pan_drag.length_sq() > 0.01 {
+            out.pan_delta = pan_drag;
+        }
+    }
+    if response.double_clicked() && out.hovered_tower_id.is_none() {
+        out.reset_camera = true;
+    }
 
     if response.secondary_clicked() {
         out.right_clicked = true;
     }
 
-    // Left observation sidebar framing in multi-arena modes
+    // Left observation sidebar framing in multi-arena modes (sleek dark tactical glass over terrain)
     if let (Some(left_z), Some(right_z)) = (xf.left_grid_zone, xf.right_main_zone) {
         let div_x = (left_z.right() + right_z.left()) * 0.5;
         painter.rect_filled(
             Rect::from_min_max(rect.min, Pos2::new(div_x, rect.bottom())),
             0.0,
-            Color32::from_rgba_unmultiplied(7, 15, 26, 150),
+            Color32::from_rgba_unmultiplied(8, 17, 26, 228),
         );
         painter.line_segment(
             [Pos2::new(div_x, left_z.top() + 6.0), Pos2::new(div_x, left_z.bottom() - 6.0)],
-            Stroke::new(1.4_f32, BORDER_SUBTLE),
+            Stroke::new(1.5_f32, BORDER_SUBTLE),
         );
         let left_title = format!("СОПЕРНИКИ ({})", sim.players.len().saturating_sub(1));
         painter.text(
@@ -329,7 +362,6 @@ pub fn draw_battlefield(
     }
 
     // 1. Draw Plateau, Grass Terrain Tiles, and Textured Stone Roads
-    let mut spawn_portals: Vec<(PlayerId, f32, f32, f32)> = Vec::new();
     match sim.mode {
         GameMode::PvpSend | GameMode::RaceSurvival | GameMode::ChaosRandom => {
             for p_state in &sim.players {
@@ -350,19 +382,11 @@ pub fn draw_battlefield(
                     is_target,
                     is_hovered_opp,
                 );
-                let route = dual_waypoints(sim.layout, p_state.id);
-                let tile = xf.arena_tile(p_state.id);
-                spawn_portals.push((p_state.id, route[0].0, route[0].1, tile * 0.36));
             }
         }
         GameMode::TugOfWar => {
             draw_tug_board_base(&painter, xf, sim, assets, &pal);
         }
-    }
-
-    for (arena, sx, sy, rad) in spawn_portals {
-        let pos = xf.world_to_screen(arena, sx, sy);
-        draw_spawn_portal(&painter, pos, rad, sim.elapsed);
     }
 
     // 2. Depth-Sorted Props, Towers, Units, and Citadels per Arena
@@ -430,14 +454,15 @@ pub fn draw_battlefield(
 
         // Citadel(s)
         if sim.mode == GameMode::TugOfWar {
-            for (side, x, accent) in [(0, 0.5, pal.p1_accent), (1, 17.5, pal.p2_accent)] {
+            let cy = TUG_ROWS as f32 * 0.5;
+            for (side, x, accent) in [(0, 0.65, pal.p1_accent), (1, TUG_COLS as f32 - 0.65, pal.p2_accent)] {
                 if let Some(p) = sim.players.iter().find(|p| p.id.tug_side() == side) {
                     items.push((
-                        x + 5.0,
+                        x + cy,
                         DepthItem::Citadel {
                             arena: PlayerId::P1,
                             wx: x,
-                            wy: 5.0,
+                            wy: cy,
                             accent,
                             is_enemy_tint: side != xf.local_player.tug_side(),
                         },
@@ -447,6 +472,16 @@ pub fn draw_battlefield(
             }
         } else {
             let route = dual_waypoints(sim.layout, arena);
+            // Enemy Spawn Portal depth-sorted right at route start
+            let (px, py) = route[0];
+            items.push((
+                px + py,
+                DepthItem::Portal {
+                    arena,
+                    wx: px,
+                    wy: py,
+                },
+            ));
             let (cx, cy) = route[route.len() - 1];
             let is_local = arena == xf.local_player;
             let accent = if !is_local && input.target_opponent == Some(arena) {
@@ -490,17 +525,37 @@ pub fn draw_battlefield(
                     ));
                 }
                 if *is_selected {
-                    let pulse = 1.0 + 0.06 * (sim.elapsed * 6.0).sin();
+                    // Glowing cyan octagonal base highlight under the selected tower (Image 3 style)
+                    let pulse = 0.94 + 0.06 * (sim.elapsed * 5.0).sin();
+                    let oct = |rad: f32| -> Vec<Pos2> {
+                        (0..8)
+                            .map(|i| {
+                                let a = i as f32 * std::f32::consts::FRAC_PI_4 + std::f32::consts::FRAC_PI_8;
+                                Pos2::new(c.x + a.cos() * rad, c.y + a.sin() * rad * 0.48)
+                            })
+                            .collect()
+                    };
                     painter.add(Shape::convex_polygon(
-                        ArenaTransform::ground_disk(c, t_tile * 0.55 * pulse),
-                        Color32::from_rgba_unmultiplied(255, 255, 255, 24),
-                        Stroke::new(2.2_f32, Color32::WHITE),
+                        oct(t_tile * 0.76 * pulse),
+                        Color32::from_rgba_unmultiplied(56, 206, 255, 42),
+                        Stroke::new(3.6_f32, Color32::from_rgba_unmultiplied(14, 165, 255, 115)),
+                    ));
+                    painter.add(Shape::convex_polygon(
+                        oct(t_tile * 0.68 * pulse),
+                        Color32::from_rgba_unmultiplied(125, 232, 255, 34),
+                        Stroke::new(2.0_f32, Color32::from_rgb(125, 238, 255)),
                     ));
                 }
             }
         }
 
-        // Render sorted sprites back-to-front
+        // Render sorted sprites back-to-front (clip main arena outer pines cleanly to main zone)
+        let zone_clip = if is_main {
+            xf.right_main_zone.unwrap_or(rect)
+        } else {
+            rect
+        };
+        let arena_painter = painter.with_clip_rect(zone_clip);
         for (_, item) in items {
             match item {
                 DepthItem::Prop {
@@ -511,7 +566,7 @@ pub fn draw_battlefield(
                     scale,
                     flip,
                 } => {
-                    draw_prop_pine(&painter, xf, arena, wx, wy, kind_idx, scale, flip, assets);
+                    draw_prop_pine(&arena_painter, xf, arena, wx, wy, kind_idx, scale, flip, sim.theme, assets);
                 }
                 DepthItem::Tower {
                     tower,
@@ -519,7 +574,7 @@ pub fn draw_battlefield(
                     in_overdrive,
                 } => {
                     draw_tower(
-                        &painter,
+                        &arena_painter,
                         xf,
                         tower,
                         sim.theme,
@@ -531,7 +586,7 @@ pub fn draw_battlefield(
                     );
                 }
                 DepthItem::Unit { unit } => {
-                    draw_unit(&painter, xf, unit, sim.theme, &pal, assets);
+                    draw_unit(&arena_painter, xf, unit, sim.theme, &pal, assets);
                 }
                 DepthItem::Citadel {
                     arena,
@@ -542,13 +597,24 @@ pub fn draw_battlefield(
                 } => {
                     let c = xf.world_to_screen(arena, wx, wy);
                     draw_citadel(
-                        &painter,
+                        &arena_painter,
                         c,
                         tile,
                         accent,
                         is_enemy_tint,
                         assets.citadel(sim.theme),
                         input.ui_time,
+                    );
+                }
+                DepthItem::Portal { arena, wx, wy } => {
+                    let c = xf.world_to_screen(arena, wx, wy);
+                    draw_spawn_portal(
+                        &arena_painter,
+                        c,
+                        tile,
+                        assets.portal(sim.theme),
+                        sim.theme,
+                        sim.elapsed,
                     );
                 }
             }
@@ -560,11 +626,11 @@ pub fn draw_battlefield(
         if xf.arena_slot(proj.target_arena).is_none() {
             continue;
         }
-        draw_projectile(&painter, xf, proj, sim.theme, &pal);
+        draw_projectile(&painter, xf, proj, sim.theme, &pal, sim.elapsed);
     }
 
     for eff in &sim.effects {
-        draw_effect(&painter, xf, eff, &pal);
+        draw_effect(&painter, xf, eff, sim.theme, &pal, sim.elapsed);
     }
 
     // 4. Overlay Pass: Range Circles, Selection Rings, Level Pips, HP Bars, Drops, Floating Text, Placement Ghost
@@ -577,14 +643,85 @@ pub fn draw_battlefield(
                 out.selected_tower_screen = Some((center, tile));
             }
             let stats = t.kind.stats(t.level);
-            let tier = sim.players[arena.index()].research_tier;
-            let r_px = stats.range * crate::model::research_range_mult(tier) * tile;
-            let col = pal.tower_colors[t.kind.index()];
+            let eff_range = stats.range * sim.players[arena.index()].effective_range_mult();
+            let r_px = eff_range * tile;
+            let cyan = Color32::from_rgb(76, 214, 255);
+            // Glowing cyan attack-range circle (outer bloom halo + translucent fill + crisp cyan rim)
+            painter.add(Shape::convex_polygon(
+                ArenaTransform::ground_disk(center, r_px + 2.5),
+                Color32::TRANSPARENT,
+                Stroke::new(4.5_f32, Color32::from_rgba_unmultiplied(14, 165, 255, 72)),
+            ));
             painter.add(Shape::convex_polygon(
                 ArenaTransform::ground_disk(center, r_px),
-                Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 24),
-                Stroke::new(2.0_f32, col),
+                Color32::from_rgba_unmultiplied(56, 198, 255, 36),
+                Stroke::new(2.1_f32, cyan),
             ));
+            painter.add(Shape::convex_polygon(
+                ArenaTransform::ground_disk(center, r_px * 0.96),
+                Color32::TRANSPARENT,
+                Stroke::new(0.9_f32, Color32::from_rgba_unmultiplied(210, 246, 255, 110)),
+            ));
+
+            // Floating chamfered "Радиус атаки" callout badge pinned mathematically to ellipse perimeter
+            if arena == xf.local_player && tile >= 20.0 {
+                let badge_w = 138.0_f32;
+                let badge_h = 44.0_f32;
+                let rim_ang = 0.24_f32;
+                let main_r = xf.right_main_zone.unwrap_or(rect);
+                let mut anchor_pt = Pos2::new(
+                    center.x + rim_ang.cos() * r_px,
+                    center.y + rim_ang.sin() * r_px * 0.48,
+                );
+                let mut bx = anchor_pt.x + 22.0;
+                if bx + badge_w > main_r.right() - 320.0 {
+                    anchor_pt = Pos2::new(
+                        center.x - rim_ang.cos() * r_px,
+                        center.y + rim_ang.sin() * r_px * 0.48,
+                    );
+                    bx = (anchor_pt.x - badge_w - 22.0).max(main_r.left() + 10.0);
+                }
+                let by = (anchor_pt.y - badge_h * 0.5)
+                    .clamp(main_r.top() + 12.0, main_r.bottom() - badge_h - 12.0);
+                let badge_rect = Rect::from_min_size(Pos2::new(bx, by), Vec2::new(badge_w, badge_h));
+                let lead_end = if badge_rect.left() > center.x {
+                    Pos2::new(badge_rect.left(), badge_rect.center().y)
+                } else {
+                    Pos2::new(badge_rect.right(), badge_rect.center().y)
+                };
+                painter.line_segment([anchor_pt, lead_end], Stroke::new(1.6_f32, cyan));
+                painter.circle_filled(anchor_pt, 5.2, Color32::from_rgba_unmultiplied(63, 212, 255, 85));
+                painter.circle_filled(anchor_pt, 3.0, Color32::WHITE);
+                draw_chamfer_panel(
+                    &painter,
+                    badge_rect,
+                    7.0,
+                    Color32::from_rgba_unmultiplied(10, 22, 38, 240),
+                    cyan,
+                    true,
+                );
+                draw_icon(
+                    &painter,
+                    Pos2::new(badge_rect.left() + 20.0, badge_rect.center().y),
+                    18.0,
+                    UiIcon::Crosshair,
+                    cyan,
+                );
+                painter.text(
+                    Pos2::new(badge_rect.left() + 38.0, badge_rect.top() + 13.0),
+                    Align2::LEFT_CENTER,
+                    "Радиус атаки",
+                    FontId::proportional(11.0),
+                    Color32::from_rgb(174, 212, 238),
+                );
+                painter.text(
+                    Pos2::new(badge_rect.left() + 38.0, badge_rect.top() + 30.0),
+                    Align2::LEFT_CENTER,
+                    format!("{:.1}", eff_range),
+                    FontId::proportional(14.5),
+                    Color32::from_rgb(250, 204, 21),
+                );
+            }
         }
     }
 
@@ -598,9 +735,6 @@ pub fn draw_battlefield(
             continue;
         }
         let center = xf.world_to_screen(tower.owner, tower.x, tower.y);
-        let tex = assets.iso_tower(sim.theme, tower.kind);
-        let t_sz = tex.size_vec2();
-        let aspect = t_sz.y / t_sz.x.max(1.0);
         let scale_lv = match tower.level {
             1 => 0.92,
             2 => 0.96,
@@ -608,8 +742,8 @@ pub fn draw_battlefield(
             4 => 1.05,
             _ => 1.10,
         };
-        let sprite_h = tile * 1.25 * scale_lv * aspect;
-        let top_y = center.y + tile * 0.25 - sprite_h - 4.0;
+        let w = tile * TOWER_SHEET_SCALE * scale_lv;
+        let top_y = center.y - w * 0.56 - 2.0;
         let pip_spacing = (tile * 0.14).clamp(3.5, 6.4);
         let pip_r = (tile * 0.055).clamp(1.6, 2.6);
         for lv in 0..tower.level {
@@ -640,19 +774,15 @@ pub fn draw_battlefield(
         {
             let tile = xf.arena_tile(unit.target_player);
             let pos = xf.world_to_screen(unit.target_player, unit.x, unit.y);
-            let mult = match unit.kind {
-                UnitKind::Boss => 1.6,
-                UnitKind::Swarm => 0.7,
-                _ => 1.0,
-            };
             let tex = assets.unit_sprite(sim.theme, unit.kind);
             let sz = tex.size_vec2();
-            let aspect = sz.y / sz.x.max(1.0);
-            let sprite_h = tile * 0.55 * mult * aspect;
-            let bw = (tile * 0.55 * mult).max(12.0);
+            let aspect = sz.y / (sz.x * 0.5).max(1.0);
+            let w = unit_sprite_width(tile, unit.kind);
+            let sprite_h = w * aspect;
+            let bw = w.max(12.0);
             let bh = (tile * 0.095).clamp(2.5, 4.5);
             let bar_rect = Rect::from_center_size(
-                Pos2::new(pos.x, pos.y + tile * 0.10 - sprite_h - 4.0),
+                Pos2::new(pos.x, pos.y - sprite_h * UNIT_ANCHOR_Y - 4.0),
                 Vec2::new(bw, bh),
             );
             painter.rect_filled(bar_rect, 1.5, Color32::from_rgb(10, 14, 22));
@@ -677,9 +807,10 @@ pub fn draw_battlefield(
 
     // Citadel HP bars overlay
     if sim.mode == GameMode::TugOfWar {
-        for (side, x, accent) in [(0, 0.5, pal.p1_accent), (1, 17.5, pal.p2_accent)] {
+        let cy = TUG_ROWS as f32 * 0.5;
+        for (side, x, accent) in [(0, 0.65, pal.p1_accent), (1, TUG_COLS as f32 - 0.65, pal.p2_accent)] {
             if let Some(p) = sim.players.iter().find(|p| p.id.tug_side() == side) {
-                let c = xf.world_to_screen(PlayerId::P1, x, 5.0);
+                let c = xf.world_to_screen(PlayerId::P1, x, cy);
                 draw_citadel_hp_bar(&painter, c, xf.tug_tile, accent, p.hp, p.max_hp, assets.citadel(sim.theme));
             }
         }
@@ -843,11 +974,11 @@ pub fn draw_battlefield(
                 Color32::from_rgba_unmultiplied(255, 110, 110, 160)
             };
             let tex = assets.iso_tower(sim.theme, build_kind);
-            let sz = tex.size_vec2();
-            let w = tile * 1.15;
-            let h = w * (sz.y / sz.x.max(1.0));
-            let bottom = center + Vec2::new(0.0, tile * 0.25);
-            let rect = Rect::from_min_size(Pos2::new(bottom.x - w * 0.5, bottom.y - h), Vec2::new(w, h));
+            let w = tile * TOWER_SHEET_SCALE * 0.92;
+            let rect = Rect::from_min_size(
+                Pos2::new(center.x - w * 0.5, center.y - w * TOWER_ANCHOR_Y),
+                Vec2::splat(w),
+            );
             painter.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), ghost_tint);
 
             if let Err(reason) = placement_res {
@@ -944,6 +1075,93 @@ pub fn draw_battlefield(
     out
 }
 
+fn draw_green_valley_backdrop(
+    painter: &Painter,
+    rect: Rect,
+    xf: ArenaTransform,
+    theme: VisualTheme,
+    assets: &GameAssets,
+) {
+    // Epoch-specific isometric ground backdrop covering the entire battlefield canvas edge-to-edge
+    let (center_col, mid_col, edge_col) = match theme {
+        VisualTheme::SciFi => (
+            Color32::from_rgb(186, 206, 232),
+            Color32::from_rgb(138, 162, 194),
+            Color32::from_rgb(86, 108, 140),
+        ),
+        VisualTheme::Fantasy => (
+            Color32::from_rgb(168, 224, 128),
+            Color32::from_rgb(120, 178, 96),
+            Color32::from_rgb(78, 126, 72),
+        ),
+        VisualTheme::Military => (
+            Color32::from_rgb(188, 194, 172),
+            Color32::from_rgb(142, 148, 128),
+            Color32::from_rgb(96, 102, 86),
+        ),
+    };
+
+    // Determine isometric tile size & center anchor from the main playable arena so the background
+    // texture aligns seamlessly with the isometric perspective of the battlefield.
+    let main_rect = xf.right_main_zone.unwrap_or(rect);
+    let tile = xf.arena_tile(xf.local_player).max(26.0);
+    let uv_density = 0.40_f32 / tile;
+    let cx = main_rect.center().x;
+    let cy = main_rect.center().y;
+    let max_r = (main_rect.width().hypot(main_rect.height()) * 0.56).max(1.0);
+
+    // 10x7 smooth vertex-shaded isometric terrain mesh filling the full canvas
+    let gx = 10_usize;
+    let gy = 7_usize;
+    let mut mesh = Mesh::with_texture(assets.terrain_tex(theme).id());
+    for iy in 0..=gy {
+        let fy = iy as f32 / gy as f32;
+        let py = rect.top() + fy * rect.height();
+        for ix in 0..=gx {
+            let fx = ix as f32 / gx as f32;
+            let px = rect.left() + fx * rect.width();
+            let dx = px - cx;
+            let dy = py - cy;
+            // Isometric UV projection: inverse of (x-y, (x+y)*0.48)
+            let iso_u = (dx * 0.5 + dy / (2.0 * 0.48)) * uv_density;
+            let iso_v = (-dx * 0.5 + dy / (2.0 * 0.48)) * uv_density;
+            let d = (dx.hypot(dy * 1.15) / max_r).clamp(0.0, 1.0);
+            let col = if d < 0.55 {
+                let t = d / 0.55;
+                lerp_color(center_col, mid_col, t)
+            } else {
+                let t = (d - 0.55) / 0.45;
+                lerp_color(mid_col, edge_col, t)
+            };
+            mesh.vertices.push(Vertex {
+                pos: Pos2::new(px, py),
+                uv: Pos2::new(iso_u, iso_v),
+                color: col,
+            });
+        }
+    }
+    let stride = (gx + 1) as u32;
+    for iy in 0..gy as u32 {
+        for ix in 0..gx as u32 {
+            let i0 = iy * stride + ix;
+            let i1 = i0 + 1;
+            let i2 = i0 + stride + 1;
+            let i3 = i0 + stride;
+            mesh.indices.extend_from_slice(&[i0, i1, i2, i0, i2, i3]);
+        }
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    Color32::from_rgb(
+        (a.r() as f32 + (b.r() as f32 - a.r() as f32) * t) as u8,
+        (a.g() as f32 + (b.g() as f32 - a.g() as f32) * t) as u8,
+        (a.b() as f32 + (b.b() as f32 - a.b() as f32) * t) as u8,
+    )
+}
+
 fn collect_border_props<'a>(
     layout: MapLayout,
     arena: PlayerId,
@@ -958,40 +1176,58 @@ fn collect_border_props<'a>(
     };
     let base_seed = layout_seed.wrapping_add(arena.0 as u32 * 31);
     let mut spots = Vec::new();
-    let step = 1.65_f32;
-    let mut k = 0.7_f32;
-    while k < bw - 0.5 {
-        spots.push((k, -0.42));
+    // Perimeter valley props spaced cleanly outside back rims & below front cliff walls
+    let step = 2.25_f32;
+    let mut k = 0.5_f32;
+    while k < bw - 0.3 {
+        spots.push((k, -0.78));
+        spots.push((k - 0.5, -2.35));
         k += step;
     }
-    let mut k = 0.7_f32;
-    while k < bh - 0.5 {
-        spots.push((-0.42, k));
+    let mut k = 0.5_f32;
+    while k < bh - 0.3 {
+        spots.push((-0.78, k));
+        spots.push((-2.35, k - 0.4));
         k += step;
     }
-    let mut k = 1.0_f32;
-    while k < bh - 2.2 {
-        spots.push((bw + 0.22, k));
-        k += step * 1.2;
+    let mut k = 0.8_f32;
+    while k < bh - 0.8 {
+        spots.push((bw + 1.48, k));
+        spots.push((bw + 3.05, k + 0.5));
+        k += step * 1.1;
     }
-    let mut k = 1.0_f32;
-    while k < bw - 2.2 {
-        spots.push((k, bh + 0.22));
-        k += step * 1.2;
+    let mut k = 0.8_f32;
+    while k < bw - 0.8 {
+        spots.push((k, bh + 1.48));
+        spots.push((k + 0.5, bh + 3.05));
+        k += step * 1.1;
+    }
+    // Outer quadrants around the valley floor (safely clear of playable cliff apron)
+    for &(qx, qy) in &[
+        (-2.2, -2.0), (-3.8, 0.8), (-4.0, 4.2), (-3.6, 8.2), (-2.8, 11.4),
+        (1.2, -3.6), (5.0, -3.8), (8.8, -3.4), (12.2, -2.4),
+        (bw + 2.4, -1.0), (bw + 4.0, 2.2), (bw + 4.2, 6.2), (bw + 3.6, 10.2),
+        (-1.2, bh + 2.4), (2.4, bh + 3.8), (6.4, bh + 4.0), (10.4, bh + 3.4),
+    ] {
+        spots.push((qx, qy));
     }
 
     for (idx, (wx, wy)) in spots.into_iter().enumerate() {
         let h = base_seed.wrapping_add((idx as u32).wrapping_mul(2654435761));
-        if h % 5 == 0 {
+        if h % 4 == 0 {
             continue;
         }
-        let jx = ((h % 100) as f32 / 100.0 - 0.5) * 0.28;
-        let jy = (((h >> 8) % 100) as f32 / 100.0 - 0.5) * 0.28;
+        let jx = ((h % 100) as f32 / 100.0 - 0.5) * 0.42;
+        let jy = (((h >> 8) % 100) as f32 / 100.0 - 0.5) * 0.42;
         let kind_idx = ((h >> 16) as usize) % 3;
-        let scale = 0.85 + (((h >> 20) % 35) as f32) / 100.0;
+        let scale = 0.78 + (((h >> 20) % 30) as f32) / 100.0;
         let flip = (h & 1) == 1;
         let px = wx + jx;
         let py = wy + jy;
+        // Guard: keep clear of both the playable diamond and front cliff drop face!
+        if px > -0.35 && px < bw + 1.05 && py > -0.35 && py < bh + 1.05 {
+            continue;
+        }
         items.push((
             px + py,
             DepthItem::Prop {
@@ -1138,15 +1374,15 @@ fn draw_platform(
         Stroke::NONE,
     ));
 
-    // Two visible rocky cliff faces extruded downward using tex_cliff
+    // Two visible cliff / bulkhead faces extruded downward using epoch cliff texture
     for (idx, (a, b, top_shade, bot_shade)) in [
-        (corners[1], corners[2], 200_u8, 86_u8),
-        (corners[2], corners[3], 165_u8, 68_u8),
+        (corners[1], corners[2], 210_u8, 106_u8),
+        (corners[2], corners[3], 175_u8, 86_u8),
     ]
     .into_iter()
     .enumerate()
     {
-        let mut cliff_mesh = Mesh::with_texture(assets.tex_cliff.id());
+        let mut cliff_mesh = Mesh::with_texture(assets.cliff_tex(sim.theme).id());
         let u_span = ((b - a).length() / (tile * 2.4).max(1.0)).max(1.0);
         let top_col = Color32::from_rgb(top_shade, top_shade + 8, top_shade + 16);
         let bot_col = Color32::from_rgb(bot_shade, bot_shade + 8, bot_shade + 16);
@@ -1173,19 +1409,24 @@ fn draw_platform(
         });
         cliff_mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
         painter.add(Shape::mesh(cliff_mesh));
+        let seam_col = match sim.theme {
+            VisualTheme::SciFi => Color32::from_rgba_unmultiplied(56, 189, 248, 145),
+            VisualTheme::Military => Color32::from_rgba_unmultiplied(28, 30, 26, 200),
+            VisualTheme::Fantasy => Color32::from_rgba_unmultiplied(15, 22, 32, 160),
+        };
         painter.add(Shape::closed_line(
             vec![a, b, b + drop, a + drop],
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(15, 22, 32, 160)),
+            Stroke::new(1.1_f32, seam_col),
         ));
     }
 
-    // Diamond ground surface tiled with tex_grass
+    // Diamond playable ground surface using epoch terrain texture
     let theme_tint = match sim.theme {
-        VisualTheme::SciFi => (200_u8, 222_u8, 206_u8),
-        VisualTheme::Fantasy => (220_u8, 245_u8, 198_u8),
-        VisualTheme::Military => (222_u8, 214_u8, 178_u8),
+        VisualTheme::SciFi => (232_u8, 242_u8, 255_u8),
+        VisualTheme::Fantasy => (222_u8, 255_u8, 186_u8),
+        VisualTheme::Military => (236_u8, 238_u8, 222_u8),
     };
-    let mut grass_mesh = Mesh::with_texture(assets.tex_grass.id());
+    let mut grass_mesh = Mesh::with_texture(assets.terrain_tex(sim.theme).id());
     if tile >= 14.0 {
         let uv_scale = 0.42_f32;
         for y in 0..height {
@@ -1247,22 +1488,22 @@ fn draw_platform(
         );
     }
 
-    // Crisp illuminated back cliff edges & dark front overhang rim
+    // Soft organic terrain berm along back edges & dark cliff overhang along front
     painter.line_segment(
         [corners[3], corners[0]],
-        Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(150, 190, 210, 80)),
+        Stroke::new(2.2_f32, Color32::from_rgba_unmultiplied(24, 52, 42, 130)),
     );
     painter.line_segment(
         [corners[0], corners[1]],
-        Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(150, 190, 210, 80)),
+        Stroke::new(2.2_f32, Color32::from_rgba_unmultiplied(24, 52, 42, 130)),
     );
     painter.line_segment(
         [corners[1], corners[2]],
-        Stroke::new(2.0_f32, Color32::from_rgba_unmultiplied(36, 48, 42, 220)),
+        Stroke::new(2.2_f32, Color32::from_rgba_unmultiplied(28, 42, 36, 225)),
     );
     painter.line_segment(
         [corners[2], corners[3]],
-        Stroke::new(2.0_f32, Color32::from_rgba_unmultiplied(36, 48, 42, 220)),
+        Stroke::new(2.2_f32, Color32::from_rgba_unmultiplied(28, 42, 36, 225)),
     );
 }
 
@@ -1293,7 +1534,7 @@ fn draw_continuous_terrain(
         if dist_to_roads(mode, layout, arena, wx, wy) < ROAD_CLEARANCE + 0.12 {
             continue;
         }
-        if mode == GameMode::TugOfWar && !(1.2..=16.8).contains(&wx) {
+        if mode == GameMode::TugOfWar && !(1.2..=(TUG_COLS as f32 - 1.2)).contains(&wx) {
             continue;
         }
 
@@ -1352,19 +1593,30 @@ fn draw_road_polyline(
         return;
     }
 
-    // Outer embankment / dark kerb shadow
+    // Clean rounded outer embankment + crisp theme edge border (no ugly crossing corner lines!)
+    let border_col = match theme {
+        VisualTheme::SciFi => Color32::from_rgba_unmultiplied(56, 189, 248, 145),
+        VisualTheme::Fantasy => Color32::from_rgba_unmultiplied(126, 102, 74, 185),
+        VisualTheme::Military => Color32::from_rgba_unmultiplied(212, 168, 48, 140),
+    };
     painter.add(Shape::line(
         pts.clone(),
-        Stroke::new(tile * 0.96, Color32::from_rgba_unmultiplied(10, 16, 26, 175)),
+        Stroke::new(tile * 1.02, Color32::from_rgba_unmultiplied(12, 22, 20, 175)),
     ));
+    if tile >= 12.0 {
+        painter.add(Shape::line(
+            pts.clone(),
+            Stroke::new(tile * 0.90, border_col),
+        ));
+    }
 
-    // Textured stone road surface per segment
+    // Textured road surface per segment using epoch texture
     let tint = match theme {
-        VisualTheme::SciFi => Color32::from_rgb(190, 208, 228),
+        VisualTheme::SciFi => Color32::from_rgb(235, 245, 255),
         VisualTheme::Fantasy => Color32::from_rgb(218, 202, 178),
-        VisualTheme::Military => Color32::from_rgb(185, 192, 188),
+        VisualTheme::Military => Color32::from_rgb(228, 232, 226),
     };
-    let mut road_mesh = Mesh::with_texture(assets.tex_road.id());
+    let mut road_mesh = Mesh::with_texture(assets.road_tex(theme).id());
     for w in wps.windows(2) {
         let dx = w[1].0 - w[0].0;
         let dy = w[1].1 - w[0].1;
@@ -1404,40 +1656,28 @@ fn draw_road_polyline(
     }
     painter.add(Shape::mesh(road_mesh));
 
-    // Kerb rails along both edges + soft animated direction chevrons
+    // Upgraded animated glowing blue holographic route-direction guide (Portal -> Citadel)
+    let _ = pal;
     if tile >= 12.0 {
-        let kerb_col = match theme {
-            VisualTheme::SciFi => Color32::from_rgba_unmultiplied(63, 212, 255, 130),
-            VisualTheme::Fantasy => Color32::from_rgba_unmultiplied(92, 76, 56, 170),
-            VisualTheme::Military => Color32::from_rgba_unmultiplied(212, 168, 48, 125),
-        };
-        for w in wps.windows(2) {
-            let dx = w[1].0 - w[0].0;
-            let dy = w[1].1 - w[0].1;
-            let len = (dx * dx + dy * dy).sqrt();
-            if len < 0.15 {
-                continue;
-            }
-            let ux = dx / len;
-            let uy = dy / len;
-            let px = -uy * (ROAD_HALF_WIDTH - 0.03);
-            let py = ux * (ROAD_HALF_WIDTH - 0.03);
-            for sgn in [-1.0_f32, 1.0_f32] {
-                let p0 = xf.world_to_screen(arena, w[0].0 + px * sgn, w[0].1 + py * sgn);
-                let p1 = xf.world_to_screen(arena, w[1].0 + px * sgn, w[1].1 + py * sgn);
-                painter.line_segment([p0, p1], Stroke::new(1.3_f32, kerb_col));
-            }
-        }
+        let pulse_rail = 0.78 + 0.22 * (elapsed * 2.8).sin();
+        painter.add(Shape::line(
+            pts.clone(),
+            Stroke::new(
+                (tile * 0.14).clamp(2.4, 6.2),
+                Color32::from_rgba_unmultiplied(38, 178, 255, (42.0 * pulse_rail) as u8),
+            ),
+        ));
+        painter.add(Shape::line(
+            pts.clone(),
+            Stroke::new(
+                (tile * 0.036).clamp(1.0, 1.8),
+                Color32::from_rgba_unmultiplied(125, 224, 255, (115.0 * pulse_rail) as u8),
+            ),
+        ));
     }
 
-    let phase = (elapsed * 1.35) % 1.0;
-    let mark_col = Color32::from_rgba_unmultiplied(
-        pal.road_marking.r(),
-        pal.road_marking.g(),
-        pal.road_marking.b(),
-        90,
-    );
-    for w in wps.windows(2) {
+    let phase = (elapsed * 1.45) % 1.0;
+    for (seg_idx, w) in wps.windows(2).enumerate() {
         let dx = w[1].0 - w[0].0;
         let dy = w[1].1 - w[0].1;
         let len = (dx * dx + dy * dy).sqrt();
@@ -1448,16 +1688,39 @@ fn draw_road_polyline(
         let world_dir = Vec2::new(ang.cos(), ang.sin());
         let dir = ArenaTransform::project(world_dir);
         let perp = ArenaTransform::project(Vec2::new(-world_dir.y, world_dir.x));
-        let steps = (len / 1.25).floor() as i32;
+        let spacing = if tile >= 18.0 { 1.15 } else { 1.55 };
+        let steps = (len / spacing).floor() as i32;
         for s in 0..=steps {
-            let t = ((s as f32 + phase) / (steps as f32 + 1.0)).clamp(0.0, 1.0);
+            let t = ((s as f32 + phase) / (steps as f32 + 1.0)).clamp(0.05, 0.95);
             let p = xf.world_to_screen(arena, w[0].0 + dx * t, w[0].1 + dy * t);
-            let tip = p + dir * (tile * 0.11);
-            let l = p - dir * (tile * 0.05) + perp * (tile * 0.09);
-            let r = p - dir * (tile * 0.05) - perp * (tile * 0.09);
-            let mw = (tile * 0.04).clamp(1.0, 1.8);
-            painter.line_segment([l, tip], Stroke::new(mw, mark_col));
-            painter.line_segment([r, tip], Stroke::new(mw, mark_col));
+            // Smooth wave-pulse traveling along the arrow sequence
+            let wave = 0.62 + 0.38 * ((elapsed * 4.5 - (s as f32 + seg_idx as f32 * 2.0) * 0.85).sin());
+            let tip = p + dir * (tile * 0.16);
+            let wing_l = p - dir * (tile * 0.06) + perp * (tile * 0.145);
+            let wing_r = p - dir * (tile * 0.06) - perp * (tile * 0.145);
+            let notch = p + dir * (tile * 0.015);
+
+            // Soft glowing cyan outer halo behind each chevron
+            if tile >= 16.0 {
+                let halo_tip = p + dir * (tile * 0.20);
+                let halo_l = p - dir * (tile * 0.09) + perp * (tile * 0.185);
+                let halo_r = p - dir * (tile * 0.09) - perp * (tile * 0.185);
+                painter.add(Shape::convex_polygon(
+                    vec![halo_tip, halo_l, p - dir * (tile * 0.03), halo_r],
+                    Color32::from_rgba_unmultiplied(14, 165, 255, (72.0 * wave) as u8),
+                    Stroke::NONE,
+                ));
+            }
+            // Filled glowing azure-cyan arrowhead chevron (split into two convex triangles for clean V-notch)
+            let fill_col = Color32::from_rgba_unmultiplied(56, 206, 255, (195.0 * wave) as u8);
+            painter.add(Shape::convex_polygon(vec![tip, wing_l, notch], fill_col, Stroke::NONE));
+            painter.add(Shape::convex_polygon(vec![tip, notch, wing_r], fill_col, Stroke::NONE));
+
+            // Bright ice-white leading highlight edges
+            let edge_w = (tile * 0.036).clamp(1.0, 1.9);
+            let hi_col = Color32::from_rgba_unmultiplied(214, 246, 255, (235.0 * wave) as u8);
+            painter.line_segment([wing_l, tip], Stroke::new(edge_w, hi_col));
+            painter.line_segment([wing_r, tip], Stroke::new(edge_w, hi_col));
         }
     }
 }
@@ -1472,6 +1735,7 @@ fn draw_prop_pine(
     kind_idx: usize,
     scale: f32,
     flip: bool,
+    theme: VisualTheme,
     assets: &GameAssets,
 ) {
     let tile = xf.arena_tile(arena);
@@ -1481,7 +1745,8 @@ fn draw_prop_pine(
         Color32::from_rgba_unmultiplied(0, 0, 0, 90),
         Stroke::NONE,
     ));
-    let tex = &assets.props[kind_idx % assets.props.len()];
+    let prop_set = assets.props_for(theme);
+    let tex = &prop_set[kind_idx % prop_set.len()];
     let sz = tex.size_vec2();
     let w = tile * 0.92 * scale;
     let h = w * (sz.y / sz.x.max(1.0));
@@ -1495,26 +1760,63 @@ fn draw_prop_pine(
     painter.image(tex.id(), rect, uv, Color32::WHITE);
 }
 
-fn draw_spawn_portal(painter: &Painter, center: Pos2, radius: f32, elapsed: f32) {
-    let pulse = 1.0 + 0.12 * (elapsed * 4.5).sin();
+fn draw_spawn_portal(
+    painter: &Painter,
+    center: Pos2,
+    tile: f32,
+    tex: &TextureHandle,
+    theme: VisualTheme,
+    elapsed: f32,
+) {
+    let pulse = 0.78 + 0.22 * (elapsed * 3.8).sin();
+    let threat_col = match theme {
+        VisualTheme::SciFi => Color32::from_rgb(251, 146, 60),
+        VisualTheme::Fantasy => Color32::from_rgb(244, 63, 94),
+        VisualTheme::Military => Color32::from_rgb(245, 158, 11),
+    };
+
+    // Ground contact shadow + animated pulsing enemy-spawn warning ring
+    painter.add(Shape::convex_polygon(
+        ArenaTransform::ground_disk(center + Vec2::new(tile * 0.08, tile * 0.10), tile * 0.74),
+        Color32::from_rgba_unmultiplied(0, 0, 0, 108),
+        Stroke::NONE,
+    ));
+    painter.add(Shape::convex_polygon(
+        ArenaTransform::ground_disk(center, tile * (0.76 + 0.07 * pulse)),
+        Color32::from_rgba_unmultiplied(threat_col.r(), threat_col.g(), threat_col.b(), (42.0 * pulse) as u8),
+        Stroke::new(
+            (tile * 0.045).clamp(1.1, 2.2),
+            Color32::from_rgba_unmultiplied(threat_col.r(), threat_col.g(), threat_col.b(), 195),
+        ),
+    ));
+
+    // AAA 3D Blender Enemy Spawn Portal sprite anchored accurately to ground center
+    let w = tile * PORTAL_SHEET_SCALE;
+    let rect = Rect::from_min_size(
+        Pos2::new(center.x - w * 0.5, center.y - w * PORTAL_ANCHOR_Y),
+        Vec2::splat(w),
+    );
+    painter.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+
+    // Live animated swirling vortex sparks & glowing shimmer right inside the gate opening
+    let vortex_c = Pos2::new(center.x, center.y - w * 0.24);
     painter.circle_filled(
-        center,
-        radius * 1.35 * pulse,
-        Color32::from_rgba_unmultiplied(245, 158, 11, 52),
+        vortex_c,
+        w * (0.13 + 0.025 * pulse),
+        Color32::from_rgba_unmultiplied(255, 196, 92, (62.0 * pulse) as u8),
     );
-    painter.circle_filled(center, radius * 0.92, Color32::from_rgb(28, 14, 18));
-    painter.circle_stroke(
-        center,
-        radius * 0.95,
-        Stroke::new((radius * 0.16).clamp(1.2, 2.4), Color32::from_rgb(245, 158, 11)),
-    );
-    for k in 0..3 {
-        let ang = elapsed * 2.8 + (k as f32) * (std::f32::consts::TAU / 3.0);
-        let orb = center + Vec2::new(ang.cos(), ang.sin()) * (radius * 0.70);
-        painter.circle_filled(orb, (radius * 0.14).max(1.8), Color32::from_rgb(253, 224, 71));
+    if tile >= 16.0 {
+        for k in 0..4 {
+            let ang = elapsed * 2.9 + k as f32 * (std::f32::consts::TAU / 4.0);
+            let r_orb = w * (0.14 + 0.03 * (elapsed * 3.1 + k as f32).sin());
+            let sp = vortex_c + Vec2::new(ang.cos() * r_orb * 0.85, ang.sin() * r_orb * 0.65);
+            painter.circle_filled(
+                sp,
+                (tile * 0.055).clamp(1.3, 2.8),
+                Color32::from_rgba_unmultiplied(254, 240, 138, 220),
+            );
+        }
     }
-    painter.circle_filled(center, radius * 0.44, Color32::from_rgb(251, 146, 60));
-    painter.circle_filled(center, radius * 0.22, Color32::from_rgb(254, 249, 195));
 }
 
 fn draw_citadel(
@@ -1526,26 +1828,27 @@ fn draw_citadel(
     tex: &TextureHandle,
     elapsed: f32,
 ) {
-    // Ground contact shadow + shield ring
+    // Ground contact shadow + pulsing defensive energy perimeter ring
     painter.add(Shape::convex_polygon(
-        ArenaTransform::ground_disk(center + Vec2::new(tile * 0.12, tile * 0.16), tile * 0.95),
-        Color32::from_rgba_unmultiplied(0, 0, 0, 115),
+        ArenaTransform::ground_disk(center + Vec2::new(tile * 0.12, tile * 0.16), tile * 1.06),
+        Color32::from_rgba_unmultiplied(0, 0, 0, 120),
         Stroke::NONE,
     ));
-    let pulse = 0.65 + 0.35 * (elapsed * 3.0).sin();
+    let pulse = 0.68 + 0.32 * (elapsed * 3.0).sin();
     painter.add(Shape::convex_polygon(
-        ArenaTransform::ground_disk(center, tile * 1.02),
-        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), (40.0 * pulse) as u8),
-        Stroke::new((tile * 0.045).clamp(1.1, 2.2), accent),
+        ArenaTransform::ground_disk(center, tile * 1.14),
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), (42.0 * pulse) as u8),
+        Stroke::new((tile * 0.048).clamp(1.2, 2.4), accent),
     ));
 
-    let sz = tex.size_vec2();
-    let w = tile * 2.0;
-    let h = w * (sz.y / sz.x.max(1.0));
-    let bottom = center + Vec2::new(0.0, tile * 0.38);
-    let rect = Rect::from_min_size(Pos2::new(bottom.x - w * 0.5, bottom.y - h), Vec2::new(w, h));
+    // Monumental AAA 3D Blender Citadel anchored precisely on ground center
+    let w = tile * CITADEL_SHEET_SCALE;
+    let rect = Rect::from_min_size(
+        Pos2::new(center.x - w * 0.5, center.y - w * CITADEL_ANCHOR_Y),
+        Vec2::splat(w),
+    );
     let tint = if is_enemy_tint {
-        Color32::from_rgb(255, 165, 165)
+        Color32::from_rgb(255, 175, 175)
     } else {
         Color32::WHITE
     };
@@ -1556,22 +1859,46 @@ fn draw_citadel(
         tint,
     );
 
-    // Beacon light beam rising from the citadel reactor core
-    let beam_base = Pos2::new(center.x, bottom.y - h * 0.72);
-    let beam_top = beam_base - Vec2::new(0.0, tile * 1.55);
+    // Smooth tapered volumetric sky-beam fading gently into transparent air (no harsh cut-off box!)
+    let beam_base = Pos2::new(center.x, center.y - w * 0.56);
+    let beam_h = tile * 1.95;
     let beam_col = if is_enemy_tint {
         Color32::from_rgb(248, 113, 113)
     } else {
         accent
     };
-    for (width, alpha) in [(tile * 0.36, 26), (tile * 0.13, 86), (tile * 0.042, 225)] {
-        painter.line_segment(
-            [beam_base, beam_top],
-            Stroke::new(
-                width,
-                Color32::from_rgba_unmultiplied(beam_col.r(), beam_col.g(), beam_col.b(), alpha),
-            ),
-        );
+    for (half_w_bot, half_w_top, a_bot) in [
+        (tile * 0.24, tile * 0.12, 46_u8),
+        (tile * 0.11, tile * 0.045, 118_u8),
+        (tile * 0.042, tile * 0.012, 235_u8),
+    ] {
+        let mut bm = Mesh::default();
+        let c_bot = Color32::from_rgba_unmultiplied(beam_col.r(), beam_col.g(), beam_col.b(), a_bot);
+        let c_top = Color32::from_rgba_unmultiplied(beam_col.r(), beam_col.g(), beam_col.b(), 0);
+        bm.colored_vertex(Pos2::new(beam_base.x - half_w_bot, beam_base.y), c_bot);
+        bm.colored_vertex(Pos2::new(beam_base.x + half_w_bot, beam_base.y), c_bot);
+        bm.colored_vertex(Pos2::new(beam_base.x + half_w_top, beam_base.y - beam_h), c_top);
+        bm.colored_vertex(Pos2::new(beam_base.x - half_w_top, beam_base.y - beam_h), c_top);
+        bm.add_triangle(0, 1, 2);
+        bm.add_triangle(0, 2, 3);
+        painter.add(Shape::mesh(bm));
+    }
+    // Soft glowing reactor flare + rising energy pulse ring
+    painter.circle_filled(
+        beam_base,
+        tile * (0.20 + 0.04 * pulse),
+        Color32::from_rgba_unmultiplied(beam_col.r(), beam_col.g(), beam_col.b(), 105),
+    );
+    painter.circle_filled(beam_base, tile * 0.08, Color32::from_rgba_unmultiplied(245, 252, 255, 230));
+    if tile >= 16.0 {
+        let ring_t = (elapsed * 0.75) % 1.0;
+        let ry = beam_base.y - ring_t * beam_h * 0.75;
+        let ra = ((1.0 - ring_t) * 140.0) as u8;
+        painter.add(Shape::convex_polygon(
+            ArenaTransform::ground_disk(Pos2::new(beam_base.x, ry), tile * (0.26 - 0.12 * ring_t)),
+            Color32::TRANSPARENT,
+            Stroke::new(1.3_f32, Color32::from_rgba_unmultiplied(beam_col.r(), beam_col.g(), beam_col.b(), ra)),
+        ));
     }
 }
 
@@ -1582,17 +1909,13 @@ fn draw_citadel_hp_bar(
     accent: Color32,
     hp: i32,
     max_hp: i32,
-    tex: &TextureHandle,
+    _tex: &TextureHandle,
 ) {
-    let sz = tex.size_vec2();
-    let h = tile * 2.0 * (sz.y / sz.x.max(1.0));
-    let bottom_y = center.y + tile * 0.38;
-    let bw = (tile * 1.55).max(24.0);
+    let w = tile * CITADEL_SHEET_SCALE;
+    let top_y = center.y - w * 0.69 - 5.0;
+    let bw = (tile * 1.65).max(24.0);
     let bh = (tile * 0.32).clamp(9.5, 14.0);
-    let bar_rect = Rect::from_center_size(
-        Pos2::new(center.x, bottom_y - h - 6.0),
-        Vec2::new(bw, bh),
-    );
+    let bar_rect = Rect::from_center_size(Pos2::new(center.x, top_y), Vec2::new(bw, bh));
     painter.rect_filled(bar_rect, 3.0, Color32::from_rgb(10, 16, 26));
     let frac = (hp.max(0) as f32 / max_hp.max(1) as f32).clamp(0.0, 1.0);
     painter.rect_filled(
@@ -1664,9 +1987,6 @@ fn draw_tower(
         ),
     ));
 
-    let tex = assets.iso_tower(theme, tower.kind);
-    let sz = tex.size_vec2();
-    let aspect = sz.y / sz.x.max(1.0);
     let scale_lv = match tower.level {
         1 => 0.92,
         2 => 0.96,
@@ -1674,29 +1994,108 @@ fn draw_tower(
         4 => 1.05,
         _ => 1.10,
     };
-    let w = tile * 1.25 * scale_lv;
-    let h = w * aspect;
     let recoil_bob = if tower.muzzle_flash > 0.0 { 1.8 } else { 0.0 };
-    let bottom = center + Vec2::new(0.0, tile * 0.25 + recoil_bob);
-    let rect = Rect::from_min_size(Pos2::new(bottom.x - w * 0.5, bottom.y - h), Vec2::new(w, h));
     let tint = if is_selected {
         Color32::from_rgb(245, 250, 255)
     } else {
         Color32::WHITE
     };
-    painter.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
+
+    // All 18 towers render from 32-angle Blender PBR rotating turret sheets (8x4 grid).
+    // Radial / radar Slow towers gently sweep continuously; weapons track tower.angle directly.
+    let aim_angle = if tower.kind == TowerKind::Slow {
+        tower.angle + elapsed * 0.85
+    } else {
+        tower.angle
+    };
+    let norm = aim_angle.rem_euclid(std::f32::consts::TAU);
+    let frame = ((norm / std::f32::consts::TAU) * 32.0).round() as usize % 32;
+    let col = (frame % 8) as f32;
+    let row = (frame / 8) as f32;
+    let uv = Rect::from_min_max(
+        Pos2::new(col / 8.0, row / 4.0),
+        Pos2::new((col + 1.0) / 8.0, (row + 1.0) / 4.0),
+    );
+    let w = tile * TOWER_SHEET_SCALE * scale_lv;
+    let rect = Rect::from_min_size(
+        Pos2::new(center.x - w * 0.5, center.y - w * TOWER_ANCHOR_Y + recoil_bob),
+        Vec2::splat(w),
+    );
+    let sheet = assets.iso_tower_sheet(theme, tower.kind);
+    painter.image(sheet.id(), rect, uv, tint);
 
     if tower.muzzle_flash > 0.0 {
-        let dir = ArenaTransform::project(Vec2::angled(tower.angle)).normalized();
-        let tip = Pos2::new(center.x, bottom.y - h * 0.56) + dir * (tile * 0.26);
+        let proj_dir = ArenaTransform::project(Vec2::angled(tower.angle));
+        let dir_n = if proj_dir.length_sq() > 1e-4 {
+            proj_dir.normalized()
+        } else {
+            Vec2::X
+        };
+        let perp_n = Vec2::new(-dir_n.y, dir_n.x);
+        let tip = match tower.kind {
+            TowerKind::Slow => Pos2::new(center.x, center.y - w * 0.31 + recoil_bob),
+            TowerKind::Tesla => {
+                Pos2::new(center.x, center.y - w * 0.38 + recoil_bob) + proj_dir * (w * 0.12)
+            }
+            _ => Pos2::new(center.x, center.y - w * 0.26 + recoil_bob) + proj_dir * (w * 0.24),
+        };
         let flash_col = pal.tower_colors[tower.kind.index()];
+        let f_scale = (tower.muzzle_flash / 0.12).clamp(0.45, 1.15);
+
+        // Soft outer bloom glow
         painter.circle_filled(
             tip,
-            tile * 0.20,
-            Color32::from_rgba_unmultiplied(flash_col.r(), flash_col.g(), flash_col.b(), 160),
+            tile * 0.28 * f_scale,
+            Color32::from_rgba_unmultiplied(flash_col.r(), flash_col.g(), flash_col.b(), 110),
         );
-        painter.circle_filled(tip, tile * 0.10, Color32::from_rgb(255, 252, 210));
+        // Directional blast cone along barrel aim direction (except radial Slow pulse)
+        if tower.kind != TowerKind::Slow {
+            let cone_tip = tip + dir_n * (tile * 0.44 * f_scale);
+            let cone_l = tip + perp_n * (tile * 0.11 * f_scale);
+            let cone_r = tip - perp_n * (tile * 0.11 * f_scale);
+            painter.add(Shape::convex_polygon(
+                vec![cone_l, cone_tip, cone_r],
+                Color32::from_rgba_unmultiplied(flash_col.r(), flash_col.g(), flash_col.b(), 185),
+                Stroke::NONE,
+            ));
+            let inner_tip = tip + dir_n * (tile * 0.28 * f_scale);
+            painter.add(Shape::convex_polygon(
+                vec![
+                    tip + perp_n * (tile * 0.055 * f_scale),
+                    inner_tip,
+                    tip - perp_n * (tile * 0.055 * f_scale),
+                ],
+                Color32::from_rgba_unmultiplied(255, 253, 232, 235),
+                Stroke::NONE,
+            ));
+        }
+        // 4-point star flare across muzzle tip
+        let star_r = tile * 0.22 * f_scale;
+        let star_col = Color32::from_rgba_unmultiplied(255, 252, 224, 220);
+        painter.line_segment(
+            [tip - dir_n * star_r * 0.65, tip + dir_n * star_r * 1.15],
+            Stroke::new((tile * 0.045).clamp(1.2, 2.2), star_col),
+        );
+        painter.line_segment(
+            [tip - perp_n * star_r * 0.85, tip + perp_n * star_r * 0.85],
+            Stroke::new((tile * 0.045).clamp(1.2, 2.2), star_col),
+        );
+        painter.circle_filled(tip, tile * 0.095 * f_scale, Color32::WHITE);
     }
+}
+
+/// Per-unit relative silhouette multiplier on roads and mini-arenas.
+fn unit_scale_mult(kind: UnitKind) -> f32 {
+    match kind {
+        UnitKind::Boss => 1.50,
+        UnitKind::Swarm => 0.82,
+        _ => 1.0,
+    }
+}
+
+/// Isometric 3D sprite width for `kind` scaled to tile size `tile`.
+fn unit_sprite_width(tile: f32, kind: UnitKind) -> f32 {
+    tile * 0.66 * unit_scale_mult(kind)
 }
 
 fn draw_unit(
@@ -1709,23 +2108,31 @@ fn draw_unit(
 ) {
     let tile = xf.arena_tile(unit.target_player);
     let pos = xf.world_to_screen(unit.target_player, unit.x, unit.y);
-    let mult = match unit.kind {
-        UnitKind::Boss => 1.6,
-        UnitKind::Swarm => 0.7,
-        _ => 1.0,
-    };
+    let mult = unit_scale_mult(unit.kind);
 
     let pts = match xf.mode {
         GameMode::TugOfWar => tug_waypoints(unit.lane, unit.target_player),
         _ => dual_waypoints(xf.layout, unit.target_player),
     };
-    let (nx, ny, _) = sample_path(&pts, unit.path_dist + 0.05);
-    let direction = ArenaTransform::project(Vec2::new(nx - unit.x, ny - unit.y));
-    let flip_x = direction.x < -0.001;
+    let (nx, ny, at_end) = sample_path(&pts, unit.path_dist + 0.08);
+    let (px, py, _) = sample_path(&pts, (unit.path_dist - 0.08).max(0.0));
+    let (dx, dy) = if at_end && (nx - unit.x).hypot(ny - unit.y) < 0.005 {
+        (unit.x - px, unit.y - py)
+    } else {
+        (nx - unit.x, ny - unit.y)
+    };
+    let direction = ArenaTransform::project(Vec2::new(dx, dy));
+    // Strip has 2 columns: [0] = Front-Right (+X world -> down-right), [1] = Back-Left (-X world -> up-left)
+    let back_view = direction.y < -0.01;
+    let flip_x = if back_view {
+        direction.x > 0.001
+    } else {
+        direction.x < -0.001
+    };
 
     // Ground shadow
     painter.add(Shape::convex_polygon(
-        ArenaTransform::ground_disk(pos + Vec2::new(tile * 0.04, tile * 0.07), tile * 0.24 * mult),
+        ArenaTransform::ground_disk(pos + Vec2::new(tile * 0.04, tile * 0.07), tile * 0.27 * mult),
         Color32::from_rgba_unmultiplied(0, 0, 0, 95),
         Stroke::NONE,
     ));
@@ -1782,14 +2189,15 @@ fn draw_unit(
 
     let tex = assets.unit_sprite(theme, unit.kind);
     let sz = tex.size_vec2();
-    let w = tile * 0.55 * mult;
-    let h = w * (sz.y / sz.x.max(1.0));
-    let bottom = pos + Vec2::new(0.0, tile * 0.10);
+    let w = unit_sprite_width(tile, unit.kind);
+    let h = w * (sz.y / (sz.x * 0.5).max(1.0));
+    let bottom = pos + Vec2::new(0.0, h * (1.0 - UNIT_ANCHOR_Y));
     let rect = Rect::from_min_size(Pos2::new(bottom.x - w * 0.5, bottom.y - h), Vec2::new(w, h));
+    let (u0, u1) = if back_view { (0.5, 1.0) } else { (0.0, 0.5) };
     let uv = if flip_x {
-        Rect::from_min_max(Pos2::new(1.0, 0.0), Pos2::new(0.0, 1.0))
+        Rect::from_min_max(Pos2::new(u1, 0.0), Pos2::new(u0, 1.0))
     } else {
-        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0))
+        Rect::from_min_max(Pos2::new(u0, 0.0), Pos2::new(u1, 1.0))
     };
     painter.image(tex.id(), rect, uv, tint);
 }
@@ -1800,6 +2208,7 @@ fn draw_projectile(
     proj: &crate::model::Projectile,
     theme: VisualTheme,
     pal: &ThemePalette,
+    elapsed: f32,
 ) {
     let tile = xf.arena_tile(proj.target_arena);
     let pos = xf.world_to_screen(proj.target_arena, proj.x, proj.y);
@@ -1810,83 +2219,203 @@ fn draw_projectile(
     } else {
         Vec2::X
     };
+    let perp = Vec2::new(-dir.y, dir.x);
     let col = pal.tower_colors[proj.kind.index()];
 
     match (theme, proj.kind) {
+        // ---- RAPID: Twin Sci-Fi Plasma Lasers / Emerald War-Bolt / Twin Military Tracers ----
+        (VisualTheme::SciFi, TowerKind::Rapid) => {
+            for sgn in [-1.0_f32, 1.0_f32] {
+                let p = pos + perp * (sgn * tile * 0.055);
+                let tail = p - dir * (tile * 0.36);
+                let tip = p + dir * (tile * 0.16);
+                painter.line_segment(
+                    [tail, tip],
+                    Stroke::new((tile * 0.13).clamp(2.4, 5.4), Color32::from_rgba_unmultiplied(14, 185, 255, 110)),
+                );
+                painter.line_segment(
+                    [p - dir * (tile * 0.24), tip],
+                    Stroke::new((tile * 0.065).clamp(1.4, 2.8), Color32::from_rgb(103, 232, 249)),
+                );
+                painter.line_segment(
+                    [p - dir * (tile * 0.12), tip],
+                    Stroke::new((tile * 0.032).clamp(0.9, 1.5), Color32::WHITE),
+                );
+            }
+        }
         (VisualTheme::Fantasy, TowerKind::Rapid) => {
-            let tail = pos - dir * (tile * 0.22);
-            let tip = pos + dir * (tile * 0.14);
+            let tail = pos - dir * (tile * 0.34);
+            let tip = pos + dir * (tile * 0.18);
+            // Wind wake trail
+            painter.line_segment(
+                [tail - dir * (tile * 0.16), pos],
+                Stroke::new((tile * 0.08).clamp(1.6, 3.2), Color32::from_rgba_unmultiplied(52, 211, 153, 85)),
+            );
+            // Glowing emerald bolt shaft
             painter.line_segment(
                 [tail, tip],
-                Stroke::new((tile * 0.05).clamp(1.2, 2.2), Color32::from_rgb(236, 253, 245)),
+                Stroke::new((tile * 0.048).clamp(1.3, 2.4), Color32::from_rgb(209, 250, 229)),
             );
-            painter.circle_filled(tip, (tile * 0.06).max(1.5), col);
+            // Diamond crystal warhead
+            painter.add(Shape::convex_polygon(
+                vec![
+                    tip + dir * (tile * 0.09),
+                    pos + dir * (tile * 0.05) + perp * (tile * 0.065),
+                    pos + dir * (tile * 0.01),
+                    pos + dir * (tile * 0.05) - perp * (tile * 0.065),
+                ],
+                Color32::from_rgb(74, 222, 128),
+                Stroke::new(0.8_f32, Color32::WHITE),
+            ));
+            // Golden fletching feathers
+            let f_base = tail + dir * (tile * 0.06);
+            painter.line_segment([f_base, tail + perp * (tile * 0.075)], Stroke::new(1.3_f32, Color32::from_rgb(250, 204, 21)));
+            painter.line_segment([f_base, tail - perp * (tile * 0.075)], Stroke::new(1.3_f32, Color32::from_rgb(250, 204, 21)));
+        }
+        (VisualTheme::Military, TowerKind::Rapid) => {
+            for sgn in [-1.0_f32, 1.0_f32] {
+                let p = pos + perp * (sgn * tile * 0.052);
+                let tail = p - dir * (tile * 0.42);
+                let tip = p + dir * (tile * 0.14);
+                painter.line_segment(
+                    [tail, tip],
+                    Stroke::new((tile * 0.10).clamp(2.0, 4.2), Color32::from_rgba_unmultiplied(249, 115, 22, 95)),
+                );
+                painter.line_segment(
+                    [p - dir * (tile * 0.22), tip],
+                    Stroke::new((tile * 0.052).clamp(1.2, 2.2), Color32::from_rgb(253, 224, 71)),
+                );
+                painter.circle_filled(tip, (tile * 0.042).max(1.2), Color32::WHITE);
+            }
+        }
+
+        // ---- SPLASH: Molten Plasma Orb / Blazing Fireball Meteor / Guided SAM Missile ----
+        (VisualTheme::SciFi, TowerKind::Splash) => {
+            let tail = pos - dir * (tile * 0.42);
+            painter.line_segment(
+                [tail, pos],
+                Stroke::new((tile * 0.22).clamp(3.0, 8.5), Color32::from_rgba_unmultiplied(249, 115, 22, 75)),
+            );
+            painter.line_segment(
+                [pos - dir * (tile * 0.24), pos],
+                Stroke::new((tile * 0.10).clamp(1.8, 4.2), Color32::from_rgba_unmultiplied(254, 215, 170, 175)),
+            );
+            painter.circle_filled(pos, tile * 0.24, Color32::from_rgba_unmultiplied(234, 88, 12, 90));
+            painter.circle_filled(pos, tile * 0.14, Color32::from_rgb(251, 146, 60));
+            painter.circle_filled(pos, tile * 0.075, Color32::from_rgb(255, 251, 235));
+            // Trailing plasma sparks
+            for k in 1..=3 {
+                let sp = pos - dir * (tile * 0.13 * k as f32) + perp * (((elapsed * 18.0 + k as f32 * 2.1).sin()) * tile * 0.07);
+                painter.circle_filled(sp, (tile * 0.036).max(1.1), Color32::from_rgb(253, 224, 71));
+            }
         }
         (VisualTheme::Fantasy, TowerKind::Splash) => {
-            painter.circle_filled(
-                pos,
-                tile * 0.19,
-                Color32::from_rgba_unmultiplied(239, 68, 68, 95),
-            );
-            painter.circle_filled(pos, tile * 0.12, Color32::from_rgb(251, 146, 60));
-            painter.circle_filled(pos, tile * 0.06, Color32::from_rgb(254, 249, 195));
+            // Tapered flaming comet tail
+            let t1 = pos - dir * (tile * 0.48);
+            painter.add(Shape::convex_polygon(
+                vec![pos + perp * (tile * 0.16), t1, pos - perp * (tile * 0.16)],
+                Color32::from_rgba_unmultiplied(220, 38, 38, 130),
+                Stroke::NONE,
+            ));
+            painter.add(Shape::convex_polygon(
+                vec![pos + perp * (tile * 0.09), pos - dir * (tile * 0.32), pos - perp * (tile * 0.09)],
+                Color32::from_rgba_unmultiplied(251, 146, 60, 200),
+                Stroke::NONE,
+            ));
+            painter.circle_filled(pos, tile * 0.24, Color32::from_rgba_unmultiplied(239, 68, 68, 95));
+            painter.circle_filled(pos, tile * 0.145, Color32::from_rgb(251, 146, 60));
+            painter.circle_filled(pos, tile * 0.08, Color32::from_rgb(254, 249, 195));
         }
         (VisualTheme::Military, TowerKind::Splash) => {
-            let tail = pos - dir * (tile * 0.26);
+            // Billowing smoke contrail + flickering rocket flame + missile body + red warhead
+            let smoke_end = pos - dir * (tile * 0.56);
             painter.line_segment(
-                [tail, pos],
-                Stroke::new(
-                    (tile * 0.09).clamp(1.8, 4.0),
-                    Color32::from_rgba_unmultiplied(226, 232, 240, 140),
-                ),
+                [smoke_end, pos - dir * (tile * 0.12)],
+                Stroke::new((tile * 0.14).clamp(2.4, 5.8), Color32::from_rgba_unmultiplied(203, 213, 225, 105)),
             );
-            painter.circle_filled(pos, tile * 0.10, Color32::from_rgb(239, 68, 68));
-            painter.circle_filled(
-                pos - dir * (tile * 0.08),
-                tile * 0.07,
-                Color32::from_rgb(253, 224, 71),
+            for k in 1..=3 {
+                let puff = pos - dir * (tile * (0.18 + 0.12 * k as f32));
+                painter.circle_filled(puff, tile * (0.055 + 0.015 * k as f32), Color32::from_rgba_unmultiplied(226, 232, 240, 85));
+            }
+            let flame_len = tile * (0.18 + 0.05 * (elapsed * 32.0).sin().abs());
+            painter.add(Shape::convex_polygon(
+                vec![
+                    pos - dir * (tile * 0.09) + perp * (tile * 0.065),
+                    pos - dir * (tile * 0.09 + flame_len),
+                    pos - dir * (tile * 0.09) - perp * (tile * 0.065),
+                ],
+                Color32::from_rgb(251, 146, 60),
+                Stroke::NONE,
+            ));
+            painter.line_segment(
+                [pos - dir * (tile * 0.10), pos + dir * (tile * 0.06)],
+                Stroke::new((tile * 0.095).clamp(2.0, 4.2), Color32::from_rgb(226, 232, 240)),
             );
+            painter.add(Shape::convex_polygon(
+                vec![
+                    pos + dir * (tile * 0.17),
+                    pos + dir * (tile * 0.04) + perp * (tile * 0.055),
+                    pos + dir * (tile * 0.04) - perp * (tile * 0.055),
+                ],
+                Color32::from_rgb(239, 68, 68),
+                Stroke::NONE,
+            ));
         }
+
+        // ---- SLOW: Spinning Crystalline Frost Star / Military EMP Pulse Packet ----
+        (VisualTheme::Military, TowerKind::Slow) => {
+            painter.line_segment(
+                [pos - dir * (tile * 0.30), pos],
+                Stroke::new((tile * 0.10).clamp(2.0, 4.0), Color32::from_rgba_unmultiplied(56, 189, 248, 110)),
+            );
+            let pulse = 0.85 + 0.15 * (elapsed * 14.0).sin();
+            painter.circle_stroke(pos, tile * 0.19 * pulse, Stroke::new(1.6_f32, Color32::from_rgba_unmultiplied(56, 189, 248, 185)));
+            painter.circle_filled(pos, tile * 0.11, Color32::from_rgb(125, 211, 252));
+            painter.circle_filled(pos, tile * 0.055, Color32::WHITE);
+        }
+        (_, TowerKind::Slow) => {
+            painter.line_segment(
+                [pos - dir * (tile * 0.32), pos],
+                Stroke::new((tile * 0.12).clamp(2.0, 4.6), Color32::from_rgba_unmultiplied(96, 165, 250, 95)),
+            );
+            painter.circle_filled(pos, tile * 0.18, Color32::from_rgba_unmultiplied(56, 189, 248, 85));
+            let spin = elapsed * 6.5;
+            for k in 0..3 {
+                let a = spin + k as f32 * (std::f32::consts::PI / 3.0);
+                let v = Vec2::new(a.cos(), a.sin()) * (tile * 0.17);
+                painter.line_segment([pos - v, pos + v], Stroke::new((tile * 0.045).clamp(1.2, 2.2), Color32::from_rgb(224, 242, 254)));
+            }
+            painter.circle_filled(pos, tile * 0.075, Color32::WHITE);
+        }
+
+        // ---- VENOM: Bubbling Caustic Acid Glob with Toxic Drip Trail ----
         (_, TowerKind::Venom) => {
-            let rad = tile * 0.13;
-            let tail = pos - dir * (tile * 0.22);
+            let rad = tile * 0.145;
+            let tail = pos - dir * (tile * 0.32);
             painter.line_segment(
                 [tail, pos],
-                Stroke::new(
-                    (tile * 0.065).clamp(1.3, 2.6),
-                    Color32::from_rgba_unmultiplied(52, 211, 153, 155),
-                ),
+                Stroke::new((tile * 0.10).clamp(1.8, 4.0), Color32::from_rgba_unmultiplied(34, 197, 94, 120)),
             );
-            painter.circle_filled(
-                pos,
-                rad * 1.55,
-                Color32::from_rgba_unmultiplied(16, 185, 129, 95),
-            );
-            painter.circle_filled(pos, rad, Color32::from_rgb(134, 239, 172));
-            painter.circle_stroke(pos, rad, Stroke::new(1.1_f32, Color32::from_rgb(22, 163, 74)));
+            for k in 1..=3 {
+                let drop = pos - dir * (tile * 0.11 * k as f32) + perp * (((k as f32 * 2.4 + elapsed * 10.0).sin()) * tile * 0.05);
+                painter.circle_filled(drop, (tile * (0.05 - 0.008 * k as f32)).max(1.2), Color32::from_rgb(163, 230, 53));
+            }
+            painter.circle_filled(pos, rad * 1.65, Color32::from_rgba_unmultiplied(34, 197, 94, 95));
+            painter.circle_filled(pos, rad, Color32::from_rgb(132, 204, 22));
+            painter.circle_filled(pos - Vec2::new(rad * 0.25, rad * 0.25), rad * 0.45, Color32::from_rgb(236, 252, 203));
         }
+
+        // ---- FALLBACK / SNIPER / TESLA PROJECTILES ----
         _ => {
-            let rad = match proj.kind {
-                TowerKind::Splash => tile * 0.15,
-                TowerKind::Slow => tile * 0.13,
-                TowerKind::Tesla => tile * 0.11,
-                _ => tile * 0.09,
-            };
-            let tail = pos - dir * (tile * 0.18);
+            let rad = tile * 0.11;
+            let tail = pos - dir * (tile * 0.36);
             painter.line_segment(
                 [tail, pos],
-                Stroke::new(
-                    (tile * 0.06).clamp(1.2, 2.5),
-                    Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 140),
-                ),
+                Stroke::new((tile * 0.11).clamp(2.0, 4.4), Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 120)),
             );
-            painter.circle_filled(
-                pos,
-                rad * 1.5,
-                Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 80),
-            );
+            painter.circle_filled(pos, rad * 1.7, Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 95));
             painter.circle_filled(pos, rad, Color32::WHITE);
-            painter.circle_stroke(pos, rad, Stroke::new(1.1_f32, col));
+            painter.circle_stroke(pos, rad, Stroke::new(1.2_f32, col));
         }
     }
 }
@@ -1895,10 +2424,12 @@ fn draw_effect(
     painter: &Painter,
     xf: ArenaTransform,
     eff: &crate::model::VisualEffect,
+    theme: VisualTheme,
     pal: &ThemePalette,
+    elapsed: f32,
 ) {
     let alpha_f = (eff.ttl / eff.max_ttl).clamp(0.0, 1.0);
-    let alpha = (alpha_f * 235.0) as u8;
+    let alpha = (alpha_f * 240.0) as u8;
     let effect_arena = match &eff.kind {
         EffectKind::Beam { arena, .. }
         | EffectKind::ChainBolt { arena, .. }
@@ -1925,29 +2456,64 @@ fn draw_effect(
                 return;
             }
             let tile = xf.arena_tile(arena);
-            let scale = (tile / 44.0).clamp(0.45, 1.15);
-            let p1 = xf.world_to_screen(arena, x1, y1) - Vec2::new(0.0, tile * 0.42);
+            let scale = (tile / 44.0).clamp(0.45, 1.20);
+            let p1 = xf.world_to_screen(arena, x1, y1) - Vec2::new(0.0, tile * 0.48);
             let p2 = xf.world_to_screen(arena, x2, y2);
+            let delta = p2 - p1;
+            let len = delta.length().max(1.0);
+            let dir = delta / len;
+            let perp = Vec2::new(-dir.y, dir.x);
             let base_col = pal.tower_colors[eff.color_idx as usize % 6];
+
+            // 3-layer hyper-velocity railgun / artillery beam
             painter.line_segment(
                 [p1, p2],
                 Stroke::new(
-                    (5.2 * alpha_f + 1.0) * scale,
-                    Color32::from_rgba_unmultiplied(
-                        base_col.r(),
-                        base_col.g(),
-                        base_col.b(),
-                        alpha / 2,
-                    ),
+                    (11.0 * alpha_f + 1.8) * scale,
+                    Color32::from_rgba_unmultiplied(base_col.r(), base_col.g(), base_col.b(), (alpha as f32 * 0.30) as u8),
                 ),
             );
             painter.line_segment(
                 [p1, p2],
                 Stroke::new(
-                    (2.2 * alpha_f + 0.5) * scale,
+                    (5.4 * alpha_f + 1.0) * scale,
+                    Color32::from_rgba_unmultiplied(base_col.r(), base_col.g(), base_col.b(), (alpha as f32 * 0.78) as u8),
+                ),
+            );
+            painter.line_segment(
+                [p1, p2],
+                Stroke::new(
+                    (2.3 * alpha_f + 0.5) * scale,
                     Color32::from_rgba_unmultiplied(255, 255, 255, alpha),
                 ),
             );
+            // Perpendicular Mach shock-rings along the railgun firing line!
+            if len > tile * 0.8 {
+                let ring_grow = 1.0 + (1.0 - alpha_f) * 0.75;
+                for frac in [0.22_f32, 0.50, 0.78] {
+                    let c = p1 + delta * frac;
+                    let r_perp = tile * 0.19 * ring_grow * scale;
+                    let r_ax = tile * 0.06 * ring_grow * scale;
+                    let mut pts = Vec::with_capacity(12);
+                    for i in 0..12 {
+                        let a = i as f32 * std::f32::consts::TAU / 12.0;
+                        pts.push(c + perp * (a.cos() * r_perp) + dir * (a.sin() * r_ax));
+                    }
+                    painter.add(Shape::closed_line(
+                        pts,
+                        Stroke::new(
+                            (1.6 * scale).max(1.0),
+                            Color32::from_rgba_unmultiplied(base_col.r(), base_col.g(), base_col.b(), (alpha as f32 * 0.72) as u8),
+                        ),
+                    ));
+                }
+            }
+            // Star-burst impact flare at target
+            let imp_r = tile * 0.28 * alpha_f;
+            painter.circle_filled(p2, imp_r * 1.15, Color32::from_rgba_unmultiplied(base_col.r(), base_col.g(), base_col.b(), alpha / 2));
+            painter.line_segment([p2 - perp * imp_r * 1.4, p2 + perp * imp_r * 1.4], Stroke::new(1.8 * scale, Color32::from_rgba_unmultiplied(255, 255, 255, alpha)));
+            painter.line_segment([p2 - dir * imp_r * 1.4, p2 + dir * imp_r * 1.4], Stroke::new(1.8 * scale, Color32::from_rgba_unmultiplied(255, 255, 255, alpha)));
+            painter.circle_filled(p2, imp_r * 0.45, Color32::from_rgba_unmultiplied(255, 255, 255, alpha));
         }
         EffectKind::ChainBolt { points, arena } => {
             let arena = *arena;
@@ -1955,28 +2521,42 @@ fn draw_effect(
                 return;
             }
             let tile = xf.arena_tile(arena);
-            let scale = (tile / 44.0).clamp(0.45, 1.15);
+            let scale = (tile / 44.0).clamp(0.45, 1.20);
             let arc_col = pal.tower_colors[TowerKind::Tesla.index()];
-            let glow_col = Color32::from_rgba_unmultiplied(
-                arc_col.r(),
-                arc_col.g(),
-                arc_col.b(),
-                (alpha as f32 * 0.65) as u8,
-            );
-            let core_col = Color32::from_rgba_unmultiplied(224, 242, 254, alpha);
+            let outer_col = Color32::from_rgba_unmultiplied(arc_col.r(), arc_col.g(), arc_col.b(), (alpha as f32 * 0.34) as u8);
+            let glow_col = Color32::from_rgba_unmultiplied(arc_col.r(), arc_col.g(), arc_col.b(), (alpha as f32 * 0.80) as u8);
+            let core_col = Color32::from_rgba_unmultiplied(238, 250, 255, alpha);
+
             for (idx, win) in points.windows(2).enumerate() {
-                let lift = if idx == 0 { Vec2::new(0.0, tile * 0.45) } else { Vec2::ZERO };
+                let lift = if idx == 0 { Vec2::new(0.0, tile * 0.56) } else { Vec2::ZERO };
                 let p1 = xf.world_to_screen(arena, win[0].0, win[0].1) - lift;
                 let p2 = xf.world_to_screen(arena, win[1].0, win[1].1);
                 let delta = p2 - p1;
                 let len = delta.length().max(1.0);
                 let perp = Vec2::new(-delta.y, delta.x) / len;
-                let jitter = (len * 0.14).clamp(2.5, 9.0) * ((eff.ttl * 60.0).sin());
-                let mid = p1 + delta * 0.5 + perp * jitter;
-                painter.line_segment([p1, mid], Stroke::new((4.8 * alpha_f + 1.0) * scale, glow_col));
-                painter.line_segment([mid, p2], Stroke::new((4.8 * alpha_f + 1.0) * scale, glow_col));
-                painter.line_segment([p1, mid], Stroke::new((1.9 * alpha_f + 0.5) * scale, core_col));
-                painter.line_segment([mid, p2], Stroke::new((1.9 * alpha_f + 0.5) * scale, core_col));
+
+                // 4-segment jagged multi-vertex lightning polyline + crackling micro-branch!
+                let amp = (len * 0.14).clamp(3.0, 12.0);
+                let t_seed = eff.ttl * 72.0 + idx as f32 * 4.3;
+                let v1 = p1 + delta * 0.25 + perp * (amp * (t_seed).sin());
+                let v2 = p1 + delta * 0.52 + perp * (amp * 0.9 * (t_seed * 1.4 + 2.1).cos());
+                let v3 = p1 + delta * 0.78 + perp * (amp * 0.8 * (t_seed * 1.9 + 4.0).sin());
+                let bolt = vec![p1, v1, v2, v3, p2];
+
+                painter.add(Shape::line(bolt.clone(), Stroke::new((8.8 * alpha_f + 1.6) * scale, outer_col)));
+                painter.add(Shape::line(bolt.clone(), Stroke::new((4.2 * alpha_f + 0.9) * scale, glow_col)));
+                painter.add(Shape::line(bolt, Stroke::new((1.8 * alpha_f + 0.45) * scale, core_col)));
+
+                // Branching micro-fork off midpoint
+                let branch_end = v2 + delta * 0.20 + perp * (amp * 1.35 * if (idx % 2) == 0 { 1.0 } else { -1.0 });
+                painter.line_segment([v2, branch_end], Stroke::new((2.2 * alpha_f) * scale, glow_col));
+                painter.line_segment([v2, branch_end], Stroke::new((0.9 * alpha_f) * scale, core_col));
+
+                // Electric impact burst on hit enemy
+                let sr = (tile * 0.18 * alpha_f).max(2.0);
+                painter.circle_filled(p2, sr * 1.1, outer_col);
+                painter.line_segment([p2 - Vec2::new(sr, 0.0), p2 + Vec2::new(sr, 0.0)], Stroke::new(1.4 * scale, core_col));
+                painter.line_segment([p2 - Vec2::new(0.0, sr), p2 + Vec2::new(0.0, sr)], Stroke::new(1.4 * scale, core_col));
                 painter.circle_filled(p2, (3.2 * alpha_f + 1.0) * scale, core_col);
             }
         }
@@ -1991,36 +2571,34 @@ fn draw_effect(
             }
             let tile = xf.arena_tile(arena);
             let center = xf.world_to_screen(arena, x, y);
-            let expand = 1.0 - alpha_f * 0.45;
-            let r_px = radius * tile * expand;
-            // Smoke shockwave + glowing orange fireball + white-hot core + sparks
-            painter.circle_filled(
-                center,
-                r_px * 1.15,
-                Color32::from_rgba_unmultiplied(40, 32, 28, alpha / 3),
-            );
-            painter.circle_filled(
-                center,
-                r_px * 0.88,
-                Color32::from_rgba_unmultiplied(249, 115, 22, (alpha as f32 * 0.72) as u8),
-            );
-            painter.circle_filled(
-                center,
-                r_px * 0.44 * alpha_f,
-                Color32::from_rgba_unmultiplied(254, 240, 138, alpha),
-            );
-            painter.circle_stroke(
-                center,
-                r_px,
+            let progress = 1.0 - alpha_f;
+            let r_px = radius * tile * (0.45 + 0.65 * progress);
+
+            // Isometric ground blast shockwave ring
+            painter.add(Shape::convex_polygon(
+                ArenaTransform::ground_disk(center, r_px * 1.18),
+                Color32::from_rgba_unmultiplied(249, 115, 22, (alpha as f32 * 0.22) as u8),
                 Stroke::new(
-                    (tile * 0.055).clamp(1.2, 2.4),
+                    (tile * 0.07 * alpha_f).clamp(1.2, 3.0),
                     Color32::from_rgba_unmultiplied(253, 186, 116, alpha),
                 ),
-            );
-            for k in 0..6 {
-                let ang = k as f32 * std::f32::consts::TAU / 6.0 + eff.max_ttl;
-                let sp = center + Vec2::new(ang.cos(), ang.sin() * 0.65) * (r_px * (0.65 + (1.0 - alpha_f) * 0.6));
-                painter.circle_filled(sp, (tile * 0.055 * alpha_f).max(1.2), Color32::from_rgba_unmultiplied(253, 224, 71, alpha));
+            ));
+            // Dark tactical blast smoke + layered orange-red fireball + blazing white-gold core
+            painter.circle_filled(center, r_px * 1.02, Color32::from_rgba_unmultiplied(36, 28, 24, (alpha as f32 * 0.36) as u8));
+            painter.circle_filled(center, r_px * 0.78, Color32::from_rgba_unmultiplied(234, 88, 12, (alpha as f32 * 0.74) as u8));
+            painter.circle_filled(center, r_px * 0.46 * alpha_f, Color32::from_rgba_unmultiplied(254, 240, 138, alpha));
+            painter.circle_filled(center, r_px * 0.22 * alpha_f, Color32::from_rgba_unmultiplied(255, 255, 255, alpha));
+
+            // 8 flying fiery ember streaks radiating outward
+            for k in 0..8 {
+                let ang = k as f32 * std::f32::consts::TAU / 8.0 + eff.max_ttl * 3.0;
+                let dir_e = Vec2::new(ang.cos(), ang.sin() * 0.62);
+                let sp_head = center + dir_e * (r_px * (0.65 + progress * 0.85));
+                let sp_tail = center + dir_e * (r_px * (0.42 + progress * 0.55));
+                painter.line_segment(
+                    [sp_tail, sp_head],
+                    Stroke::new((tile * 0.055 * alpha_f).max(1.2), Color32::from_rgba_unmultiplied(253, 224, 71, alpha)),
+                );
             }
         }
         &EffectKind::AcidPool {
@@ -2034,16 +2612,27 @@ fn draw_effect(
             }
             let tile = xf.arena_tile(arena);
             let center = xf.world_to_screen(arena, x, y);
-            let expand = 1.0 - alpha_f * 0.35;
-            let r_px = (radius * 0.72) * tile * expand;
+            let expand = 1.0 - alpha_f * 0.32;
+            let r_px = (radius * 0.76) * tile * expand;
             painter.add(Shape::convex_polygon(
                 ArenaTransform::ground_disk(center, r_px),
-                Color32::from_rgba_unmultiplied(34, 197, 94, alpha / 3),
+                Color32::from_rgba_unmultiplied(34, 197, 94, (alpha as f32 * 0.34) as u8),
                 Stroke::new(
-                    (tile * 0.045).clamp(1.0, 2.0),
-                    Color32::from_rgba_unmultiplied(134, 239, 172, (alpha as f32 * 0.8) as u8),
+                    (tile * 0.052).clamp(1.1, 2.2),
+                    Color32::from_rgba_unmultiplied(163, 230, 53, (alpha as f32 * 0.85) as u8),
                 ),
             ));
+            // Bubbling caustic spheres inside the acid pool
+            for k in 0..4 {
+                let ang = k as f32 * 1.57 + eff.max_ttl;
+                let b_phase = (elapsed * 4.5 + k as f32 * 0.7) % 1.0;
+                let bp = center + Vec2::new(ang.cos() * r_px * 0.52, ang.sin() * r_px * 0.26 - b_phase * tile * 0.16);
+                painter.circle_filled(
+                    bp,
+                    (tile * 0.055 * (1.0 - b_phase * 0.5)).max(1.3),
+                    Color32::from_rgba_unmultiplied(217, 249, 157, alpha),
+                );
+            }
         }
         &EffectKind::FrostRing {
             x,
@@ -2056,16 +2645,37 @@ fn draw_effect(
             }
             let tile = xf.arena_tile(arena);
             let center = xf.world_to_screen(arena, x, y);
-            let expand = 1.0 - alpha_f * 0.35;
+            let expand = 1.0 - alpha_f * 0.38;
             let r_px = radius * tile * expand;
+            let (fill_c, rim_c) = if theme == VisualTheme::Military {
+                (
+                    Color32::from_rgba_unmultiplied(14, 165, 233, (alpha as f32 * 0.22) as u8),
+                    Color32::from_rgba_unmultiplied(103, 232, 249, alpha),
+                )
+            } else {
+                (
+                    Color32::from_rgba_unmultiplied(96, 165, 250, (alpha as f32 * 0.25) as u8),
+                    Color32::from_rgba_unmultiplied(186, 230, 253, alpha),
+                )
+            };
+            // Dual concentric isometric frost / EMP shockwave rings
             painter.add(Shape::convex_polygon(
                 ArenaTransform::ground_disk(center, r_px),
-                Color32::from_rgba_unmultiplied(96, 165, 250, alpha / 4),
-                Stroke::new(
-                    (tile * 0.045).clamp(1.1, 2.0),
-                    Color32::from_rgba_unmultiplied(147, 197, 253, alpha),
-                ),
+                fill_c,
+                Stroke::new((tile * 0.055).clamp(1.2, 2.4), rim_c),
             ));
+            painter.add(Shape::convex_polygon(
+                ArenaTransform::ground_disk(center, r_px * 0.68),
+                Color32::TRANSPARENT,
+                Stroke::new((tile * 0.032).clamp(0.9, 1.5), Color32::from_rgba_unmultiplied(224, 242, 254, (alpha as f32 * 0.72) as u8)),
+            ));
+            // 6 radiating crystalline frost spikes / EMP pulse ticks
+            for k in 0..6 {
+                let ang = k as f32 * (std::f32::consts::TAU / 6.0);
+                let p_in = center + Vec2::new(ang.cos() * r_px * 0.78, ang.sin() * r_px * 0.78 * 0.48);
+                let p_out = center + Vec2::new(ang.cos() * r_px * 1.12, ang.sin() * r_px * 1.12 * 0.48);
+                painter.line_segment([p_in, p_out], Stroke::new((tile * 0.042).clamp(1.0, 2.0), rim_c));
+            }
         }
         &EffectKind::HealPulse {
             x,
