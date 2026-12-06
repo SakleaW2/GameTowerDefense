@@ -51,6 +51,22 @@ impl VisualTheme {
         }
     }
 
+    pub fn superweapon_name(self) -> &'static str {
+        match self {
+            VisualTheme::Fantasy => "Небесный суд",
+            VisualTheme::Military => "Ядерный удар",
+            VisualTheme::SciFi => "Орбитальный ядерный удар",
+        }
+    }
+
+    pub fn superweapon_desc(self) -> &'static str {
+        match self {
+            VisualTheme::Fantasy => "Призывает карающий солнечный столб небесного огня на вражеский бастион.",
+            VisualTheme::Military => "Стратегическая боеголовка сметает оборону и наносит сокрушительный урон Цитадели.",
+            VisualTheme::SciFi => "Орбитальный аннигиляционный залп 2077 года пробивает щиты и сжигает силы врага.",
+        }
+    }
+
     pub fn tower_name(self, kind: crate::model::TowerKind) -> &'static str {
         use crate::model::TowerKind;
         match (self, kind) {
@@ -74,6 +90,34 @@ impl VisualTheme {
             (VisualTheme::Military, TowerKind::Tesla) => "Электро-пушка",
             (VisualTheme::Military, TowerKind::Sniper) => "Снайпер-САУ",
             (VisualTheme::Military, TowerKind::Venom) => "Хим-миномёт",
+        }
+    }
+
+    pub fn farm_name(self) -> &'static str {
+        match self {
+            VisualTheme::SciFi => "Гидроферма",
+            VisualTheme::Fantasy => "Поместье",
+            VisualTheme::Military => "Агрокомплекс",
+        }
+    }
+
+    pub fn farm_level_title(self, level: u8) -> &'static str {
+        match (self, level.clamp(1, 5)) {
+            (VisualTheme::SciFi, 1) => "Гидро-капсула",
+            (VisualTheme::SciFi, 2) => "Био-купол",
+            (VisualTheme::SciFi, 3) => "Экстрактор",
+            (VisualTheme::SciFi, 4) => "Крио-синтезатор",
+            (VisualTheme::SciFi, _) => "Квантовый реактор",
+            (VisualTheme::Fantasy, 1) => "Надел и амбар",
+            (VisualTheme::Fantasy, 2) => "Хутор с силосом",
+            (VisualTheme::Fantasy, 3) => "Ветряная мельница",
+            (VisualTheme::Fantasy, 4) => "Гильдейская усадьба",
+            (VisualTheme::Fantasy, _) => "Королевское поместье",
+            (VisualTheme::Military, 1) => "Полевой склад",
+            (VisualTheme::Military, 2) => "Резервуар снабжения",
+            (VisualTheme::Military, 3) => "Завод переработки",
+            (VisualTheme::Military, 4) => "Тяжёлый терминал",
+            (VisualTheme::Military, _) => "Стратег. хранилище",
         }
     }
 
@@ -217,6 +261,7 @@ pub struct ThemePalette {
     #[allow(dead_code)]
     pub road_inner: Color32,
     pub p1_accent: Color32,
+    #[allow(dead_code)]
     pub p2_accent: Color32,
     pub gold_color: Color32,
     #[allow(dead_code)]

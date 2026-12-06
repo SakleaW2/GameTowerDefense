@@ -2,12 +2,12 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
 use crate::map::{
-    bot_candidate_spots, check_free_placement, dual_waypoints, path_total_length, sample_path,
-    tug_waypoints,
+    bot_candidate_spots_with_players, check_free_placement_full, coop_lane_count, coop_waypoints,
+    dual_waypoints, path_total_length, sample_path, tug_waypoints,
 };
 use crate::model::{
-    econ_upgrade_cost, research_node_cost, tech_bonus_cost, BotDifficulty, GameMode, PlayerAction,
-    PlayerId, PlayerState, TowerKind, UnitKind,
+    econ_upgrade_cost, research_node_cost, tech_bonus_cost, BotDifficulty, Farm, GameMode,
+    PlayerAction, PlayerId, PlayerState, TowerKind, UnitKind, MAX_FARMS_PER_PLAYER,
 };
 use crate::sim::GameSim;
 
@@ -58,11 +58,21 @@ impl BotController {
         let threats = sim
             .units
             .iter()
-            .filter(|u| u.target_player == self.player)
+            .filter(|u| {
+                if sim.config.mode == GameMode::CoopVsAi {
+                    true
+                } else {
+                    u.target_player == self.player
+                }
+            })
             .count();
 
         // 0a. Collect nearby supply drops on our arena (if any, weighted by bot sharpness)
-        if let Some(drop) = sim.supply_drops.iter().find(|d| d.arena == self.player) {
+        if let Some(drop) = sim
+            .supply_drops
+            .iter()
+            .find(|d| d.arena == self.player || sim.config.mode == GameMode::CoopVsAi)
+        {
             let pick_chance = match self.difficulty {
                 BotDifficulty::Easy => 0.35,
                 BotDifficulty::Medium => 0.65,
@@ -77,7 +87,7 @@ impl BotController {
             }
         }
 
-        // 0b. Emergency base repair or economic investment in Hard/Expert
+        // 0b. Emergency base repair or economic investment when wave is under control
         if matches!(self.difficulty, BotDifficulty::Medium | BotDifficulty::Hard | BotDifficulty::Expert)
             && me.hp <= me.max_hp / 2
             && me.repair_cd <= 0.0
@@ -86,15 +96,48 @@ impl BotController {
             let _ = sim.apply_action(self.player, PlayerAction::RepairBase);
             return;
         }
-        if matches!(self.difficulty, BotDifficulty::Hard | BotDifficulty::Expert)
-            && threats < 3
-            && my_tower_count >= 3
-            && me.econ_level < 4
-            && gold >= econ_upgrade_cost(me.econ_level) + 55
-            && self.rng.gen_bool(0.30)
+        if matches!(self.difficulty, BotDifficulty::Medium | BotDifficulty::Hard | BotDifficulty::Expert)
+            && threats <= 3
+            && my_tower_count >= 2
+            && me.econ_level < 6
+            && gold >= econ_upgrade_cost(me.econ_level) + 50
+            && self.rng.gen_bool(if matches!(self.difficulty, BotDifficulty::Hard | BotDifficulty::Expert) { 0.38 } else { 0.22 })
         {
             let _ = sim.apply_action(self.player, PlayerAction::UpgradeEconomy);
             return;
+        }
+
+        // 0b2. Build or upgrade Farm economic buildings when wave pressure is under control
+        let my_farms: Vec<_> = sim.farms.iter().filter(|f| f.owner == self.player).collect();
+        let desired_farms = match self.difficulty {
+            BotDifficulty::Easy => 1,
+            BotDifficulty::Medium => 2 + (sim.wave as usize / 6).min(2),
+            BotDifficulty::Hard | BotDifficulty::Expert => 3 + (sim.wave as usize / 5).min(3),
+        }
+        .min(MAX_FARMS_PER_PLAYER);
+        if my_tower_count >= 2 && threats <= 3 {
+            // Try upgrading an existing Farm first once we have >=2 Farms
+            if let Some(up_farm) = my_farms
+                .iter()
+                .filter_map(|f| Farm::upgrade_cost(f.level).map(|c| (f.id, f.level, c)))
+                .filter(|&(_, _, cost)| gold >= cost + 120)
+                .min_by_key(|&(_, lv, _)| lv)
+            {
+                if self.rng.gen_bool(0.45) {
+                    let _ = sim.apply_action(
+                        self.player,
+                        PlayerAction::UpgradeFarm { farm_id: up_farm.0 },
+                    );
+                    return;
+                }
+            }
+            // Or build a new Farm Lv I (200g)
+            if my_farms.len() < desired_farms && gold >= Farm::build_cost() + 90 && self.rng.gen_bool(0.40) {
+                if let Some((fx, fy)) = self.pick_farm_spot(sim) {
+                    let _ = sim.apply_action(self.player, PlayerAction::BuildFarm { x: fx, y: fy });
+                    return;
+                }
+            }
         }
 
         // 0. Hard/Expert bots can cast tactical commander abilities under heavy wave pressure
@@ -133,7 +176,23 @@ impl BotController {
             }
         }
 
-        // 0c. Unlock next Research Tree branch or buy orange damage bonus
+        // 0c. Start next 10-Branch Tech Tree study or unlock legacy Research branch
+        if me.active_tech.is_none() && threats < 6 && my_tower_count >= 1 {
+            let branch_cands: Vec<crate::model::TechBranch> = crate::model::TechBranch::ALL
+                .into_iter()
+                .filter(|&b| me.can_start_branch(b))
+                .collect();
+            if !branch_cands.is_empty() {
+                let pick = branch_cands[self.rng.gen_range(0..branch_cands.len())];
+                let lv = me.branch_level(pick);
+                if let Some(bcost) = pick.cost_for_level(lv, sim.config.mode) {
+                    if gold >= bcost + 50 && self.rng.gen_bool(0.55) {
+                        let _ = sim.apply_action(self.player, PlayerAction::StartTechBranch(pick));
+                        return;
+                    }
+                }
+            }
+        }
         let next_candidates: Vec<u8> = (1..=6).filter(|&t| me.can_unlock_tech(t)).collect();
         if !next_candidates.is_empty() {
             let pick = next_candidates[self.rng.gen_range(0..next_candidates.len())];
@@ -205,10 +264,16 @@ impl BotController {
             }
         }
 
-        // 3. In PvpSend / TugOfWar, send offensive units to build income and pressure opponent
-        if sim.config.mode != GameMode::RaceSurvival {
-            let reserve_gold = if threats > 3 { 75 } else { 20 };
-            if gold > reserve_gold {
+        // 3. In PvP / TugOfWar / Chaos / Triumvirate, launch calculated offensive pressure only when defense & reserves are solid
+        if sim.config.mode.allows_sending() {
+            let reserve_gold = if threats > 2 {
+                125
+            } else if my_tower_count < 3 {
+                105
+            } else {
+                65
+            };
+            if gold > reserve_gold && self.rng.gen_bool(0.65) {
                 let unit = self.choose_send_unit(sim, gold - reserve_gold);
                 if let Some(kind) = unit {
                     let lane = if sim.config.mode == GameMode::TugOfWar {
@@ -216,7 +281,7 @@ impl BotController {
                     } else {
                         0
                     };
-                    let target = if sim.config.mode == GameMode::PvpSend {
+                    let target = if sim.config.mode != GameMode::TugOfWar {
                         let alive: Vec<PlayerId> = sim
                             .players
                             .iter()
@@ -237,6 +302,28 @@ impl BotController {
                     );
                     return;
                 }
+            }
+        } else if sim.config.mode == GameMode::CoopVsAi
+            && matches!(self.difficulty, BotDifficulty::Hard | BotDifficulty::Expert)
+            && gold >= 350
+            && my_tower_count >= 5
+            && self.rng.gen_bool(0.18)
+        {
+            // Supportive Co-op bot shares spare gold with a teammate below 90g
+            if let Some(needy) = sim
+                .players
+                .iter()
+                .find(|p| p.id != self.player && !p.eliminated && p.gold < 90)
+                .map(|p| p.id)
+            {
+                let _ = sim.apply_action(
+                    self.player,
+                    PlayerAction::TransferGold {
+                        target: needy,
+                        amount: 50,
+                    },
+                );
+                return;
             }
         } else if matches!(self.difficulty, BotDifficulty::Hard | BotDifficulty::Expert)
             && my_tower_count >= 3
@@ -287,13 +374,17 @@ impl BotController {
     fn pick_best_spot(&mut self, sim: &GameSim) -> Option<(f32, f32)> {
         let mode = sim.config.mode;
         let layout = sim.config.layout;
-        let candidates = bot_candidate_spots(mode, layout, self.player);
+        let n_players = sim.players.len();
+        let candidates = bot_candidate_spots_with_players(mode, layout, n_players, self.player);
         let mut road_samples: Vec<(f32, f32)> = Vec::new();
         let paths: Vec<Vec<(f32, f32)>> = match mode {
             GameMode::TugOfWar => vec![
                 tug_waypoints(0, self.player),
                 tug_waypoints(1, self.player),
             ],
+            GameMode::CoopVsAi => (0..coop_lane_count(n_players))
+                .map(|l| coop_waypoints(n_players, l))
+                .collect(),
             _ => vec![dual_waypoints(layout, self.player)],
         };
         for pts in &paths {
@@ -308,7 +399,19 @@ impl BotController {
 
         let mut scored: Vec<(f32, f32, f32)> = candidates
             .into_iter()
-            .filter(|&(x, y)| check_free_placement(mode, layout, self.player, x, y, &sim.towers).is_ok())
+            .filter(|&(x, y)| {
+                check_free_placement_full(
+                    mode,
+                    layout,
+                    n_players,
+                    self.player,
+                    x,
+                    y,
+                    &sim.towers,
+                    &sim.farms,
+                )
+                .is_ok()
+            })
             .map(|(x, y)| {
                 let score: f32 = road_samples
                     .iter()
@@ -337,6 +440,62 @@ impl BotController {
         };
         let pick = self.rng.gen_range(0..top_n);
         Some((scored[pick].0, scored[pick].1))
+    }
+
+    fn pick_farm_spot(&mut self, sim: &GameSim) -> Option<(f32, f32)> {
+        let mode = sim.config.mode;
+        let layout = sim.config.layout;
+        let n_players = sim.players.len();
+        let candidates = bot_candidate_spots_with_players(mode, layout, n_players, self.player);
+        let paths: Vec<Vec<(f32, f32)>> = match mode {
+            GameMode::TugOfWar => vec![
+                tug_waypoints(0, self.player),
+                tug_waypoints(1, self.player),
+            ],
+            GameMode::CoopVsAi => (0..coop_lane_count(n_players))
+                .map(|l| coop_waypoints(n_players, l))
+                .collect(),
+            _ => vec![dual_waypoints(layout, self.player)],
+        };
+        let mut road_samples: Vec<(f32, f32)> = Vec::new();
+        for pts in &paths {
+            let total = path_total_length(pts);
+            let mut d = 0.35_f32;
+            while d < total {
+                let (rx, ry, _) = sample_path(pts, d);
+                road_samples.push((rx, ry));
+                d += 0.85;
+            }
+        }
+        // Prefer spots away from chokepoints so turrets keep prime road coverage
+        let mut scored: Vec<(f32, f32, f32)> = candidates
+            .into_iter()
+            .filter(|&(x, y)| {
+                check_free_placement_full(
+                    mode,
+                    layout,
+                    n_players,
+                    self.player,
+                    x,
+                    y,
+                    &sim.towers,
+                    &sim.farms,
+                )
+                .is_ok()
+            })
+            .map(|(x, y)| {
+                let min_d = road_samples
+                    .iter()
+                    .map(|&(rx, ry)| (x - rx).hypot(y - ry))
+                    .fold(99.0_f32, f32::min);
+                (x, y, min_d + self.rng.gen_range(0.0..0.35))
+            })
+            .collect();
+        if scored.is_empty() {
+            return None;
+        }
+        scored.sort_by(|a, b| b.2.total_cmp(&a.2));
+        Some((scored[0].0, scored[0].1))
     }
 
     fn choose_send_unit(&mut self, sim: &GameSim, budget: i32) -> Option<UnitKind> {
@@ -400,9 +559,11 @@ mod tests {
                 mode,
                 theme: VisualTheme::Fantasy,
                 layout: crate::model::MapLayout::Spiral,
+                biome: crate::model::BiomeKind::Forest,
                 player_names: vec!["P1".to_string(), "Bot".to_string()],
                 starting_gold: 300,
                 starting_hp: 20,
+                player_skins: Vec::new(),
             });
             let mut bot = BotController::new(PlayerId::P2, BotDifficulty::Hard);
             for _ in 0..600 {
@@ -423,6 +584,7 @@ mod tests {
             mode: GameMode::PvpSend,
             theme: VisualTheme::SciFi,
             layout: crate::model::MapLayout::Zigzag,
+            biome: crate::model::BiomeKind::Metropolis,
             player_names: vec![
                 "P1".to_string(),
                 "Bot2".to_string(),
@@ -431,6 +593,7 @@ mod tests {
             ],
             starting_gold: 320,
             starting_hp: 20,
+            player_skins: Vec::new(),
         });
         let mut bots = vec![
             BotController::new(PlayerId(1), BotDifficulty::Hard),

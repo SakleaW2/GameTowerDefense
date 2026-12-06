@@ -1,8 +1,8 @@
 [package]
 name = "bastion_clash_td"
-version = "2.0.0"
+version = "2.1.1"
 edition = "2021"
-description = "2-10 player Tower Defense game with Tech Tree, 6 towers, 8 enemies, 4 modes, 3 themes, AI bots, and LAN play"
+description = "2-10 player Tower Defense strategy with Farms, Triumvirate, Coop vs AI, 10-branch Tech Tree, Superweapons, 9 Biomes, 2077 Skins, Sandbox, and LAN play"
 
 [dependencies]
 eframe = "0.27.2"

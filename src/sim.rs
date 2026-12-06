@@ -1,13 +1,19 @@
 use crate::map::{
-    bot_candidate_spots, check_free_placement, dual_waypoints, path_total_length, sample_path,
-    tug_waypoints, DUAL_COLS, DUAL_ROWS, TUG_COLS, TUG_ROWS,
+    bot_candidate_spots_with_players, check_free_placement_full, check_sandbox_placement,
+    coop_citadel_pos, coop_lane_count, coop_waypoints, dual_waypoints, path_total_length,
+    project_onto_polyline_dist, sample_path, sandbox_scaled_waypoints, tug_waypoints, DUAL_COLS,
+    DUAL_ROWS, TUG_COLS, TUG_ROWS,
 };
 use crate::model::{
     base_repair_cost, econ_upgrade_cost, research_node_cost, tech_bonus_cost, wave_armor_bonus,
-    wave_hp_multiplier, wave_reward_multiplier, wave_speed_multiplier, AbilityKind, ChaosEvent,
-    DropKind, EffectKind, EnemyUnit, FloatingKind, FloatingText, GameMode, MatchConfig,
-    PlayerAction, PlayerId, PlayerState, Projectile, SimSnapshot, SupplyDrop, TargetPriority,
-    Tower, TowerKind, UnitKind, VisualEffect, MAX_PLAYERS, MAX_TOWERS_PER_PLAYER, RESEARCH_TREE,
+    wave_hp_multiplier, wave_reward_multiplier, wave_speed_multiplier, AbilityKind,
+    ActiveSuperweapon, ActiveTechResearch, ChaosEvent, DropKind, EffectKind, EnemyUnit, Farm,
+    FloatingKind, FloatingText, GameMode, MatchConfig, PlayerAction, PlayerId, PlayerState,
+    Projectile, SandboxCmd, SandboxObstacle, SandboxState, SandboxTileProp, SimSnapshot, SkinId,
+    SupplyDrop, TargetPriority, TechBranch, Tower, TowerKind, UnitKind, VisualEffect,
+    ECON_UPGRADE_GAIN, FARM_INCOME_INTERVAL, MAX_FARMS_PER_PLAYER, MAX_PLAYERS,
+    MAX_TOWERS_PER_PLAYER, RESEARCH_TREE, SUPERWEAPON_COOLDOWN, SUPERWEAPON_LAUNCH_COST,
+    SUPERWEAPON_PENALTY_SEC, SUPERWEAPON_WINDUP_SEC,
 };
 
 const INCOME_INTERVAL: f32 = 6.0;
@@ -34,13 +40,17 @@ pub struct GameSim {
     pub chaos_event: ChaosEvent,
     pub players: Vec<PlayerState>,
     pub towers: Vec<Tower>,
+    pub farms: Vec<Farm>,
     pub units: Vec<EnemyUnit>,
     pub projectiles: Vec<Projectile>,
     pub effects: Vec<VisualEffect>,
     pub floating_texts: Vec<FloatingText>,
     pub supply_drops: Vec<SupplyDrop>,
+    pub active_superweapons: Vec<ActiveSuperweapon>,
+    pub sandbox: Option<SandboxState>,
     pub winner: Option<PlayerId>,
     pub paused_by: Option<String>,
+    pub paused_players: Vec<PlayerId>,
     pub tick: u64,
     next_id: u32,
     pending_spawns: Vec<PendingSpawn>,
@@ -51,34 +61,66 @@ pub struct GameSim {
 
 impl GameSim {
     pub fn new(config: MatchConfig) -> Self {
+        let mut names = config.player_names.clone();
+        match config.mode {
+            GameMode::Triumvirate => {
+                while names.len() < 3 {
+                    names.push(format!("Соперник {}", names.len() + 1));
+                }
+                names.truncate(3);
+            }
+            GameMode::CoopVsAi => {
+                while names.len() < 2 {
+                    names.push(format!("Союзник {}", names.len() + 1));
+                }
+                names.truncate(5);
+            }
+            GameMode::RaceSurvival => {
+                if names.is_empty() {
+                    names.push("Игрок 1".to_string());
+                }
+                names.truncate(MAX_PLAYERS);
+            }
+            GameMode::Sandbox => {
+                if names.is_empty() {
+                    names.push("Полигон".to_string());
+                }
+                names.truncate(1);
+            }
+            _ => {
+                while names.len() < 2 {
+                    names.push(format!("Игрок {}", names.len() + 1));
+                }
+                names.truncate(MAX_PLAYERS);
+            }
+        }
+        let n_players = names.len();
         let starting_hp = match config.mode {
             GameMode::TugOfWar => config.starting_hp.max(10).saturating_mul(50),
+            GameMode::CoopVsAi => config.starting_hp.max(10).saturating_mul(2) + (n_players as i32) * 8,
             _ => config.starting_hp.max(10),
         };
         let starting_income = match config.mode {
-            GameMode::RaceSurvival => 20,
-            GameMode::ChaosRandom => 22,
-            _ => 15,
+            GameMode::RaceSurvival => 28,
+            GameMode::ChaosRandom => 30,
+            GameMode::CoopVsAi => 26,
+            _ => 24,
         };
         let starting_gold = match config.mode {
-            GameMode::TugOfWar => (config.starting_gold + 40).max(240),
-            GameMode::ChaosRandom => config.starting_gold.max(200),
+            GameMode::TugOfWar => (config.starting_gold + 40).max(260),
+            GameMode::ChaosRandom => config.starting_gold.max(220),
+            GameMode::CoopVsAi => config.starting_gold.max(240),
+            GameMode::Sandbox => 9_999_999,
             _ => config.starting_gold.max(120),
         };
         let prep_time = match config.mode {
             GameMode::TugOfWar => 4.5,
+            GameMode::Sandbox => 15.0,
             _ => 6.0,
         };
-        let allow_early_wave = config.mode == GameMode::RaceSurvival;
-
-        let mut names = config.player_names.clone();
-        let min_players = if config.mode == GameMode::RaceSurvival { 1 } else { 2 };
-        while names.len() < min_players {
-            names.push(format!("Игрок {}", names.len() + 1));
-        }
-        if names.len() > MAX_PLAYERS {
-            names.truncate(MAX_PLAYERS);
-        }
+        let allow_early_wave =
+            matches!(config.mode, GameMode::RaceSurvival | GameMode::CoopVsAi | GameMode::Sandbox);
+        let sandbox = (config.mode == GameMode::Sandbox).then(SandboxState::default);
 
         let players: Vec<PlayerState> = names
             .into_iter()
@@ -102,6 +144,17 @@ impl GameSim {
                 research_tier: 0,
                 unlocked_techs: [false; 6],
                 tech_damage_bonus: [0; 6],
+                branch_levels: [0; 10],
+                active_tech: None,
+                drone_timer: 0.0,
+                aviation_timer: 0.0,
+                special_pulse_timer: 0.0,
+                superweapon_cd: 0.0,
+                econ_penalty_timer: 0.0,
+                superweapon_uses: 0,
+                is_bot: false,
+                disconnected: false,
+                skin: config.player_skins.get(idx).copied().unwrap_or_default(),
             })
             .collect();
 
@@ -123,13 +176,17 @@ impl GameSim {
             chaos_event: ChaosEvent::None,
             players,
             towers: Vec::new(),
+            farms: Vec::new(),
             units: Vec::new(),
             projectiles: Vec::new(),
             effects: Vec::new(),
             floating_texts: Vec::new(),
             supply_drops: Vec::new(),
+            active_superweapons: Vec::new(),
+            sandbox,
             winner: None,
             paused_by: None,
+            paused_players: Vec::new(),
             tick: 0,
             next_id: 1,
             pending_spawns: Vec::new(),
@@ -159,6 +216,7 @@ impl GameSim {
             mode: self.config.mode,
             theme: self.config.theme,
             layout: self.config.layout,
+            biome: self.config.biome,
             elapsed: self.elapsed,
             wave: self.wave,
             wave_timer: self.wave_timer,
@@ -166,39 +224,414 @@ impl GameSim {
             chaos_event: self.chaos_event,
             players: self.players.clone(),
             towers: self.towers.clone(),
+            farms: self.farms.clone(),
             units: self.units.clone(),
             projectiles: self.projectiles.clone(),
             effects: self.effects.clone(),
             floating_texts: self.floating_texts.clone(),
             supply_drops: self.supply_drops.clone(),
+            active_superweapons: self.active_superweapons.clone(),
+            sandbox: self.sandbox.clone(),
             winner: self.winner,
             paused_by: self.paused_by.clone(),
+            paused_players: self.paused_players.clone(),
             tick: self.tick,
         }
     }
 
-    pub fn toggle_pause(&mut self, who: &str) {
-        if self.winner.is_some() {
-            return;
+    pub fn is_paused(&self) -> bool {
+        !self.paused_players.is_empty()
+    }
+
+    fn sync_paused_by(&mut self) {
+        let mut clean = Vec::with_capacity(self.paused_players.len());
+        for &pid in &self.paused_players {
+            let alive = self
+                .players
+                .get(pid.index())
+                .map_or(false, |p| !p.eliminated);
+            if alive && !clean.contains(&pid) {
+                clean.push(pid);
+            }
         }
-        if self.paused_by.is_some() {
+        self.paused_players = clean;
+        if self.paused_players.is_empty() {
             self.paused_by = None;
         } else {
-            self.paused_by = Some(who.to_string());
+            let names: Vec<&str> = self
+                .paused_players
+                .iter()
+                .filter_map(|pid| self.players.get(pid.index()).map(|p| p.name.as_str()))
+                .collect();
+            self.paused_by = Some(names.join(", "));
         }
+    }
+
+    /// Server-authoritative pause ownership: only the player who paused can remove their own pause.
+    pub fn set_pause_for(&mut self, actor: PlayerId, paused: bool) -> Result<(), &'static str> {
+        if self.winner.is_some() {
+            return Err("Матч уже завершён");
+        }
+        if self.players.get(actor.index()).map_or(true, |p| p.eliminated) {
+            return Err("Выбывший игрок не может управлять паузой");
+        }
+        if paused {
+            if !self.paused_players.contains(&actor) {
+                self.paused_players.push(actor);
+                self.sync_paused_by();
+            }
+            Ok(())
+        } else if let Some(pos) = self.paused_players.iter().position(|&id| id == actor) {
+            self.paused_players.remove(pos);
+            self.sync_paused_by();
+            Ok(())
+        } else if !self.paused_players.is_empty() {
+            Err("Паузу поставил другой игрок — снять её может только он")
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn toggle_pause_for(&mut self, actor: PlayerId) -> Result<(), &'static str> {
+        let mine = self.paused_players.contains(&actor);
+        self.set_pause_for(actor, !mine)
+    }
+
+    pub fn clear_pause_for(&mut self, actor: PlayerId) {
+        self.paused_players.retain(|&id| id != actor);
+        self.sync_paused_by();
+    }
+
+    fn resolve_waypoints(
+        mode: GameMode,
+        layout: crate::model::MapLayout,
+        players_len: usize,
+        sandbox: Option<&SandboxState>,
+        arena: PlayerId,
+        lane: u8,
+    ) -> Vec<(f32, f32)> {
+        match mode {
+            GameMode::TugOfWar => tug_waypoints(lane, arena),
+            GameMode::CoopVsAi => coop_waypoints(players_len, lane as usize),
+            GameMode::Sandbox if arena == PlayerId::P1 => {
+                if let Some(sb) = sandbox {
+                    let main_route = if sb.custom_waypoints.len() >= 2 {
+                        sb.custom_waypoints.clone()
+                    } else {
+                        sandbox_scaled_waypoints(layout, sb.cols, sb.rows)
+                    };
+                    if lane >= 100 {
+                        let p_idx = (lane - 100) as usize;
+                        if let Some(&portal) = sb.extra_portals.get(p_idx) {
+                            let cit = main_route.last().copied().unwrap_or((sb.cols as f32 - 2.0, sb.rows as f32 - 1.8));
+                            return vec![portal, cit];
+                        }
+                    }
+                    return main_route;
+                }
+                dual_waypoints(layout, arena)
+            }
+            _ => dual_waypoints(layout, arena),
+        }
+    }
+
+    pub fn effective_waypoints(&self, arena: PlayerId, lane: u8) -> Vec<(f32, f32)> {
+        Self::resolve_waypoints(
+            self.config.mode,
+            self.config.layout,
+            self.players.len(),
+            self.sandbox.as_ref(),
+            arena,
+            lane,
+        )
+    }
+
+    fn sync_sandbox_gold(&mut self) {
+        if self.config.mode == GameMode::Sandbox {
+            if self.sandbox.as_ref().is_some_and(|s| s.infinite_gold) {
+                if let Some(p) = self.players.first_mut() {
+                    p.gold = 9_999_999;
+                }
+            }
+        }
+    }
+
+    fn try_sandbox_cmd(&mut self, actor: PlayerId, cmd: SandboxCmd) -> Result<(), &'static str> {
+        if self.config.mode != GameMode::Sandbox {
+            return Err("Команды Песочницы заблокированы вне режима Песочница");
+        }
+        if actor != PlayerId::P1 {
+            return Err("Управление Песочницей доступно только игроку");
+        }
+        let Some(mut sb) = self.sandbox.take() else {
+            return Err("Песочница не инициализирована");
+        };
+
+        let result: Result<(), &'static str> = match cmd {
+            SandboxCmd::SetInfiniteGold(en) => {
+                sb.infinite_gold = en;
+                if let Some(p) = self.players.first_mut() {
+                    p.gold = if en { 9_999_999 } else { p.gold.min(1_500) };
+                }
+                Ok(())
+            }
+            SandboxCmd::SetFreeInstantBuild(en) => {
+                sb.free_instant_build = en;
+                Ok(())
+            }
+            SandboxCmd::SetWaveFreeze(en) => {
+                sb.wave_freeze = en;
+                Ok(())
+            }
+            SandboxCmd::UnlockAllTech => {
+                if let Some(p) = self.players.first_mut() {
+                    p.branch_levels = [TechBranch::MAX_LEVEL; 10];
+                    p.unlocked_techs = [true; 6];
+                    p.tech_damage_bonus = [3; 6];
+                    p.research_tier = 6;
+                    p.active_tech = None;
+                }
+                Ok(())
+            }
+            SandboxCmd::UpgradeAllTowersMax => {
+                for t in &mut self.towers {
+                    if t.owner == PlayerId::P1 {
+                        t.level = TowerKind::MAX_LEVEL;
+                    }
+                }
+                Ok(())
+            }
+            SandboxCmd::ResizeGrid { cols, rows } => {
+                sb.cols = cols.clamp(10, 22);
+                sb.rows = rows.clamp(9, 16);
+                let max_x = sb.cols as f32 - 0.5;
+                let max_y = sb.rows as f32 - 0.5;
+                self.towers.retain(|t| t.owner != PlayerId::P1 || (t.x <= max_x && t.y <= max_y));
+                self.farms.retain(|f| f.owner != PlayerId::P1 || (f.x <= max_x && f.y <= max_y));
+                sb.obstacles.retain(|o| o.x <= max_x && o.y <= max_y);
+                sb.extra_portals.retain(|&(px, py)| px <= max_x && py <= max_y);
+                Ok(())
+            }
+            SandboxCmd::PaintTile { x, y, kind } => {
+                let gx = (x.floor() + 0.5).clamp(0.5, sb.cols as f32 - 0.5);
+                let gy = (y.floor() + 0.5).clamp(0.5, sb.rows as f32 - 0.5);
+                if kind == SandboxTileProp::Obstacle {
+                    let busy_t = self.towers.iter().any(|t| t.owner == PlayerId::P1 && (t.x - gx).hypot(t.y - gy) < 0.72);
+                    let busy_f = self.farms.iter().any(|f| f.owner == PlayerId::P1 && (f.x - gx).hypot(f.y - gy) < 0.72);
+                    if busy_t || busy_f {
+                        self.sandbox = Some(sb);
+                        return Err("Клетка занята сооружением!");
+                    }
+                }
+                sb.obstacles.retain(|o| (o.x - gx).hypot(o.y - gy) > 0.35);
+                let id = self.alloc_id();
+                sb.obstacles.push(SandboxObstacle { id, x: gx, y: gy, kind });
+                Ok(())
+            }
+            SandboxCmd::RemoveTileAt { x, y } => {
+                sb.obstacles.retain(|o| (o.x - x).hypot(o.y - y) > 0.78);
+                Ok(())
+            }
+            SandboxCmd::ClearObstacles => {
+                sb.obstacles.clear();
+                Ok(())
+            }
+            SandboxCmd::SpawnUnitAt { kind, x, y, target } => {
+                let target_pid = if target.index() < self.players.len() { target } else { PlayerId::P1 };
+                self.sandbox = Some(sb);
+                let route = self.effective_waypoints(target_pid, 0);
+                let w = self.wave.max(1);
+                let hp_scale = wave_hp_multiplier(w, true);
+                let reward_scale = wave_reward_multiplier(w);
+                let speed_mult = wave_speed_multiplier(w);
+                let armor_bonus = wave_armor_bonus(w);
+                let st = kind.base_stats();
+                let max_hp = (st.max_hp * hp_scale).round();
+                let path_dist = project_onto_polyline_dist(x, y, &route);
+                let id = self.alloc_id();
+                self.units.push(EnemyUnit {
+                    id,
+                    target_player: target_pid,
+                    sent_by: None,
+                    kind,
+                    lane: 0,
+                    x,
+                    y,
+                    path_dist,
+                    hp: max_hp,
+                    max_hp,
+                    speed: st.speed * speed_mult,
+                    armor: st.armor + armor_bonus,
+                    kill_reward: (st.kill_reward as f32 * reward_scale).round().max(2.0) as i32,
+                    base_damage: st.base_damage,
+                    citadel_damage: st.citadel_damage,
+                    melee_dps: st.melee_dps,
+                    radius: st.radius,
+                    slow_timer: 0.0,
+                    slow_factor: 0.0,
+                    hit_flash: 0.0,
+                    in_combat: false,
+                    poison_dps: 0.0,
+                    poison_timer: 0.0,
+                    armor_shred: 0.0,
+                    heal_cd: if kind == UnitKind::Healer { 1.6 } else { 0.0 },
+                });
+                return Ok(());
+            }
+            SandboxCmd::SpawnWave(wave_num) => {
+                self.wave = wave_num.clamp(1, 200).saturating_sub(1);
+                self.sandbox = Some(sb);
+                self.trigger_next_wave();
+                return Ok(());
+            }
+            SandboxCmd::AddWaypoint { x, y } => {
+                let cx = x.clamp(0.5, sb.cols as f32 - 0.5);
+                let cy = y.clamp(0.5, sb.rows as f32 - 0.5);
+                if sb.custom_waypoints.is_empty() {
+                    let base_pts = sandbox_scaled_waypoints(self.config.layout, sb.cols, sb.rows);
+                    if let Some(&first) = base_pts.first() {
+                        sb.custom_waypoints.push(first);
+                    }
+                }
+                if sb.custom_waypoints.len() < 16 {
+                    sb.custom_waypoints.push((cx, cy));
+                }
+                Ok(())
+            }
+            SandboxCmd::PopWaypoint => {
+                sb.custom_waypoints.pop();
+                if sb.custom_waypoints.len() < 2 {
+                    sb.custom_waypoints.clear();
+                }
+                Ok(())
+            }
+            SandboxCmd::ResetWaypoints => {
+                sb.custom_waypoints.clear();
+                Ok(())
+            }
+            SandboxCmd::AddExtraPortal { x, y } => {
+                if sb.extra_portals.len() < 6 {
+                    let px = x.clamp(0.5, sb.cols as f32 - 0.5);
+                    let py = y.clamp(0.5, sb.rows as f32 - 0.5);
+                    sb.extra_portals.push((px, py));
+                }
+                Ok(())
+            }
+            SandboxCmd::ClearExtraPortals => {
+                sb.extra_portals.clear();
+                Ok(())
+            }
+            SandboxCmd::SetTheme(t) => {
+                self.config.theme = t;
+                Ok(())
+            }
+            SandboxCmd::SetBiome(b) => {
+                self.config.biome = b;
+                Ok(())
+            }
+            SandboxCmd::SetBot { enabled, difficulty } => {
+                sb.bot_enabled = enabled;
+                sb.bot_difficulty = difficulty;
+                if enabled {
+                    if self.players.len() == 1 {
+                        self.players.push(PlayerState {
+                            id: PlayerId::P2,
+                            name: format!("Бот ({})", difficulty.display_name()),
+                            gold: 2_000,
+                            income: 35,
+                            hp: 100,
+                            max_hp: 100,
+                            eliminated: false,
+                            towers_built: 0,
+                            units_sent: 0,
+                            enemies_killed: 0,
+                            total_damage_dealt: 0,
+                            ability_cd: [0.0; 3],
+                            overdrive_timer: 0.0,
+                            econ_level: 0,
+                            repair_cd: 0.0,
+                            research_tier: 0,
+                            unlocked_techs: [false; 6],
+                            tech_damage_bonus: [0; 6],
+                            branch_levels: [0; 10],
+                            active_tech: None,
+                            drone_timer: 0.0,
+                            aviation_timer: 0.0,
+                            special_pulse_timer: 0.0,
+                            superweapon_cd: 0.0,
+                            econ_penalty_timer: 0.0,
+                            superweapon_uses: 0,
+                            is_bot: true,
+                            disconnected: false,
+                            skin: SkinId::Standard2077,
+                        });
+                    } else if let Some(bot_p) = self.players.get_mut(1) {
+                        bot_p.name = format!("Бот ({})", difficulty.display_name());
+                        bot_p.eliminated = false;
+                        bot_p.hp = bot_p.max_hp;
+                    }
+                } else {
+                    self.players.truncate(1);
+                    self.towers.retain(|t| t.owner == PlayerId::P1);
+                    self.farms.retain(|f| f.owner == PlayerId::P1);
+                    self.units.retain(|u| u.target_player == PlayerId::P1);
+                }
+                Ok(())
+            }
+            SandboxCmd::ClearEntities => {
+                self.units.clear();
+                self.projectiles.clear();
+                self.pending_spawns.clear();
+                self.effects.clear();
+                Ok(())
+            }
+            SandboxCmd::HealCitadel => {
+                for p in &mut self.players {
+                    p.hp = p.max_hp;
+                    p.eliminated = false;
+                }
+                Ok(())
+            }
+            SandboxCmd::LoadScenario(sc) => {
+                self.config.theme = sc.theme;
+                self.config.biome = sc.biome;
+                self.config.layout = sc.layout;
+                sb = sc.sandbox;
+                sb.cols = sb.cols.clamp(10, 22);
+                sb.rows = sb.rows.clamp(9, 16);
+                self.towers = sc.towers;
+                self.farms = sc.farms;
+                self.units.clear();
+                self.projectiles.clear();
+                self.pending_spawns.clear();
+                self.effects.clear();
+                let max_tid = self.towers.iter().map(|t| t.id).max().unwrap_or(0);
+                let max_fid = self.farms.iter().map(|f| f.id).max().unwrap_or(0);
+                let max_oid = sb.obstacles.iter().map(|o| o.id).max().unwrap_or(0);
+                self.next_id = self.next_id.max(max_tid.max(max_fid).max(max_oid) + 1);
+                Ok(())
+            }
+        };
+
+        self.sandbox = Some(sb);
+        self.sync_sandbox_gold();
+        result
     }
 
     pub fn apply_action(&mut self, actor: PlayerId, action: PlayerAction) -> Result<(), &'static str> {
         if self.winner.is_some() {
             return Err("Матч уже завершён");
         }
-        if self.paused_by.is_some() {
+        if let PlayerAction::Sandbox(cmd) = action {
+            return self.try_sandbox_cmd(actor, cmd);
+        }
+        if self.is_paused() && self.config.mode != GameMode::Sandbox {
             return Err("Игра на паузе");
         }
         if self.players.get(actor.index()).map_or(true, |p| p.eliminated) {
             return Err("Вы выбыли из игры");
         }
-        match action {
+        let res = match action {
             PlayerAction::BuildTower { x, y, kind } => {
                 self.try_build_tower(actor, x, y, kind)
             }
@@ -232,7 +665,16 @@ impl GameSim {
             }
             PlayerAction::UnlockTech(tier) => self.try_unlock_tech(actor, tier),
             PlayerAction::UpgradeTechBonus(tier) => self.try_upgrade_tech_bonus(actor, tier),
-        }
+            PlayerAction::StartTechBranch(branch) => self.try_start_tech_branch(actor, branch),
+            PlayerAction::BuildFarm { x, y } => self.try_build_farm(actor, x, y),
+            PlayerAction::UpgradeFarm { farm_id } => self.try_upgrade_farm(actor, farm_id),
+            PlayerAction::SellFarm { farm_id } => self.try_sell_farm(actor, farm_id),
+            PlayerAction::TransferGold { target, amount } => self.try_transfer_gold(actor, target, amount),
+            PlayerAction::LaunchSuperweapon { target } => self.try_launch_superweapon(actor, target),
+            PlayerAction::Sandbox(_) => unreachable!(),
+        };
+        self.sync_sandbox_gold();
+        res
     }
 
     fn try_build_tower(
@@ -242,28 +684,53 @@ impl GameSim {
         y: f32,
         kind: TowerKind,
     ) -> Result<(), &'static str> {
+        let is_sb_p1 = self.config.mode == GameMode::Sandbox && actor == PlayerId::P1;
+        let sb_free = is_sb_p1 && self.sandbox.as_ref().is_some_and(|s| s.free_instant_build);
+        let max_t = if is_sb_p1 { 64 } else { MAX_TOWERS_PER_PLAYER };
         let owned = self.towers.iter().filter(|t| t.owner == actor).count();
-        if owned >= MAX_TOWERS_PER_PLAYER {
+        if owned >= max_t {
+            if is_sb_p1 {
+                return Err("Лимит башен Песочницы достигнут");
+            }
             return Err("Лимит: 20 башен на игрока");
         }
-        check_free_placement(
-            self.config.mode,
-            self.config.layout,
-            actor,
-            x,
-            y,
-            &self.towers,
-        )?;
+        if let Some(sb) = self.sandbox.as_ref().filter(|_| is_sb_p1) {
+            let route = self.effective_waypoints(actor, 0);
+            check_sandbox_placement(
+                sb.cols,
+                sb.rows,
+                &route,
+                &sb.extra_portals,
+                &sb.obstacles,
+                &self.towers,
+                &self.farms,
+                actor,
+                x,
+                y,
+            )?;
+        } else {
+            check_free_placement_full(
+                self.config.mode,
+                self.config.layout,
+                self.players.len(),
+                actor,
+                x,
+                y,
+                &self.towers,
+                &self.farms,
+            )?;
+        }
         let player_ref = &self.players[actor.index()];
         let is_chaos = self.config.mode == GameMode::ChaosRandom;
-        if !is_chaos && !player_ref.is_tower_unlocked(kind) {
+        if !is_chaos && !sb_free && !player_ref.is_tower_unlocked(kind) {
             return Err("Башня закрыта — изучите её в Древе исследований!");
         }
-        let cost = if is_chaos {
+        let base_cost = if is_chaos {
             TowerKind::chaos_roll_cost(owned, self.wave)
         } else {
             kind.dynamic_build_cost(owned, self.wave)
         };
+        let cost = if sb_free { 0 } else { player_ref.effective_tower_cost(base_cost) };
         if self.players[actor.index()].gold < cost {
             return Err("Недостаточно золота");
         }
@@ -326,20 +793,32 @@ impl GameSim {
     }
 
     fn try_upgrade_tower(&mut self, actor: PlayerId, tower_id: u32) -> Result<(), &'static str> {
+        let sb_free = self.config.mode == GameMode::Sandbox
+            && actor == PlayerId::P1
+            && self.sandbox.as_ref().is_some_and(|s| s.free_instant_build);
         let idx = self
             .towers
             .iter()
             .position(|t| t.id == tower_id && t.owner == actor)
             .ok_or("Башня не найдена")?;
         let tower = &self.towers[idx];
-        let max_allowed = self.players[actor.index()].max_tower_level();
+        let max_allowed = if sb_free {
+            TowerKind::MAX_LEVEL
+        } else {
+            self.players[actor.index()].max_tower_level()
+        };
         if tower.level < TowerKind::MAX_LEVEL && tower.level >= max_allowed {
             return Err("Изучите следующий тир в Древе исследований!");
         }
-        let cost = tower
+        let base_cost = tower
             .kind
             .upgrade_cost(tower.level)
             .ok_or("Максимальный уровень")?;
+        let cost = if sb_free {
+            0
+        } else {
+            self.players[actor.index()].effective_tower_cost(base_cost)
+        };
         if self.players[actor.index()].gold < cost {
             return Err("Недостаточно золота для улучшения");
         }
@@ -366,7 +845,8 @@ impl GameSim {
             .position(|t| t.id == tower_id && t.owner == actor)
             .ok_or("Башня не найдена")?;
         let tower = self.towers.remove(idx);
-        let refund = (tower.invested_gold * 70) / 100;
+        let pct = self.players[actor.index()].sell_refund_pct();
+        let refund = (tower.invested_gold * pct) / 100;
         self.players[actor.index()].gold += refund;
         self.floating_texts.push(FloatingText {
             arena: actor,
@@ -377,6 +857,407 @@ impl GameSim {
             ttl: 0.9,
         });
         Ok(())
+    }
+
+    fn try_build_farm(&mut self, actor: PlayerId, x: f32, y: f32) -> Result<(), &'static str> {
+        let is_sb_p1 = self.config.mode == GameMode::Sandbox && actor == PlayerId::P1;
+        let sb_free = is_sb_p1 && self.sandbox.as_ref().is_some_and(|s| s.free_instant_build);
+        let max_f = if is_sb_p1 { 20 } else { MAX_FARMS_PER_PLAYER };
+        let owned = self.farms.iter().filter(|f| f.owner == actor).count();
+        if owned >= max_f {
+            return Err("Лимит ферм достигнут");
+        }
+        if let Some(sb) = self.sandbox.as_ref().filter(|_| is_sb_p1) {
+            let route = self.effective_waypoints(actor, 0);
+            check_sandbox_placement(
+                sb.cols,
+                sb.rows,
+                &route,
+                &sb.extra_portals,
+                &sb.obstacles,
+                &self.towers,
+                &self.farms,
+                actor,
+                x,
+                y,
+            )?;
+        } else {
+            check_free_placement_full(
+                self.config.mode,
+                self.config.layout,
+                self.players.len(),
+                actor,
+                x,
+                y,
+                &self.towers,
+                &self.farms,
+            )?;
+        }
+        let cost = if sb_free {
+            0
+        } else {
+            self.players[actor.index()].effective_econ_cost(Farm::build_cost())
+        };
+        if self.players[actor.index()].gold < cost {
+            return Err("Недостаточно золота для фермы");
+        }
+        self.players[actor.index()].gold -= cost;
+        let id = self.alloc_id();
+        self.farms.push(Farm {
+            id,
+            owner: actor,
+            level: 1,
+            x,
+            y,
+            invested_gold: cost,
+            harvest_timer: FARM_INCOME_INTERVAL,
+            total_generated: 0,
+        });
+        let inc = self.players[actor.index()].effective_farm_income(1);
+        self.floating_texts.push(FloatingText {
+            arena: actor,
+            x,
+            y: y - 0.35,
+            text: format!("Ферма I (+{})", inc),
+            kind: FloatingKind::Gold,
+            ttl: 1.2,
+        });
+        Ok(())
+    }
+
+    fn try_upgrade_farm(&mut self, actor: PlayerId, farm_id: u32) -> Result<(), &'static str> {
+        let sb_free = self.config.mode == GameMode::Sandbox
+            && actor == PlayerId::P1
+            && self.sandbox.as_ref().is_some_and(|s| s.free_instant_build);
+        let idx = self
+            .farms
+            .iter()
+            .position(|f| f.id == farm_id && f.owner == actor)
+            .ok_or("Ферма не найдена")?;
+        let cur_lv = self.farms[idx].level;
+        let base_cost = Farm::upgrade_cost(cur_lv).ok_or("Максимальный уровень фермы (V)")?;
+        let cost = if sb_free {
+            0
+        } else {
+            self.players[actor.index()].effective_econ_cost(base_cost)
+        };
+        if self.players[actor.index()].gold < cost {
+            return Err("Недостаточно золота для улучшения фермы");
+        }
+        self.players[actor.index()].gold -= cost;
+        let new_lv = cur_lv + 1;
+        let (fx, fy) = {
+            let f = &mut self.farms[idx];
+            f.level = new_lv;
+            f.invested_gold += cost;
+            (f.x, f.y)
+        };
+        let inc = self.players[actor.index()].effective_farm_income(new_lv);
+        self.floating_texts.push(FloatingText {
+            arena: actor,
+            x: fx,
+            y: fy - 0.35,
+            text: format!("Ферма {} (+{})", Farm::roman_level(new_lv), inc),
+            kind: FloatingKind::Gold,
+            ttl: 1.2,
+        });
+        Ok(())
+    }
+
+    fn try_sell_farm(&mut self, actor: PlayerId, farm_id: u32) -> Result<(), &'static str> {
+        let idx = self
+            .farms
+            .iter()
+            .position(|f| f.id == farm_id && f.owner == actor)
+            .ok_or("Ферма не найдена")?;
+        let farm = self.farms.remove(idx);
+        let pct = self.players[actor.index()].sell_refund_pct();
+        let refund = (farm.invested_gold * pct) / 100;
+        self.players[actor.index()].gold += refund;
+        self.floating_texts.push(FloatingText {
+            arena: actor,
+            x: farm.x,
+            y: farm.y - 0.3,
+            text: format!("+{}", refund),
+            kind: FloatingKind::Gold,
+            ttl: 0.9,
+        });
+        Ok(())
+    }
+
+    fn try_transfer_gold(
+        &mut self,
+        actor: PlayerId,
+        target: PlayerId,
+        amount: i32,
+    ) -> Result<(), &'static str> {
+        if self.config.mode != GameMode::CoopVsAi {
+            return Err("Передача золота доступна только в Кооперации");
+        }
+        if actor == target {
+            return Err("Нельзя передать золото самому себе");
+        }
+        if amount < 25 || amount > 5000 {
+            return Err("Некорректная сумма перевода");
+        }
+        let target_alive = self
+            .players
+            .get(target.index())
+            .map_or(false, |p| !p.eliminated);
+        if !target_alive {
+            return Err("Союзник недоступен");
+        }
+        if self.players[actor.index()].gold < amount {
+            return Err("Недостаточно золота для передачи");
+        }
+        self.players[actor.index()].gold -= amount;
+        self.players[target.index()].gold += amount;
+        let (cx, cy) = coop_citadel_pos(self.players.len());
+        let sender_name = self.players[actor.index()].name.clone();
+        self.floating_texts.push(FloatingText {
+            arena: PlayerId::P1,
+            x: cx,
+            y: cy - 0.5,
+            text: format!("+{} зол. ({})", amount, sender_name),
+            kind: FloatingKind::Gold,
+            ttl: 1.5,
+        });
+        Ok(())
+    }
+
+    fn try_launch_superweapon(
+        &mut self,
+        actor: PlayerId,
+        explicit_target: Option<PlayerId>,
+    ) -> Result<(), &'static str> {
+        let p = &self.players[actor.index()];
+        if !p.superweapon_unlocked() {
+            return Err("Требуется баланс минимум 1 000 000 золота!");
+        }
+        if p.superweapon_cd > 0.0 {
+            return Err("Супероружие перезаряжается");
+        }
+        if self.active_superweapons.iter().any(|sw| sw.attacker == actor) {
+            return Err("Запуск уже в процессе");
+        }
+
+        let target = if !self.config.mode.allows_sending() {
+            None
+        } else {
+            let valid_explicit = explicit_target.filter(|tid| {
+                *tid != actor
+                    && self.players.get(tid.index()).map_or(false, |tp| {
+                        !tp.eliminated
+                            && (self.config.mode != GameMode::TugOfWar
+                                || tp.id.tug_side() != actor.tug_side())
+                    })
+            });
+            let fallback = if self.config.mode == GameMode::TugOfWar {
+                self.players
+                    .iter()
+                    .find(|tp| tp.id.tug_side() != actor.tug_side() && !tp.eliminated)
+                    .map(|tp| tp.id)
+            } else {
+                self.next_alive_opponent(actor)
+            };
+            Some(valid_explicit.or(fallback).ok_or("Нет активного противника для удара")?)
+        };
+
+        let pl = &mut self.players[actor.index()];
+        pl.gold -= SUPERWEAPON_LAUNCH_COST;
+        pl.superweapon_cd = SUPERWEAPON_COOLDOWN;
+        pl.econ_penalty_timer = SUPERWEAPON_PENALTY_SEC;
+        pl.superweapon_uses += 1;
+
+        self.active_superweapons.push(ActiveSuperweapon {
+            attacker: actor,
+            target,
+            theme: self.config.theme,
+            windup_remaining: SUPERWEAPON_WINDUP_SEC,
+            total_windup: SUPERWEAPON_WINDUP_SEC,
+        });
+
+        let sw_name = self.config.theme.superweapon_name();
+        let arena_text = target.unwrap_or(actor);
+        let (fx, fy) = if self.config.mode == GameMode::TugOfWar {
+            let side = target.unwrap_or(actor).tug_side();
+            (
+                if side == 0 { 2.0 } else { TUG_COLS as f32 - 2.0 },
+                TUG_ROWS as f32 * 0.5,
+            )
+        } else if self.config.mode == GameMode::CoopVsAi {
+            coop_citadel_pos(self.players.len())
+        } else {
+            (DUAL_COLS as f32 * 0.5, DUAL_ROWS as f32 * 0.5)
+        };
+        self.floating_texts.push(FloatingText {
+            arena: arena_text,
+            x: fx,
+            y: fy - 0.8,
+            text: format!("ТРЕВОГА: {}!", sw_name),
+            kind: FloatingKind::Damage,
+            ttl: 2.5,
+        });
+        Ok(())
+    }
+
+    fn update_superweapons(&mut self, dt: f32) {
+        if self.active_superweapons.is_empty() {
+            return;
+        }
+        let mut detonated = Vec::new();
+        let mut idx = 0;
+        while idx < self.active_superweapons.len() {
+            self.active_superweapons[idx].windup_remaining -= dt;
+            if self.active_superweapons[idx].windup_remaining <= 0.0 {
+                detonated.push(self.active_superweapons.remove(idx));
+            } else {
+                idx += 1;
+            }
+        }
+
+        let mode = self.config.mode;
+        for sw in detonated {
+            let mut cleared_kills = 0u32;
+            let mut cleared_gold = 0i32;
+
+            if let Some(target_pid) = sw.target {
+                let impact_arena = if mode == GameMode::TugOfWar {
+                    PlayerId::P1
+                } else {
+                    target_pid
+                };
+                let (cx, cy) = if mode == GameMode::TugOfWar {
+                    let side = target_pid.tug_side();
+                    (
+                        if side == 0 { 1.4 } else { TUG_COLS as f32 - 1.4 },
+                        TUG_ROWS as f32 * 0.5,
+                    )
+                } else {
+                    dual_waypoints(self.config.layout, target_pid)
+                        .last()
+                        .copied()
+                        .unwrap_or((DUAL_COLS as f32 * 0.5, DUAL_ROWS as f32 - 1.5))
+                };
+
+                // Wipe defending/attacking waves across target front & own besieged threats
+                let mut surviving = Vec::with_capacity(self.units.len());
+                for u in self.units.drain(..) {
+                    let hit = if mode == GameMode::TugOfWar {
+                        u.target_player.tug_side() == sw.attacker.tug_side()
+                            || u.target_player.tug_side() == target_pid.tug_side()
+                    } else {
+                        u.target_player == target_pid || u.target_player == sw.attacker
+                    };
+                    if hit {
+                        cleared_kills += 1;
+                        cleared_gold += (u.kill_reward / 2).max(2);
+                    } else {
+                        surviving.push(u);
+                    }
+                }
+                self.units = surviving;
+
+                // Severe structural Citadel blast (38% MaxHP, min 6 / 150 in TugOfWar)
+                if mode == GameMode::TugOfWar {
+                    let target_side = target_pid.tug_side();
+                    for p in &mut self.players {
+                        if p.id.tug_side() == target_side && !p.eliminated {
+                            let dmg = ((p.max_hp as f32) * 0.38).round().max(150.0) as i32;
+                            p.hp = (p.hp - dmg).max(0);
+                        }
+                    }
+                } else if let Some(tp) = self.players.get_mut(target_pid.index()) {
+                    if !tp.eliminated {
+                        let dmg = ((tp.max_hp as f32) * 0.38).round().max(6.0) as i32;
+                        tp.hp = (tp.hp - dmg).max(0);
+                    }
+                }
+
+                // Downgrade up to 2 highest-level towers on target's side by 1 level
+                let mut downgrades = 0usize;
+                for t in &mut self.towers {
+                    let belongs = if mode == GameMode::TugOfWar {
+                        t.owner.tug_side() == target_pid.tug_side()
+                    } else {
+                        t.owner == target_pid
+                    };
+                    if belongs && t.level > 1 {
+                        t.level -= 1;
+                        downgrades += 1;
+                        if downgrades >= 2 {
+                            break;
+                        }
+                    }
+                }
+
+                self.effects.push(VisualEffect {
+                    kind: EffectKind::SuperweaponImpact {
+                        x: cx,
+                        y: cy,
+                        radius: 6.2,
+                        arena: impact_arena,
+                        theme: sw.theme,
+                    },
+                    color_idx: sw.theme.epoch_index() as u8,
+                    ttl: 2.0,
+                    max_ttl: 2.0,
+                });
+                self.floating_texts.push(FloatingText {
+                    arena: impact_arena,
+                    x: cx,
+                    y: (cy - 1.0).max(0.8),
+                    text: format!("{}!", sw.theme.superweapon_name()),
+                    kind: FloatingKind::Damage,
+                    ttl: 2.6,
+                });
+            } else {
+                // Cooperative / Survival wave obliteration
+                let (cx, cy) = if mode == GameMode::CoopVsAi {
+                    let (cw, ch) = crate::map::coop_dimensions(self.players.len());
+                    (cw as f32 * 0.5, ch as f32 * 0.5)
+                } else {
+                    (DUAL_COLS as f32 * 0.5, DUAL_ROWS as f32 * 0.5)
+                };
+                let mut surviving = Vec::with_capacity(self.units.len());
+                for mut u in self.units.drain(..) {
+                    let on_front = mode == GameMode::CoopVsAi || u.target_player == sw.attacker;
+                    if on_front {
+                        if u.kind == UnitKind::Boss {
+                            u.hp -= u.max_hp * 0.72;
+                            if u.hp > 0.0 {
+                                surviving.push(u);
+                                continue;
+                            }
+                        }
+                        cleared_kills += 1;
+                        cleared_gold += (u.kill_reward / 2).max(2);
+                    } else {
+                        surviving.push(u);
+                    }
+                }
+                self.units = surviving;
+
+                self.effects.push(VisualEffect {
+                    kind: EffectKind::SuperweaponImpact {
+                        x: cx,
+                        y: cy,
+                        radius: 7.0,
+                        arena: if mode == GameMode::CoopVsAi { PlayerId::P1 } else { sw.attacker },
+                        theme: sw.theme,
+                    },
+                    color_idx: sw.theme.epoch_index() as u8,
+                    ttl: 2.0,
+                    max_ttl: 2.0,
+                });
+            }
+
+            if let Some(att) = self.players.get_mut(sw.attacker.index()) {
+                att.enemies_killed += cleared_kills;
+                att.gold += cleared_gold;
+                att.total_damage_dealt += (cleared_kills as i64) * 500 + 2500;
+            }
+        }
     }
 
     fn next_alive_opponent(&self, actor: PlayerId) -> Option<PlayerId> {
@@ -397,8 +1278,8 @@ impl GameSim {
         target: Option<PlayerId>,
         lane: u8,
     ) -> Result<(), &'static str> {
-        if self.config.mode == GameMode::RaceSurvival {
-            return Err("В режиме выживания нельзя отправлять врагов");
+        if !self.config.mode.allows_sending() {
+            return Err("В этом режиме нельзя отправлять врагов");
         }
         let target_player = if self.config.mode == GameMode::TugOfWar {
             if actor.tug_side() == 0 {
@@ -424,9 +1305,8 @@ impl GameSim {
         if self.players[actor.index()].gold < cost {
             return Err("Недостаточно золота");
         }
+        // Sending enemies is strictly a tactical gold expenditure: no passive income bonus.
         self.players[actor.index()].gold -= cost;
-        let income_gain = kind.dynamic_income_bonus(w);
-        self.players[actor.index()].income += income_gain;
         self.players[actor.index()].units_sent += kind.spawn_count() as u32;
 
         let lane = if self.config.mode == GameMode::TugOfWar {
@@ -434,7 +1314,7 @@ impl GameSim {
         } else {
             0
         };
-        let hp_scale = wave_hp_multiplier(w, false);
+        let hp_scale = wave_hp_multiplier(w, false) * self.players[actor.index()].sent_hp_mult();
         let reward_scale = wave_reward_multiplier(w);
 
         let count = kind.spawn_count();
@@ -470,9 +1350,9 @@ impl GameSim {
             arena: actor,
             x: fx,
             y: fy,
-            text: format!("+{} доход", income_gain),
+            text: format!("⚔ -{} зол.", cost),
             kind: FloatingKind::Info,
-            ttl: 1.0,
+            ttl: 0.9,
         });
         Ok(())
     }
@@ -515,7 +1395,9 @@ impl GameSim {
                     .filter(|u| (u.x - tx).powi(2) + (u.y - ty).powi(2) <= r_sq)
                     .map(|u| u.id)
                     .collect();
-                let dmg = 220.0 * wave_hp_multiplier(w, false);
+                let dmg = 220.0
+                    * wave_hp_multiplier(w, false)
+                    * self.players[actor.index()].aviation_strike_mult();
                 for vid in victims {
                     self.apply_damage_to_unit(actor, None, vid, dmg, true, 0.0, 0.0, 0.0, 0.0);
                 }
@@ -619,8 +1501,11 @@ impl GameSim {
     }
 
     fn try_call_next_wave(&mut self, actor: PlayerId) -> Result<(), &'static str> {
-        if !self.allow_early_wave && self.config.mode != GameMode::RaceSurvival {
-            return Err("Досрочная волна доступна только в Выживании или Соло");
+        if !self.allow_early_wave && !matches!(self.config.mode, GameMode::RaceSurvival | GameMode::CoopVsAi) {
+            return Err("Досрочная волна доступна только в Выживании, Кооперации или Соло");
+        }
+        if self.config.mode == GameMode::CoopVsAi && self.wave >= GameMode::COOP_MAX_WAVES {
+            return Err("Финальная волна ИИ уже запущена!");
         }
         if self.call_wave_cooldown > 0.0 || self.wave_timer <= 1.5 {
             return Err("Волна уже начинается");
@@ -641,39 +1526,49 @@ impl GameSim {
     }
 
     fn try_collect_drop(&mut self, actor: PlayerId, drop_id: u32) -> Result<(), &'static str> {
+        let is_coop = self.config.mode == GameMode::CoopVsAi;
         let idx = self
             .supply_drops
             .iter()
-            .position(|d| d.id == drop_id && d.arena == actor)
+            .position(|d| d.id == drop_id && (d.arena == actor || is_coop))
             .ok_or("Сфера уже исчезла")?;
         let drop = self.supply_drops.remove(idx);
+        let drop_mult = self.players[actor.index()].drop_bonus_mult();
         let msg = match drop.kind {
             DropKind::GoldChest => {
-                let gold = 40 + (self.wave.max(1) as i32) * 5;
+                let raw_gold = 40 + (self.wave.max(1) as i32) * 5;
+                let gold = ((raw_gold as f32) * drop_mult).round() as i32;
                 self.players[actor.index()].gold += gold;
-                format!("+{}💰 клад!", gold)
+                format!("+{} зол. клад!", gold)
             }
             DropKind::IncomeBoost => {
-                self.players[actor.index()].income += 4;
-                "+4📈 доход!".to_string()
+                let inc_gain = (4.0 * drop_mult).round() as i32;
+                self.players[actor.index()].income += inc_gain;
+                format!("+{} доход!", inc_gain)
             }
             DropKind::BattleFrenzy => {
+                let dur = 6.0 * (1.0 + (drop_mult - 1.0) * 0.5);
                 self.players[actor.index()].overdrive_timer =
-                    self.players[actor.index()].overdrive_timer.max(6.0);
-                "⚡ ИМПУЛЬС 6с!".to_string()
+                    self.players[actor.index()].overdrive_timer.max(dur);
+                format!("ИМПУЛЬС {:.0}с!", dur)
             }
             DropKind::CitadelShield => {
                 let cap = if self.config.mode == GameMode::TugOfWar {
                     self.players[actor.index()].max_hp + 150
+                } else if is_coop {
+                    self.players[actor.index()].max_hp + 15
                 } else {
                     self.players[actor.index()].max_hp + 5
                 };
                 if self.players[actor.index()].hp < cap {
-                    let gain = if self.config.mode == GameMode::TugOfWar {
+                    let base_gain = if self.config.mode == GameMode::TugOfWar {
                         40
+                    } else if is_coop {
+                        2
                     } else {
                         1
                     };
+                    let gain = ((base_gain as f32) * drop_mult).round() as i32;
                     if self.config.mode == GameMode::TugOfWar {
                         let side = actor.tug_side();
                         for p in &mut self.players {
@@ -681,14 +1576,21 @@ impl GameSim {
                                 p.hp = (p.hp + gain).min(p.max_hp + 150);
                             }
                         }
+                    } else if is_coop {
+                        for p in &mut self.players {
+                            if !p.eliminated {
+                                p.hp = (p.hp + gain).min(p.max_hp + 15);
+                            }
+                        }
                     } else {
                         let p = &mut self.players[actor.index()];
                         p.hp = (p.hp + gain).min(cap);
                     }
-                    format!("🛡 +{} HP!", gain)
+                    format!("+{} HP щит!", gain)
                 } else {
-                    self.players[actor.index()].gold += 55;
-                    "+55💰 щит!".to_string()
+                    let sg = (55.0 * drop_mult).round() as i32;
+                    self.players[actor.index()].gold += sg;
+                    format!("+{} зол. щит!", sg)
                 }
             }
         };
@@ -716,13 +1618,13 @@ impl GameSim {
 
     fn try_upgrade_economy(&mut self, actor: PlayerId) -> Result<(), &'static str> {
         let level = self.players[actor.index()].econ_level;
-        let cost = econ_upgrade_cost(level);
+        let cost = self.players[actor.index()].effective_econ_cost(econ_upgrade_cost(level));
         if self.players[actor.index()].gold < cost {
             return Err("Недостаточно золота для инвестиции");
         }
         self.players[actor.index()].gold -= cost;
         self.players[actor.index()].econ_level += 1;
-        self.players[actor.index()].income += 5;
+        self.players[actor.index()].income += ECON_UPGRADE_GAIN;
         let (fx, fy) = if self.config.mode == GameMode::TugOfWar {
             let cy = TUG_ROWS as f32 * 0.5;
             if actor.tug_side() == 0 {
@@ -737,7 +1639,7 @@ impl GameSim {
             arena: actor,
             x: fx,
             y: fy,
-            text: "+5📈 к доходу!".to_string(),
+            text: format!("+{} к доходу!", ECON_UPGRADE_GAIN),
             kind: FloatingKind::Gold,
             ttl: 1.25,
         });
@@ -750,7 +1652,14 @@ impl GameSim {
             return Err("Ремкомплект перезаряжается");
         }
         let is_tug = self.config.mode == GameMode::TugOfWar;
-        let cap = if is_tug { p.max_hp + 150 } else { p.max_hp + 5 };
+        let is_coop = self.config.mode == GameMode::CoopVsAi;
+        let cap = if is_tug {
+            p.max_hp + 150
+        } else if is_coop {
+            p.max_hp + 15
+        } else {
+            p.max_hp + 5
+        };
         if p.hp >= cap {
             return Err("Цитадель уже максимально укреплена");
         }
@@ -758,15 +1667,23 @@ impl GameSim {
         if p.gold < cost {
             return Err("Недостаточно золота для ремонта");
         }
+        let rep_mult = p.repair_bonus_mult();
         self.players[actor.index()].gold -= cost;
         self.players[actor.index()].repair_cd =
             22.0 * self.players[actor.index()].effective_cd_mult(self.config.mode);
-        let gain = if is_tug { 60 } else { 2 };
+        let base_gain = if is_tug { 60 } else if is_coop { 4 } else { 2 };
+        let gain = ((base_gain as f32) * rep_mult).round() as i32;
         if is_tug {
             let side = actor.tug_side();
             for pl in &mut self.players {
                 if pl.id.tug_side() == side && !pl.eliminated {
                     pl.hp = (pl.hp + gain).min(pl.max_hp + 150);
+                }
+            }
+        } else if is_coop {
+            for pl in &mut self.players {
+                if !pl.eliminated {
+                    pl.hp = (pl.hp + gain).min(pl.max_hp + 15);
                 }
             }
         } else {
@@ -780,6 +1697,8 @@ impl GameSim {
             } else {
                 (TUG_COLS as f32 - 1.8, cy)
             }
+        } else if is_coop {
+            coop_citadel_pos(self.players.len())
         } else {
             let base = dual_waypoints(self.config.layout, actor)
                 .last()
@@ -873,11 +1792,326 @@ impl GameSim {
             arena: actor,
             x: fx,
             y: fy,
-            text: format!("⚔ {} +{}% урон!", RESEARCH_TREE[(tier - 1) as usize].title, pct),
+            text: format!("{} +{}% урон!", RESEARCH_TREE[(tier - 1) as usize].title, pct),
             kind: FloatingKind::Gold,
             ttl: 1.8,
         });
         Ok(())
+    }
+
+    fn try_start_tech_branch(
+        &mut self,
+        actor: PlayerId,
+        branch: TechBranch,
+    ) -> Result<(), &'static str> {
+        let sb_free = self.config.mode == GameMode::Sandbox
+            && actor == PlayerId::P1
+            && self.sandbox.as_ref().is_some_and(|s| s.free_instant_build);
+        let p = &self.players[actor.index()];
+        if p.active_tech.is_some() {
+            return Err("Уже идёт изучение другой технологии");
+        }
+        let cur_lv = p.branch_level(branch);
+        if cur_lv >= TechBranch::MAX_LEVEL {
+            return Err("Максимальный уровень ветки (3/3)");
+        }
+        if !sb_free && !p.can_start_branch(branch) {
+            return Err("Не изучены требуемые предыдущие ветки");
+        }
+        let cost = if sb_free {
+            0
+        } else {
+            branch
+                .cost_for_level(cur_lv, self.config.mode)
+                .ok_or("Исследование недоступно")?
+        };
+        let dur = if sb_free {
+            0.0
+        } else {
+            branch
+                .duration_for_level(cur_lv)
+                .ok_or("Исследование недоступно")?
+        };
+        if p.gold < cost {
+            return Err("Недостаточно золота для исследования");
+        }
+        let pl = &mut self.players[actor.index()];
+        pl.gold -= cost;
+        pl.active_tech = Some(ActiveTechResearch {
+            branch,
+            target_level: cur_lv + 1,
+            remaining_sec: dur,
+            total_sec: dur,
+        });
+        if sb_free {
+            self.update_tech_timers_and_automation(0.05);
+        }
+        Ok(())
+    }
+
+    fn sync_legacy_tiers_from_branch(pl: &mut PlayerState, branch: TechBranch, new_lv: u8) {
+        let mut mark_tier = |tier: u8| {
+            let idx = (tier - 1) as usize;
+            if !pl.unlocked_techs[idx] {
+                pl.unlocked_techs[idx] = true;
+            }
+        };
+        match branch {
+            TechBranch::Defense => {
+                mark_tier(1);
+            }
+            TechBranch::Energy => {
+                mark_tier(1);
+                mark_tier(2);
+                if new_lv >= 2 {
+                    mark_tier(3);
+                }
+            }
+            TechBranch::Artillery => {
+                mark_tier(1);
+                mark_tier(4);
+            }
+            TechBranch::Robotics => {
+                mark_tier(1);
+                mark_tier(2);
+                mark_tier(3);
+                mark_tier(4);
+                mark_tier(5);
+            }
+            TechBranch::Special => {
+                for t in 1..=6 {
+                    mark_tier(t);
+                }
+            }
+            _ => {}
+        }
+        pl.research_tier = pl.unlocked_techs.iter().filter(|&&b| b).count() as u8;
+    }
+
+    fn update_tech_timers_and_automation(&mut self, dt: f32) {
+        let mode = self.config.mode;
+        let theme = self.config.theme;
+        let n_players = self.players.len();
+        let mut drone_shots: Vec<(PlayerId, f32, f32, u32, f32, f32, f32)> = Vec::new();
+        let mut airstrikes: Vec<(PlayerId, PlayerId, f32, f32, f32)> = Vec::new();
+        let mut completed_defense_team_hp: Vec<(PlayerId, i32)> = Vec::new();
+        let mut announcements: Vec<(PlayerId, String, FloatingKind)> = Vec::new();
+
+        for p_idx in 0..n_players {
+            if self.players[p_idx].eliminated {
+                continue;
+            }
+            let pid = self.players[p_idx].id;
+
+            // 1. Active Research countdown
+            if let Some(mut active) = self.players[p_idx].active_tech.take() {
+                let speed = self.players[p_idx].research_speed_mult();
+                active.remaining_sec -= dt * speed;
+                if active.remaining_sec <= 0.0 {
+                    let b = active.branch;
+                    let new_lv = active.target_level.clamp(1, TechBranch::MAX_LEVEL);
+                    self.players[p_idx].branch_levels[b.index()] = new_lv;
+                    Self::sync_legacy_tiers_from_branch(&mut self.players[p_idx], b, new_lv);
+                    match b {
+                        TechBranch::Economy => {
+                            let bonus = [0, 4, 6, 10][new_lv as usize];
+                            self.players[p_idx].income += bonus;
+                        }
+                        TechBranch::Defense => {
+                            let raw_hp = [0, 8, 10, 14][new_lv as usize];
+                            let hp_gain = match mode {
+                                GameMode::TugOfWar => raw_hp * 25,
+                                GameMode::CoopVsAi => raw_hp * 2,
+                                _ => raw_hp,
+                            };
+                            if mode == GameMode::CoopVsAi || mode == GameMode::TugOfWar {
+                                completed_defense_team_hp.push((pid, hp_gain));
+                            } else {
+                                self.players[p_idx].max_hp += hp_gain;
+                                self.players[p_idx].hp += hp_gain;
+                            }
+                        }
+                        TechBranch::Special => {
+                            let bonus = [0, 15, 20, 25][new_lv as usize];
+                            self.players[p_idx].income += bonus;
+                        }
+                        _ => {}
+                    }
+                    announcements.push((
+                        pid,
+                        format!("{} Ур.{}!", b.epoch_title(theme), new_lv),
+                        FloatingKind::Gold,
+                    ));
+                } else {
+                    self.players[p_idx].active_tech = Some(active);
+                }
+            }
+
+            // 2. Robotics Autonomous Drone shots
+            let rob_lv = self.players[p_idx].branch_level(TechBranch::Robotics);
+            if rob_lv >= 1 {
+                self.players[p_idx].drone_timer -= dt;
+                if self.players[p_idx].drone_timer <= 0.0 {
+                    let interval = [0.0, 1.7, 1.15, 0.75][rob_lv as usize];
+                    self.players[p_idx].drone_timer = interval;
+                    if let Some(lead) = self
+                        .units
+                        .iter()
+                        .filter(|u| Self::tower_can_shoot(mode, pid, u.target_player) && u.hp > 0.0)
+                        .max_by(|a, b| a.path_dist.total_cmp(&b.path_dist))
+                    {
+                        let (sx, sy) = self
+                            .towers
+                            .iter()
+                            .find(|t| t.owner == pid)
+                            .map(|t| (t.x, t.y - 0.35))
+                            .unwrap_or_else(|| match mode {
+                                GameMode::TugOfWar => (
+                                    if pid.tug_side() == 0 { 1.0 } else { TUG_COLS as f32 - 1.0 },
+                                    TUG_ROWS as f32 * 0.5,
+                                ),
+                                GameMode::CoopVsAi => coop_citadel_pos(n_players),
+                                _ => (DUAL_COLS as f32 * 0.5, DUAL_ROWS as f32 - 2.0),
+                            });
+                        let dmg = (24.0 + self.wave.max(1) as f32 * 7.5) * rob_lv as f32;
+                        drone_shots.push((pid, sx, sy, lead.id, lead.x, lead.y, dmg));
+                    }
+                }
+            }
+
+            // 3. Aviation Aerial Airstrikes
+            let av_lv = self.players[p_idx].branch_level(TechBranch::Aviation);
+            if av_lv >= 1 {
+                self.players[p_idx].aviation_timer -= dt;
+                if self.players[p_idx].aviation_timer <= 0.0 {
+                    let interval = [0.0, 13.0, 9.5, 6.5][av_lv as usize];
+                    self.players[p_idx].aviation_timer = interval;
+                    if let Some(lead) = self
+                        .units
+                        .iter()
+                        .filter(|u| Self::tower_can_shoot(mode, pid, u.target_player) && u.hp > 0.0)
+                        .max_by(|a, b| a.path_dist.total_cmp(&b.path_dist))
+                    {
+                        let dmg = (58.0 + self.wave.max(1) as f32 * 18.0) * av_lv as f32;
+                        airstrikes.push((pid, lead.target_player, lead.x, lead.y, dmg));
+                    }
+                }
+            }
+
+            // 4. Special Tech Periodic Overcharge Surge
+            let sp_lv = self.players[p_idx].branch_level(TechBranch::Special);
+            if sp_lv >= 1 {
+                self.players[p_idx].special_pulse_timer -= dt;
+                if self.players[p_idx].special_pulse_timer <= 0.0 {
+                    self.players[p_idx].special_pulse_timer = [0.0, 16.0, 13.0, 10.0][sp_lv as usize];
+                    let surge_dur = 3.2 + sp_lv as f32;
+                    self.players[p_idx].overdrive_timer =
+                        self.players[p_idx].overdrive_timer.max(surge_dur);
+                }
+            }
+        }
+
+        // Apply team-wide Defense Citadel HP boosts cleanly
+        for (pid, hp_gain) in completed_defense_team_hp {
+            if mode == GameMode::TugOfWar {
+                let side = pid.tug_side();
+                for pl in &mut self.players {
+                    if pl.id.tug_side() == side && !pl.eliminated {
+                        pl.max_hp += hp_gain;
+                        pl.hp += hp_gain;
+                    }
+                }
+            } else {
+                for pl in &mut self.players {
+                    if !pl.eliminated {
+                        pl.max_hp += hp_gain;
+                        pl.hp += hp_gain;
+                    }
+                }
+            }
+        }
+
+        for (pid, text, kind) in announcements {
+            let (fx, fy) = if mode == GameMode::CoopVsAi {
+                coop_citadel_pos(n_players)
+            } else if mode == GameMode::TugOfWar {
+                (
+                    if pid.tug_side() == 0 { 2.8 } else { TUG_COLS as f32 - 2.8 },
+                    TUG_ROWS as f32 * 0.5,
+                )
+            } else {
+                (DUAL_COLS as f32 * 0.5, DUAL_ROWS as f32 * 0.5)
+            };
+            self.floating_texts.push(FloatingText {
+                arena: pid,
+                x: fx,
+                y: fy,
+                text,
+                kind,
+                ttl: 2.0,
+            });
+        }
+
+        for (pid, sx, sy, uid, tx, ty, dmg) in drone_shots {
+            self.effects.push(VisualEffect {
+                kind: EffectKind::Beam {
+                    x1: sx,
+                    y1: sy,
+                    x2: tx,
+                    y2: ty,
+                    arena: pid,
+                },
+                color_idx: 3,
+                ttl: 0.16,
+                max_ttl: 0.16,
+            });
+            self.apply_damage_to_unit(pid, None, uid, dmg, true, 0.0, 0.0, 0.0, 0.0);
+        }
+
+        for (pid, target_arena, tx, ty, dmg) in airstrikes {
+            let r_sq = 1.65 * 1.65;
+            let victims: Vec<u32> = self
+                .units
+                .iter()
+                .filter(|u| Self::tower_can_shoot(mode, pid, u.target_player) && u.hp > 0.0)
+                .filter(|u| (u.x - tx).powi(2) + (u.y - ty).powi(2) <= r_sq)
+                .map(|u| u.id)
+                .collect();
+            for vid in victims {
+                self.apply_damage_to_unit(pid, None, vid, dmg, false, 0.0, 0.0, 0.0, 0.0);
+            }
+            self.effects.push(VisualEffect {
+                kind: EffectKind::Beam {
+                    x1: (tx - 1.8).max(0.2),
+                    y1: (ty - 3.6).max(0.1),
+                    x2: tx,
+                    y2: ty,
+                    arena: target_arena,
+                },
+                color_idx: 2,
+                ttl: 0.28,
+                max_ttl: 0.28,
+            });
+            self.effects.push(VisualEffect {
+                kind: EffectKind::Explosion {
+                    x: tx,
+                    y: ty,
+                    radius: 1.65,
+                    arena: target_arena,
+                },
+                color_idx: 1,
+                ttl: 0.36,
+                max_ttl: 0.36,
+            });
+            self.floating_texts.push(FloatingText {
+                arena: target_arena,
+                x: tx,
+                y: ty - 0.45,
+                text: "АВИАНАЛЁТ!".to_string(),
+                kind: FloatingKind::Info,
+                ttl: 0.9,
+            });
+        }
     }
 
     fn update_supply_drops(&mut self, dt: f32) {
@@ -895,26 +2129,39 @@ impl GameSim {
         }
         self.drop_spawn_timer = 15.0;
 
-        let alive_ids: Vec<PlayerId> = self
-            .players
-            .iter()
-            .filter(|p| !p.eliminated)
-            .map(|p| p.id)
-            .collect();
+        let spawn_targets: Vec<PlayerId> = if self.config.mode == GameMode::CoopVsAi {
+            vec![PlayerId::P1]
+        } else {
+            self.players
+                .iter()
+                .filter(|p| !p.eliminated)
+                .map(|p| p.id)
+                .collect()
+        };
 
-        for pid in alive_ids {
+        for pid in spawn_targets {
             let active_cnt = self.supply_drops.iter().filter(|d| d.arena == pid).count();
-            if active_cnt >= 2 {
+            let max_drops = if self.config.mode == GameMode::CoopVsAi { 3 } else { 2 };
+            if active_cnt >= max_drops {
                 continue;
             }
-            let spots = bot_candidate_spots(self.config.mode, self.config.layout, pid);
+            let spots = bot_candidate_spots_with_players(
+                self.config.mode,
+                self.config.layout,
+                self.players.len(),
+                pid,
+            );
             let free: Vec<(f32, f32)> = spots
                 .into_iter()
                 .filter(|&(x, y)| {
                     !self
                         .towers
                         .iter()
-                        .any(|t| (t.owner == pid || self.config.mode == GameMode::TugOfWar) && (t.x - x).hypot(t.y - y) < 0.85)
+                        .any(|t| (t.owner == pid || matches!(self.config.mode, GameMode::TugOfWar | GameMode::CoopVsAi)) && (t.x - x).hypot(t.y - y) < 0.85)
+                        && !self
+                            .farms
+                            .iter()
+                            .any(|f| (f.owner == pid || matches!(self.config.mode, GameMode::TugOfWar | GameMode::CoopVsAi)) && (f.x - x).hypot(f.y - y) < 0.85)
                         && !self
                             .supply_drops
                             .iter()
@@ -950,7 +2197,7 @@ impl GameSim {
     }
 
     pub fn step(&mut self, dt: f32) {
-        if self.paused_by.is_some() {
+        if self.is_paused() {
             return;
         }
         if self.winner.is_some() {
@@ -969,7 +2216,15 @@ impl GameSim {
             }
             p.overdrive_timer = (p.overdrive_timer - dt).max(0.0);
             p.repair_cd = (p.repair_cd - dt).max(0.0);
+            p.superweapon_cd = (p.superweapon_cd - dt).max(0.0);
+            p.econ_penalty_timer = (p.econ_penalty_timer - dt).max(0.0);
         }
+
+        // 0a. Active Superweapon countdown warnings & detonations
+        self.update_superweapons(dt);
+
+        // 0b. Tech study countdowns + Robotics drones + Aviation strikes + Special pulse
+        self.update_tech_timers_and_automation(dt);
 
         // 1. Income ticks (all living players)
         self.income_timer -= dt;
@@ -979,7 +2234,9 @@ impl GameSim {
                 if self.players[p_idx].eliminated {
                     continue;
                 }
-                let base_inc = self.players[p_idx].income;
+                let base_inc = ((self.players[p_idx].income as f32)
+                    * self.players[p_idx].passive_income_mult())
+                    .round() as i32;
                 let inc = if self.config.mode == GameMode::ChaosRandom
                     && self.chaos_event == ChaosEvent::GoldenRain
                 {
@@ -1011,10 +2268,47 @@ impl GameSim {
             }
         }
 
+        // 1b. Economic Farm harvest cycles (every 12s per Farm, Lv I = +100)
+        for idx in 0..self.farms.len() {
+            let owner = self.farms[idx].owner;
+            if self.players[owner.index()].eliminated {
+                continue;
+            }
+            self.farms[idx].harvest_timer -= dt;
+            if self.farms[idx].harvest_timer <= 0.0 {
+                self.farms[idx].harvest_timer += FARM_INCOME_INTERVAL;
+                let base_harvest = self.players[owner.index()].effective_farm_income(self.farms[idx].level);
+                let harvest = if self.config.mode == GameMode::ChaosRandom
+                    && self.chaos_event == ChaosEvent::GoldenRain
+                {
+                    (base_harvest * 3) / 2
+                } else {
+                    base_harvest
+                };
+                self.players[owner.index()].gold += harvest;
+                self.farms[idx].total_generated += harvest as i64;
+                let (fx, fy) = (self.farms[idx].x, self.farms[idx].y);
+                self.floating_texts.push(FloatingText {
+                    arena: owner,
+                    x: fx,
+                    y: fy - 0.40,
+                    text: format!("+{}", harvest),
+                    kind: FloatingKind::Gold,
+                    ttl: 1.25,
+                });
+            }
+        }
+
         // 2. Wave timer
-        self.wave_timer -= dt;
-        if self.wave_timer <= 0.0 {
-            self.trigger_next_wave();
+        let sb_wave_freeze = self.config.mode == GameMode::Sandbox
+            && self.sandbox.as_ref().is_some_and(|s| s.wave_freeze);
+        if sb_wave_freeze {
+            self.wave_timer = 15.0;
+        } else {
+            self.wave_timer -= dt;
+            if self.wave_timer <= 0.0 {
+                self.trigger_next_wave();
+            }
         }
 
         // 3. Process pending spawns
@@ -1033,27 +2327,125 @@ impl GameSim {
         self.update_supply_drops(dt);
         self.update_effects(dt);
 
-        // 8. Check win condition
-        self.check_winner();
+        // 8. Check win condition & Sandbox invariants
+        self.sync_sandbox_gold();
+        if self.config.mode == GameMode::Sandbox {
+            if let Some(p1) = self.players.first_mut() {
+                p1.hp = p1.hp.max(1);
+            }
+        } else {
+            self.check_winner();
+        }
     }
 
     fn trigger_next_wave(&mut self) {
         self.wave += 1;
+        // Fair wave progression stipend across all modes once waves progress (no send-income inflation)
+        if self.wave >= 2 && self.config.mode != GameMode::RaceSurvival {
+            let wave_gold = 18 + (self.wave.min(35) as i32) * 3;
+            for p in &mut self.players {
+                if !p.eliminated {
+                    p.gold += wave_gold;
+                }
+            }
+        }
         match self.config.mode {
-            GameMode::PvpSend => {
+            GameMode::PvpSend | GameMode::Triumvirate => {
                 self.wave_timer = 20.0;
                 self.queue_mirror_wave(false);
             }
-            GameMode::RaceSurvival => {
+            GameMode::CoopVsAi => {
+                if self.wave > GameMode::COOP_MAX_WAVES {
+                    self.wave = GameMode::COOP_MAX_WAVES;
+                    self.wave_timer = 999.0;
+                    return;
+                }
+                self.wave_timer = if self.wave >= GameMode::COOP_MAX_WAVES { 999.0 } else { 18.0 };
+                let n = self.players.len().clamp(2, 5);
+                let lanes = coop_lane_count(n);
+                let team_hp_scale = (1.0 + (n as f32 - 2.0) * 0.14) * wave_hp_multiplier(self.wave, true);
+                let reward_scale = wave_reward_multiplier(self.wave);
+                if self.wave >= 2 {
+                    let coop_stipend = 24 + (self.wave.min(25) as i32) * 4;
+                    for p in &mut self.players {
+                        if !p.eliminated {
+                            p.gold += coop_stipend;
+                        }
+                    }
+                }
+                let per_lane = 2 + ((self.wave as usize + 1) / 3).min(6);
+                let is_boss_wave = self.wave % 5 == 0;
+                for l in 0..lanes {
+                    for i in 0..per_lane {
+                        let kind = if self.wave == GameMode::COOP_MAX_WAVES && i == per_lane - 1 {
+                            UnitKind::Boss
+                        } else if is_boss_wave && l == (self.wave as usize / 5) % lanes && i == per_lane - 1 {
+                            UnitKind::Boss
+                        } else if self.wave >= 7 && (i + l) % 6 == 5 {
+                            UnitKind::Specter
+                        } else if self.wave >= 5 && (i + l) % 5 == 3 {
+                            UnitKind::Healer
+                        } else if self.wave >= 4 && (i + l) % 4 == 2 {
+                            UnitKind::Runner
+                        } else if self.wave >= 3 && (i + l) % 3 == 2 {
+                            UnitKind::Tank
+                        } else if self.wave >= 2 && (i + l) % 2 == 1 {
+                            UnitKind::Soldier
+                        } else if self.wave % 3 == 0 && i == 0 {
+                            UnitKind::Swarm
+                        } else {
+                            UnitKind::Scout
+                        };
+                        let sub = kind.spawn_count();
+                        for s in 0..sub {
+                            self.pending_spawns.push(PendingSpawn {
+                                delay: (i as f32 * 0.72) + (s as f32 * 0.22) + (l as f32 * 0.12),
+                                target_player: PlayerId((l % n) as u8),
+                                sent_by: None,
+                                kind,
+                                lane: l as u8,
+                                hp_scale: team_hp_scale,
+                                reward_scale,
+                            });
+                        }
+                    }
+                }
+            }
+            GameMode::RaceSurvival | GameMode::Sandbox => {
                 self.wave_timer = 19.0;
-                let wave_gold = (22.0 * wave_reward_multiplier(self.wave)) as i32
-                    + (self.wave.min(30) as i32) * 3;
+                let wave_gold = (28.0 * wave_reward_multiplier(self.wave)) as i32
+                    + (self.wave.min(35) as i32) * 4;
                 for p in &mut self.players {
                     if !p.eliminated {
                         p.gold += wave_gold;
                     }
                 }
                 self.queue_mirror_wave(true);
+                if self.config.mode == GameMode::Sandbox {
+                    let extra_count = self
+                        .sandbox
+                        .as_ref()
+                        .map_or(0, |s| s.extra_portals.len().min(6));
+                    let hp_scale = wave_hp_multiplier(self.wave, true);
+                    let reward_scale = wave_reward_multiplier(self.wave);
+                    for p_idx in 0..extra_count {
+                        for k in 0..3 {
+                            self.pending_spawns.push(PendingSpawn {
+                                delay: 0.4 * k as f32,
+                                target_player: PlayerId::P1,
+                                sent_by: None,
+                                kind: if k == 2 && self.wave % 3 == 0 {
+                                    UnitKind::Tank
+                                } else {
+                                    UnitKind::Soldier
+                                },
+                                lane: (100 + p_idx) as u8,
+                                hp_scale,
+                                reward_scale,
+                            });
+                        }
+                    }
+                }
             }
             GameMode::ChaosRandom => {
                 self.wave_timer = 18.0;
@@ -1287,7 +2679,7 @@ impl GameSim {
         }
 
         for sp in ready {
-            if self.config.mode != GameMode::TugOfWar
+            if !matches!(self.config.mode, GameMode::TugOfWar | GameMode::CoopVsAi)
                 && self
                     .players
                     .get(sp.target_player.index())
@@ -1295,14 +2687,17 @@ impl GameSim {
             {
                 continue;
             }
-            let pts = match self.config.mode {
-                GameMode::TugOfWar => tug_waypoints(sp.lane, sp.target_player),
-                _ => dual_waypoints(self.config.layout, sp.target_player),
-            };
+            let pts = self.effective_waypoints(sp.target_player, sp.lane);
             let (sx, sy, _) = sample_path(&pts, 0.0);
             let st = sp.kind.base_stats();
             let max_hp = (st.max_hp * sp.hp_scale).round();
-            let reward = ((st.kill_reward as f32) * sp.reward_scale).round() as i32;
+            let raw_reward = (st.kill_reward as f32) * sp.reward_scale;
+            // Anti-feed: units spawned by an opponent grant reduced tactical bounty (~35%)
+            let reward = if sp.sent_by.is_some() {
+                (raw_reward * 0.35).round() as i32
+            } else {
+                raw_reward.round() as i32
+            };
             let id = self.alloc_id();
             self.units.push(EnemyUnit {
                 id,
@@ -1491,7 +2886,9 @@ impl GameSim {
         self.units = kept_units;
 
         // Advance surviving units along their path
-        let mut leaks: Vec<(PlayerId, i32, f32, f32)> = Vec::new();
+        let layout = self.config.layout;
+        let players_len = self.players.len();
+        let mut leaks: Vec<(PlayerId, Option<PlayerId>, UnitKind, i32, f32, f32)> = Vec::new();
         for u in &mut self.units {
             u.hit_flash = (u.hit_flash - dt).max(0.0);
             if u.slow_timer > 0.0 {
@@ -1505,12 +2902,10 @@ impl GameSim {
                 continue;
             }
 
-            let pts = match mode {
-                GameMode::TugOfWar => tug_waypoints(u.lane, u.target_player),
-                _ => dual_waypoints(self.config.layout, u.target_player),
-            };
+            let pts = Self::resolve_waypoints(mode, layout, players_len, self.sandbox.as_ref(), u.target_player, u.lane);
             let raw_slow = if u.kind == UnitKind::Specter {
-                u.slow_factor * 0.60
+                let recon_reveal = self.players[u.target_player.index()].branch_level(TechBranch::Recon) >= 1;
+                u.slow_factor * if recon_reveal { 0.85 } else { 0.60 }
             } else {
                 u.slow_factor
             };
@@ -1518,11 +2913,16 @@ impl GameSim {
             u.path_dist += u.speed * slow_mult * dt;
             let total_len = path_total_length(&pts);
             if u.path_dist >= total_len {
-                let dmg = match mode {
+                let raw_dmg = match mode {
                     GameMode::TugOfWar => u.citadel_damage,
                     _ => u.base_damage,
                 };
-                leaks.push((u.target_player, dmg, u.x, u.y));
+                let armor_red = self
+                    .players
+                    .get(u.target_player.index())
+                    .map_or(0.0, |p| p.citadel_armor_reduction());
+                let dmg = ((raw_dmg as f32) * (1.0 - armor_red)).round().max(1.0) as i32;
+                leaks.push((u.target_player, u.sent_by, u.kind, dmg, u.x, u.y));
                 u.hp = -1.0; // mark for removal
             } else {
                 let (nx, ny, _) = sample_path(&pts, u.path_dist);
@@ -1533,7 +2933,8 @@ impl GameSim {
 
         self.units.retain(|u| u.hp > 0.0);
 
-        for (target_player, dmg, lx, ly) in leaks {
+        let cur_wave = self.wave.max(1);
+        for (target_player, sent_by, kind, dmg, lx, ly) in leaks {
             if self.config.mode == GameMode::TugOfWar {
                 let side = target_player.tug_side();
                 for p in &mut self.players {
@@ -1541,9 +2942,31 @@ impl GameSim {
                         p.hp = (p.hp - dmg).max(0);
                     }
                 }
+            } else if self.config.mode == GameMode::CoopVsAi {
+                for p in &mut self.players {
+                    p.hp = (p.hp - dmg).max(0);
+                }
             } else {
                 let p = &mut self.players[target_player.index()];
                 p.hp = (p.hp - dmg).max(0);
+            }
+            if let Some(attacker) = sent_by {
+                if self
+                    .players
+                    .get(attacker.index())
+                    .map_or(false, |p| !p.eliminated)
+                {
+                    let raid = kind.breach_bounty(cur_wave);
+                    self.players[attacker.index()].gold += raid;
+                    self.floating_texts.push(FloatingText {
+                        arena: attacker,
+                        x: lx,
+                        y: (ly - 0.3).max(0.8),
+                        text: format!("⚔ +{} прорыв!", raid),
+                        kind: FloatingKind::Gold,
+                        ttl: 1.0,
+                    });
+                }
             }
             self.floating_texts.push(FloatingText {
                 arena: target_player,
@@ -1570,6 +2993,7 @@ impl GameSim {
     fn tower_can_shoot(mode: GameMode, tower_owner: PlayerId, unit_target: PlayerId) -> bool {
         match mode {
             GameMode::TugOfWar => tower_owner.tug_side() == unit_target.tug_side(),
+            GameMode::CoopVsAi => true,
             _ => tower_owner == unit_target,
         }
     }
@@ -1599,12 +3023,15 @@ impl GameSim {
             let dmg_mult = owner_st.effective_tower_damage_mult(tower.kind);
             let eff_range = stats.range * owner_st.effective_range_mult();
             let eff_interval = stats.fire_interval / owner_st.effective_speed_mult();
-            let eff_damage = stats.damage * dmg_mult;
+            let crit_chance = owner_st.crit_chance();
+            let splash_mult = owner_st.splash_radius_mult();
+            let extra_bounces = owner_st.extra_tesla_bounces();
             let cryo_dur_bonus = if tower.kind == TowerKind::Slow {
-                1.0 + (owner_st.bonus_level(1) as f32) * 0.10
+                owner_st.cryo_duration_mult()
             } else {
                 1.0
             };
+            let mut eff_damage = stats.damage * dmg_mult;
             let range_sq = eff_range * eff_range;
 
             let mut best_target: Option<(u32, f32, f32, f32)> = None;
@@ -1629,6 +3056,14 @@ impl GameSim {
             }
 
             if let Some((tid, tx, ty, _)) = best_target {
+                let crit_hash = ((self.tick.wrapping_mul(6364136223846793005)
+                    ^ (tower.id as u64).wrapping_mul(1442695040888963407)
+                    ^ (tid as u64))
+                    >> 16)
+                    % 1000;
+                if crit_chance > 0.0 && (crit_hash as f32 / 1000.0) < crit_chance {
+                    eff_damage *= 1.75;
+                }
                 tower.angle = (ty - tower.y).atan2(tx - tower.x);
                 let overdrive = self.players[tower.owner.index()].overdrive_timer > 0.0;
                 tower.cooldown = if overdrive {
@@ -1660,7 +3095,7 @@ impl GameSim {
                     let mut cur_y = ty;
                     let mut bounce_dmg = eff_damage * 0.80;
                     let jump_r_sq = 1.95 * 1.95;
-                    for _ in 1..(stats.chain_targets.max(1) as usize) {
+                    for _ in 1..((stats.chain_targets as usize + extra_bounces).max(1)) {
                         let next = self
                             .units
                             .iter()
@@ -1717,7 +3152,7 @@ impl GameSim {
                         last_ty: ty,
                         speed,
                         damage: eff_damage,
-                        splash_radius: stats.splash_radius,
+                        splash_radius: stats.splash_radius * splash_mult,
                         slow_factor: stats.slow_factor,
                         slow_duration: stats.slow_duration * cryo_dur_bonus,
                         armor_pierce: stats.armor_pierce,
@@ -1903,7 +3338,13 @@ impl GameSim {
         if armor_shred > self.units[pos].armor_shred {
             self.units[pos].armor_shred = armor_shred.clamp(0.0, 0.50);
         }
-        let eff_armor = self.units[pos].armor * (1.0 - self.units[pos].armor_shred).clamp(0.5, 1.0);
+        let (pierce_pct, bounty_mult) = self
+            .players
+            .get(owner.index())
+            .map_or((0.0, 1.0), |p| (p.armor_pierce_pct(), p.bounty_mult()));
+        let eff_armor = self.units[pos].armor
+            * (1.0 - self.units[pos].armor_shred).clamp(0.5, 1.0)
+            * (1.0 - pierce_pct);
         let eff_dmg = if armor_pierce {
             raw_damage
         } else {
@@ -1927,7 +3368,8 @@ impl GameSim {
 
         if self.units[pos].hp <= 0.0 {
             let dead = self.units.remove(pos);
-            self.players[owner.index()].gold += dead.kill_reward;
+            let reward = ((dead.kill_reward as f32) * bounty_mult).round() as i32;
+            self.players[owner.index()].gold += reward;
             self.players[owner.index()].enemies_killed += 1;
             if let Some(tid) = tower_id {
                 if let Some(t) = self.towers.iter_mut().find(|t| t.id == tid) {
@@ -1938,7 +3380,7 @@ impl GameSim {
                 arena: owner,
                 x: dead.x,
                 y: dead.y - 0.25,
-                text: format!("+{}", dead.kill_reward),
+                text: format!("+{}", reward),
                 kind: FloatingKind::Gold,
                 ttl: 0.7,
             });
@@ -1960,21 +3402,64 @@ impl GameSim {
 
     fn check_winner(&mut self) {
         if self.config.mode == GameMode::TugOfWar {
-            let left_hp = self.players.iter().find(|p| p.id.tug_side() == 0).map_or(0, |p| p.hp);
-            let right_hp = self.players.iter().find(|p| p.id.tug_side() == 1).map_or(0, |p| p.hp);
+            let left_hp = self
+                .players
+                .iter()
+                .filter(|p| p.id.tug_side() == 0 && !p.eliminated)
+                .map(|p| p.hp)
+                .max()
+                .unwrap_or(0);
+            let right_hp = self
+                .players
+                .iter()
+                .filter(|p| p.id.tug_side() == 1 && !p.eliminated)
+                .map(|p| p.hp)
+                .max()
+                .unwrap_or(0);
             if left_hp <= 0 || right_hp <= 0 {
                 for p in &mut self.players {
                     if p.hp <= 0 {
                         p.eliminated = true;
                     }
                 }
+                self.sync_paused_by();
                 if left_hp <= 0 && right_hp <= 0 {
                     self.winner = Some(PlayerId::P1);
                 } else if left_hp <= 0 {
-                    self.winner = Some(PlayerId::P2);
+                    self.winner = self
+                        .players
+                        .iter()
+                        .find(|p| p.id.tug_side() == 1 && !p.eliminated)
+                        .map(|p| p.id)
+                        .or(Some(PlayerId::P2));
                 } else {
-                    self.winner = Some(PlayerId::P1);
+                    self.winner = self
+                        .players
+                        .iter()
+                        .find(|p| p.id.tug_side() == 0 && !p.eliminated)
+                        .map(|p| p.id)
+                        .or(Some(PlayerId::P1));
                 }
+            }
+            return;
+        }
+
+        if self.config.mode == GameMode::CoopVsAi {
+            let shared_hp = self.players.first().map_or(0, |p| p.hp);
+            if shared_hp <= 0 {
+                for p in &mut self.players {
+                    p.hp = 0;
+                    p.eliminated = true;
+                }
+                self.sync_paused_by();
+                // Convention: winner = Some(P1) with all players eliminated => Shared Co-op Defeat
+                self.winner = Some(PlayerId::P1);
+            } else if self.wave >= GameMode::COOP_MAX_WAVES
+                && self.units.is_empty()
+                && self.pending_spawns.is_empty()
+            {
+                // Survived all 20 Co-op waves => Shared Co-op Victory!
+                self.winner = Some(PlayerId::P1);
             }
             return;
         }
@@ -1992,6 +3477,7 @@ impl GameSim {
                 .retain(|u| !newly_eliminated.contains(&u.target_player));
             self.pending_spawns
                 .retain(|sp| !newly_eliminated.contains(&sp.target_player));
+            self.sync_paused_by();
         }
 
         let alive: Vec<PlayerId> = self
@@ -2020,6 +3506,7 @@ impl GameSim {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::map::{bot_candidate_spots, check_free_placement, check_free_placement_with_farms};
     use crate::model::MapLayout;
     use crate::theme::VisualTheme;
 
@@ -2028,9 +3515,11 @@ mod tests {
             mode,
             theme: VisualTheme::SciFi,
             layout: MapLayout::Snake,
+            biome: crate::model::BiomeKind::Plains,
             player_names: vec!["P1".to_string(), "P2".to_string()],
             starting_gold: 300,
             starting_hp: 20,
+            player_skins: Vec::new(),
         }
     }
 
@@ -2177,9 +3666,11 @@ mod tests {
     }
 
     #[test]
-    fn test_pvp_send_increases_income_and_spawns_on_opponent() {
+    fn test_pvp_send_spawns_on_opponent_without_income_exploit() {
         let mut sim = GameSim::new(mk_cfg(GameMode::PvpSend));
         let start_inc = sim.players[0].income;
+        let start_gold = sim.players[0].gold;
+        let cost = UnitKind::Swarm.dynamic_send_cost(1);
         assert!(sim
             .apply_action(
                 PlayerId::P1,
@@ -2190,17 +3681,29 @@ mod tests {
                 }
             )
             .is_ok());
-        assert_eq!(sim.players[0].income, start_inc + UnitKind::Swarm.income_bonus());
+        assert_eq!(
+            sim.players[0].income, start_inc,
+            "Sending enemies must NEVER increase passive income"
+        );
+        assert_eq!(sim.players[0].gold, start_gold - cost);
+        assert_eq!(sim.players[0].units_sent, 3);
 
         for _ in 0..60 {
             sim.step(1.0 / 60.0);
         }
-        let p2_attackers = sim
+        let p2_attackers: Vec<&EnemyUnit> = sim
             .units
             .iter()
             .filter(|u| u.target_player == PlayerId::P2)
-            .count();
-        assert_eq!(p2_attackers, 3);
+            .collect();
+        assert_eq!(p2_attackers.len(), 3);
+        let total_bounty: i32 = p2_attackers.iter().map(|u| u.kill_reward).sum();
+        assert!(
+            total_bounty < cost / 2,
+            "Kill bounty on sent units ({}) must stay strictly below send cost ({}) to prevent feeding",
+            total_bounty,
+            cost
+        );
     }
 
     #[test]
@@ -2305,9 +3808,10 @@ mod tests {
             )
             .is_ok());
 
-        // Pause freezes time and blocks actions until resumed
-        sim.toggle_pause("P1");
+        // Pause freezes time and blocks actions until resumed by owner
+        sim.toggle_pause_for(PlayerId::P1).unwrap();
         assert_eq!(sim.paused_by.as_deref(), Some("P1"));
+        assert_eq!(sim.paused_players, vec![PlayerId::P1]);
         let t_before = sim.elapsed;
         sim.step(0.5);
         assert_eq!(sim.elapsed, t_before);
@@ -2321,10 +3825,44 @@ mod tests {
                 }
             )
             .is_err());
-        sim.toggle_pause("P1");
+        // P2 cannot resume P1's pause
+        assert!(sim.set_pause_for(PlayerId::P2, false).is_err());
+        assert!(sim.is_paused());
+        sim.toggle_pause_for(PlayerId::P1).unwrap();
         assert!(sim.paused_by.is_none());
         sim.step(0.5);
         assert!(sim.elapsed > t_before);
+    }
+
+    #[test]
+    fn test_multiplayer_pause_ownership_and_disconnect() {
+        let mut sim = GameSim::new(mk_cfg(GameMode::PvpSend));
+        sim.set_pause_for(PlayerId::P1, true).unwrap();
+        assert!(sim.set_pause_for(PlayerId::P2, false).is_err());
+        assert_eq!(sim.paused_players, vec![PlayerId::P1]);
+
+        // Both pause -> each manages only their own pause lock
+        sim.set_pause_for(PlayerId::P2, true).unwrap();
+        assert_eq!(sim.paused_players, vec![PlayerId::P1, PlayerId::P2]);
+        assert_eq!(sim.paused_by.as_deref(), Some("P1, P2"));
+
+        // P1 unpauses -> stays paused on P2!
+        sim.toggle_pause_for(PlayerId::P1).unwrap();
+        assert!(sim.is_paused());
+        assert_eq!(sim.paused_players, vec![PlayerId::P2]);
+        assert_eq!(sim.paused_by.as_deref(), Some("P2"));
+
+        // Sim remains frozen while P2 keeps pause
+        let t = sim.elapsed;
+        sim.step(0.5);
+        assert_eq!(sim.elapsed, t);
+
+        // If P2 disconnects/eliminates, clear_pause_for releases P2's lock
+        sim.clear_pause_for(PlayerId::P2);
+        assert!(!sim.is_paused());
+        assert!(sim.paused_by.is_none());
+        sim.step(0.5);
+        assert!(sim.elapsed > t);
     }
 
     #[test]
@@ -2333,9 +3871,11 @@ mod tests {
             mode: GameMode::PvpSend,
             theme: VisualTheme::SciFi,
             layout: MapLayout::Snake,
+            biome: crate::model::BiomeKind::Plains,
             player_names: (1..=10).map(|i| format!("Игрок {}", i)).collect(),
             starting_gold: 300,
             starting_hp: 20,
+            player_skins: Vec::new(),
         };
         let mut sim = GameSim::new(cfg.clone());
         assert_eq!(sim.players.len(), 10);
@@ -2422,9 +3962,11 @@ mod tests {
             mode: GameMode::PvpSend,
             theme: VisualTheme::SciFi,
             layout: MapLayout::Snake,
+            biome: crate::model::BiomeKind::Plains,
             player_names: vec!["P1".to_string(), "P2".to_string()],
             starting_gold: 600,
             starting_hp: 20,
+            player_skins: Vec::new(),
         });
         // Cannot use TowerOverdrive without towers
         assert!(sim
@@ -2471,12 +4013,14 @@ mod tests {
             mode: GameMode::ChaosRandom,
             theme: VisualTheme::SciFi,
             layout: MapLayout::Snake,
+            biome: crate::model::BiomeKind::Plains,
             player_names: vec!["P1".to_string(), "P2".to_string(), "P3".to_string()],
             starting_gold: 160,
             starting_hp: 20,
+            player_skins: Vec::new(),
         });
-        assert!(sim.players[0].gold >= 200);
-        assert_eq!(sim.players[0].income, 22);
+        assert!(sim.players[0].gold >= 220);
+        assert_eq!(sim.players[0].income, 30);
 
         let gold_before = sim.players[0].gold;
         sim.apply_action(
@@ -2556,17 +4100,19 @@ mod tests {
             mode: GameMode::RaceSurvival,
             theme: VisualTheme::Fantasy,
             layout: MapLayout::Spiral,
+            biome: crate::model::BiomeKind::Plains,
             player_names: vec!["P1".to_string(), "P2".to_string()],
             starting_gold: 500,
             starting_hp: 20,
+            player_skins: Vec::new(),
         });
         assert_eq!(sim.snapshot().layout, MapLayout::Spiral);
 
-        // UpgradeEconomy increases income by +5
+        // UpgradeEconomy increases income by +ECON_UPGRADE_GAIN
         let inc0 = sim.players[0].income;
         sim.apply_action(PlayerId::P1, PlayerAction::UpgradeEconomy)
             .unwrap();
-        assert_eq!(sim.players[0].income, inc0 + 5);
+        assert_eq!(sim.players[0].income, inc0 + ECON_UPGRADE_GAIN);
         assert_eq!(sim.players[0].econ_level, 1);
 
         // RepairBase grants +2 HP (including shield up to max_hp + 5) and triggers cooldown
@@ -2601,9 +4147,11 @@ mod tests {
             mode: GameMode::PvpSend,
             theme: VisualTheme::SciFi,
             layout: MapLayout::Snake,
+            biome: crate::model::BiomeKind::Plains,
             player_names: vec!["P1".to_string(), "P2".to_string()],
             starting_gold: 4000,
             starting_hp: 20,
+            player_skins: Vec::new(),
         });
         // Non-linear branching check: cannot skip to Ballistics (4) or Doctrine (6) before Cryo (1)
         assert!(sim.apply_action(PlayerId::P1, PlayerAction::UnlockTech(4)).is_err());
@@ -2663,5 +4211,475 @@ mod tests {
             sim.step(1.0 / 60.0);
         }
         assert!(sim.players[0].total_damage_dealt > 0);
+    }
+
+    #[test]
+    fn test_farm_building_levels_income_and_placement() {
+        let mut sim = GameSim::new(mk_cfg(GameMode::PvpSend));
+        sim.players[0].gold = 10_000;
+        assert_eq!(Farm::build_cost(), 200);
+        assert_eq!(Farm::upgrade_cost(1), Some(500));
+        assert_eq!(Farm::upgrade_cost(2), Some(750));
+        assert_eq!(Farm::upgrade_cost(3), Some(1250));
+        assert_eq!(Farm::upgrade_cost(4), Some(2000));
+        assert_eq!(Farm::upgrade_cost(5), None);
+        assert_eq!(Farm::base_income(1), 100);
+
+        // Build Farm at valid non-road spot (3.5, 3.5)
+        let g0 = sim.players[0].gold;
+        sim.apply_action(PlayerId::P1, PlayerAction::BuildFarm { x: 3.5, y: 3.5 }).unwrap();
+        assert_eq!(sim.players[0].gold, g0 - 200);
+        assert_eq!(sim.farms.len(), 1);
+        let fid = sim.farms[0].id;
+
+        // Tower cannot overlap Farm, nor another Farm overlap Farm
+        assert!(sim
+            .apply_action(PlayerId::P1, PlayerAction::BuildTower { x: 3.6, y: 3.6, kind: TowerKind::Rapid })
+            .is_err());
+        assert!(sim
+            .apply_action(PlayerId::P1, PlayerAction::BuildFarm { x: 3.7, y: 3.5 })
+            .is_err());
+
+        // Step 12s -> Lv I Farm harvests exactly +100 gold!
+        sim.income_timer = 99.0; // isolate Farm payout cleanly from Citadel passive tick
+        sim.wave_timer = 99.0;
+        let g_before_harvest = sim.players[0].gold;
+        for _ in 0..(12 * 60 + 2) {
+            sim.step(1.0 / 60.0);
+        }
+        assert_eq!(sim.players[0].gold, g_before_harvest + 100);
+        assert_eq!(sim.farms[0].total_generated, 100);
+
+        // Upgrade Lv I -> II -> III -> IV -> V with exact spec costs
+        for (expected_lv, expected_cost) in [(2, 500), (3, 750), (4, 1250), (5, 2000)] {
+            let gb = sim.players[0].gold;
+            sim.apply_action(PlayerId::P1, PlayerAction::UpgradeFarm { farm_id: fid }).unwrap();
+            assert_eq!(sim.players[0].gold, gb - expected_cost);
+            assert_eq!(sim.farms[0].level, expected_lv);
+        }
+        assert!(sim.apply_action(PlayerId::P1, PlayerAction::UpgradeFarm { farm_id: fid }).is_err());
+
+        // Cap enforcement at MAX_FARMS_PER_PLAYER = 6
+        let candidates = bot_candidate_spots(GameMode::PvpSend, MapLayout::Snake, PlayerId::P1);
+        let mut built = 1;
+        let mut extra_unused = None;
+        for (fx, fy) in candidates {
+            if built < MAX_FARMS_PER_PLAYER {
+                if sim.apply_action(PlayerId::P1, PlayerAction::BuildFarm { x: fx, y: fy }).is_ok() {
+                    built += 1;
+                }
+            } else if check_free_placement_with_farms(
+                GameMode::PvpSend,
+                MapLayout::Snake,
+                PlayerId::P1,
+                fx,
+                fy,
+                &sim.towers,
+                &sim.farms,
+            )
+            .is_ok()
+            {
+                extra_unused = Some((fx, fy));
+                break;
+            }
+        }
+        assert_eq!(sim.farms.len(), MAX_FARMS_PER_PLAYER);
+        let (ex, ey) = extra_unused.expect("should find 7th valid spot to verify Farm cap");
+        assert!(sim.apply_action(PlayerId::P1, PlayerAction::BuildFarm { x: ex, y: ey }).is_err());
+
+        // Sell frees Farm slot & refunds 70% of total invested (4700 * 70% = 3290)
+        let gs = sim.players[0].gold;
+        sim.apply_action(PlayerId::P1, PlayerAction::SellFarm { farm_id: fid }).unwrap();
+        assert_eq!(sim.farms.len(), MAX_FARMS_PER_PLAYER - 1);
+        assert_eq!(sim.players[0].gold, gs + (4700 * 70) / 100);
+    }
+
+    #[test]
+    fn test_triumvirate_strictly_3_independent_players_and_symmetric_routes() {
+        let mut cfg = mk_cfg(GameMode::Triumvirate);
+        cfg.player_names = vec![
+            "P1".to_string(),
+            "P2".to_string(),
+            "P3".to_string(),
+            "Extra4".to_string(),
+        ];
+        let mut sim = GameSim::new(cfg);
+        assert_eq!(sim.players.len(), 3, "Triumvirate must strictly clamp to 3 players");
+
+        // Equal starting resources and equal lane route distances
+        assert_eq!(sim.players[0].gold, sim.players[1].gold);
+        assert_eq!(sim.players[1].gold, sim.players[2].gold);
+        let l1 = path_total_length(&dual_waypoints(sim.config.layout, PlayerId::P1));
+        let l2 = path_total_length(&dual_waypoints(sim.config.layout, PlayerId::P2));
+        let l3 = path_total_length(&dual_waypoints(sim.config.layout, PlayerId::P1));
+        assert!((l1 - l2).abs() < 0.01 && (l2 - l3).abs() < 0.01);
+
+        // P1 can send explicitly to P3 or P2 independently
+        sim.apply_action(
+            PlayerId::P1,
+            PlayerAction::SendUnit {
+                kind: UnitKind::Scout,
+                target: Some(PlayerId(2)),
+                lane: 0,
+            },
+        )
+        .unwrap();
+        for _ in 0..30 {
+            sim.step(1.0 / 60.0);
+        }
+        assert_eq!(sim.units.iter().filter(|u| u.target_player == PlayerId(2)).count(), 1);
+
+        // Last survivor wins
+        sim.players[1].hp = 0;
+        sim.step(1.0 / 60.0);
+        assert!(sim.winner.is_none());
+        sim.players[2].hp = 0;
+        sim.step(1.0 / 60.0);
+        assert_eq!(sim.winner, Some(PlayerId::P1));
+    }
+
+    #[test]
+    fn test_coop_dynamic_maps_scaling_and_gold_transfer() {
+        use crate::map::coop_dimensions;
+
+        assert_eq!(coop_dimensions(2), (16, 10));
+        assert_eq!(coop_dimensions(3), (18, 13));
+        assert_eq!(coop_dimensions(4), (20, 16));
+        assert_eq!(coop_dimensions(5), (22, 19));
+
+        // 5-player Co-op expands to 22x19 with 5 distinct AI assault lanes
+        let mut cfg = mk_cfg(GameMode::CoopVsAi);
+        cfg.player_names = (1..=5).map(|i| format!("Союзник {}", i)).collect();
+        let mut sim5 = GameSim::new(cfg);
+        assert_eq!(sim5.players.len(), 5);
+        assert_eq!(coop_lane_count(sim5.players.len()), 5);
+
+        // Teammates can share gold (TransferGold)
+        let g1_before = sim5.players[0].gold;
+        let g2_before = sim5.players[1].gold;
+        sim5.apply_action(
+            PlayerId::P1,
+            PlayerAction::TransferGold {
+                target: PlayerId::P2,
+                amount: 50,
+            },
+        )
+        .unwrap();
+        assert_eq!(sim5.players[0].gold, g1_before - 50);
+        assert_eq!(sim5.players[1].gold, g2_before + 50);
+
+        // Cannot send hostile mobs against allies in Co-op
+        assert!(sim5
+            .apply_action(
+                PlayerId::P1,
+                PlayerAction::SendUnit {
+                    kind: UnitKind::Scout,
+                    target: Some(PlayerId::P2),
+                    lane: 0
+                }
+            )
+            .is_err());
+
+        // Trigger wave 1 -> spawns simultaneously across all 5 dynamic lanes!
+        sim5.trigger_next_wave();
+        for _ in 0..240 {
+            sim5.step(1.0 / 60.0);
+        }
+        let active_lanes: std::collections::HashSet<u8> = sim5.units.iter().map(|u| u.lane).collect();
+        assert_eq!(active_lanes.len(), 5, "All 5 dynamic AI lanes should actively spawn units");
+
+        // Verify wave 20 victory condition when cleared
+        sim5.wave = GameMode::COOP_MAX_WAVES;
+        sim5.units.clear();
+        sim5.pending_spawns.clear();
+        sim5.step(1.0 / 60.0);
+        assert_eq!(sim5.winner, Some(PlayerId::P1));
+        assert!(!sim5.players[0].eliminated);
+    }
+
+    #[test]
+    fn test_ten_branch_tech_tree_timers_prereqs_and_effects() {
+        let mut sim = GameSim::new(mk_cfg(GameMode::PvpSend));
+        sim.players[0].gold = 8000;
+
+        // 1. Prerequisite guards: cannot start Robotics or Special or Engineering before prereqs
+        assert!(sim
+            .apply_action(PlayerId::P1, PlayerAction::StartTechBranch(TechBranch::Engineering))
+            .is_err());
+        assert!(sim
+            .apply_action(PlayerId::P1, PlayerAction::StartTechBranch(TechBranch::Robotics))
+            .is_err());
+        assert!(sim
+            .apply_action(PlayerId::P1, PlayerAction::StartTechBranch(TechBranch::Special))
+            .is_err());
+
+        // Helper: start a branch and tick game simulation until timer completes
+        let finish_branch = |sim: &mut GameSim, branch: TechBranch| {
+            sim.apply_action(PlayerId::P1, PlayerAction::StartTechBranch(branch))
+                .expect("branch should start");
+            assert!(sim.players[0].active_tech.is_some());
+            // Cannot queue second tech concurrently while study timer runs
+            assert!(sim
+                .apply_action(PlayerId::P1, PlayerAction::StartTechBranch(TechBranch::Military))
+                .is_err());
+            let mut guard = 0;
+            while sim.players[0].active_tech.is_some() {
+                sim.step(0.25);
+                guard += 1;
+                assert!(guard < 200, "tech timer must finish");
+            }
+        };
+
+        // 2. Research core roots & verify real effects
+        let base_hp = sim.players[0].max_hp;
+        finish_branch(&mut sim, TechBranch::Defense);
+        assert_eq!(sim.players[0].branch_level(TechBranch::Defense), 1);
+        assert!(sim.players[0].max_hp > base_hp, "Defense must expand Citadel MaxHP");
+        assert!(
+            sim.players[0].is_tower_unlocked(TowerKind::Slow),
+            "Defense Lv.1 must unlock Slow tower [2]"
+        );
+
+        let inc_before = sim.players[0].income;
+        finish_branch(&mut sim, TechBranch::Economy);
+        assert!(sim.players[0].income > inc_before, "Economy must raise passive income");
+        assert!(sim.players[0].effective_farm_income(1) > Farm::base_income(1));
+
+        let sent_mult_before = sim.players[0].sent_hp_mult();
+        finish_branch(&mut sim, TechBranch::Military);
+        assert!(sim.players[0].sent_hp_mult() > sent_mult_before);
+
+        // 3. Engineering -> unlocks tower discount + sell refund > 70% + Recon prereq
+        finish_branch(&mut sim, TechBranch::Engineering);
+        assert!(sim.players[0].sell_refund_pct() > 70);
+        assert!(sim.players[0].effective_tower_cost(100) < 100);
+
+        // Energy (Lv1 + Lv2) -> unlocks Splash [3] & Tesla [4] & shorter CDs
+        finish_branch(&mut sim, TechBranch::Energy);
+        assert!(sim.players[0].is_tower_unlocked(TowerKind::Splash));
+        finish_branch(&mut sim, TechBranch::Energy);
+        assert!(sim.players[0].is_tower_unlocked(TowerKind::Tesla));
+        assert!(sim.players[0].effective_cd_mult(GameMode::PvpSend) < 1.0);
+
+        // Artillery -> Sniper [5], crit & larger splash
+        finish_branch(&mut sim, TechBranch::Artillery);
+        assert!(sim.players[0].is_tower_unlocked(TowerKind::Sniper));
+        assert!(sim.players[0].crit_chance() > 0.0);
+        assert!(sim.players[0].splash_radius_mult() > 1.0);
+
+        // Recon -> bounty + armor pierce
+        finish_branch(&mut sim, TechBranch::Recon);
+        assert!(sim.players[0].bounty_mult() > 1.0);
+        assert!(sim.players[0].armor_pierce_pct() > 0.0);
+
+        // Robotics (prereqs Energy + Engineering) -> Venom [6] + Drone + faster study timer
+        finish_branch(&mut sim, TechBranch::Robotics);
+        assert!(sim.players[0].is_tower_unlocked(TowerKind::Venom));
+        assert_eq!(sim.players[0].max_tower_level(), 5);
+
+        // Aviation (prereqs Artillery + Recon) -> Airstrike + Orbital Strike boost
+        finish_branch(&mut sim, TechBranch::Aviation);
+        assert!(sim.players[0].aviation_strike_mult() > 1.0);
+
+        // Special (prereqs Robotics + Aviation) -> Overcharge pulse + Global DPS & Income
+        finish_branch(&mut sim, TechBranch::Special);
+        assert!(sim.players[0].branch_level(TechBranch::Special) >= 1);
+
+        // 4. Verify live Robotics Drone & Aviation Airstrike deal actual damage to incoming enemies
+        sim.apply_action(
+            PlayerId::P2,
+            PlayerAction::SendUnit {
+                kind: UnitKind::Boss,
+                target: Some(PlayerId::P1),
+                lane: 0,
+            },
+        )
+        .unwrap();
+        let dmg_before = sim.players[0].total_damage_dealt;
+        for _ in 0..900 {
+            sim.step(1.0 / 60.0);
+        }
+        assert!(
+            sim.players[0].total_damage_dealt > dmg_before,
+            "Robotics drone & Aviation airstrikes must deal real damage even with zero towers"
+        );
+    }
+
+    #[test]
+    fn test_superweapon_requires_1m_gold_penalty_and_impact() {
+        use crate::model::SUPERWEAPON_UNLOCK_GOLD;
+        let mut sim = GameSim::new(mk_cfg(GameMode::PvpSend));
+        // Strictly blocked below 1,000,000 gold!
+        sim.players[0].gold = SUPERWEAPON_UNLOCK_GOLD - 1;
+        assert!(!sim.players[0].superweapon_unlocked());
+        assert!(sim
+            .apply_action(
+                PlayerId::P1,
+                PlayerAction::LaunchSuperweapon { target: Some(PlayerId::P2) }
+            )
+            .is_err());
+
+        // Put units on P2's field & track P2 citadel HP before hitting 1,000,000 gold
+        sim.players[0].gold = SUPERWEAPON_UNLOCK_GOLD;
+        assert!(sim.players[0].superweapon_unlocked());
+        let mult_normal = sim.players[0].passive_income_mult();
+
+        sim.apply_action(
+            PlayerId::P1,
+            PlayerAction::SendUnit {
+                kind: UnitKind::Boss,
+                target: Some(PlayerId::P2),
+                lane: 0,
+            },
+        )
+        .unwrap();
+        sim.players[0].gold = SUPERWEAPON_UNLOCK_GOLD;
+        sim.step(0.35);
+        let p2_hp_before = sim.players[1].hp;
+
+        sim.apply_action(
+            PlayerId::P1,
+            PlayerAction::LaunchSuperweapon { target: Some(PlayerId::P2) },
+        )
+        .unwrap();
+
+        // Heavy reserve drain (800,000), cooldown (90s), economic penalty (-60%), global warning windup
+        assert_eq!(sim.players[0].gold, SUPERWEAPON_UNLOCK_GOLD - SUPERWEAPON_LAUNCH_COST);
+        assert!(sim.players[0].superweapon_cd > 85.0);
+        assert!(sim.players[0].econ_penalty_timer > 30.0);
+        assert!(
+            sim.players[0].passive_income_mult() < mult_normal * 0.5,
+            "Post-launch penalty must sharply curb income"
+        );
+        assert_eq!(sim.active_superweapons.len(), 1);
+
+        // Advance simulation through the 4.0s global warning windup until detonation
+        for _ in 0..300 {
+            sim.step(1.0 / 60.0);
+        }
+        assert!(sim.active_superweapons.is_empty());
+        assert!(
+            sim.players[1].hp < p2_hp_before,
+            "Superweapon detonation must severely damage target Citadel"
+        );
+        assert!(sim.effects.iter().any(|e| matches!(e.kind, EffectKind::SuperweaponImpact { .. })));
+    }
+
+    #[test]
+    fn test_sandbox_isolation_tools_and_scenario_roundtrip() {
+        // 1. Non-Sandbox modes strictly reject Sandbox commands
+        let mut pvp = GameSim::new(mk_cfg(GameMode::PvpSend));
+        assert!(pvp
+            .apply_action(PlayerId::P1, PlayerAction::Sandbox(SandboxCmd::UnlockAllTech))
+            .is_err());
+
+        // 2. Sandbox starts isolated (1 player, infinite gold, free instant tech/build)
+        let mut sb_sim = GameSim::new(mk_cfg(GameMode::Sandbox));
+        assert_eq!(sb_sim.players.len(), 1);
+        assert_eq!(sb_sim.players[0].gold, 9_999_999);
+
+        // Build tower for 0 gold and upgrade immediately to Lv 5
+        let ok_spot = (5.0_f32, 3.8_f32);
+        sb_sim
+            .apply_action(
+                PlayerId::P1,
+                PlayerAction::BuildTower {
+                    x: ok_spot.0,
+                    y: ok_spot.1,
+                    kind: TowerKind::Venom,
+                },
+            )
+            .expect("sandbox free instant build");
+        assert_eq!(sb_sim.towers.len(), 1);
+        for _ in 0..4 {
+            sb_sim
+                .apply_action(
+                    PlayerId::P1,
+                    PlayerAction::UpgradeTower {
+                        tower_id: sb_sim.towers[0].id,
+                    },
+                )
+                .unwrap();
+        }
+        assert_eq!(sb_sim.towers[0].level, TowerKind::MAX_LEVEL);
+
+        // Obstacle placement blocks tower build on occupied cell
+        sb_sim
+            .apply_action(
+                PlayerId::P1,
+                PlayerAction::Sandbox(SandboxCmd::PaintTile {
+                    x: 8.5,
+                    y: 3.5,
+                    kind: SandboxTileProp::Obstacle,
+                }),
+            )
+            .unwrap();
+        assert!(sb_sim
+            .apply_action(
+                PlayerId::P1,
+                PlayerAction::BuildTower {
+                    x: 8.5,
+                    y: 3.5,
+                    kind: TowerKind::Rapid,
+                }
+            )
+            .is_err());
+
+        // Grid resize, epoch hot-swap, biome hot-swap, bot toggle, custom waypoints, extra portal, spawn unit
+        sb_sim
+            .apply_action(
+                PlayerId::P1,
+                PlayerAction::Sandbox(SandboxCmd::ResizeGrid { cols: 18, rows: 14 }),
+            )
+            .unwrap();
+        assert_eq!(sb_sim.sandbox.as_ref().unwrap().cols, 18);
+        sb_sim
+            .apply_action(
+                PlayerId::P1,
+                PlayerAction::Sandbox(SandboxCmd::SetTheme(VisualTheme::Fantasy)),
+            )
+            .unwrap();
+        assert_eq!(sb_sim.config.theme, VisualTheme::Fantasy);
+        sb_sim
+            .apply_action(
+                PlayerId::P1,
+                PlayerAction::Sandbox(SandboxCmd::SetBot {
+                    enabled: true,
+                    difficulty: crate::model::BotDifficulty::Hard,
+                }),
+            )
+            .unwrap();
+        assert_eq!(sb_sim.players.len(), 2);
+        sb_sim
+            .apply_action(
+                PlayerId::P1,
+                PlayerAction::Sandbox(SandboxCmd::SpawnUnitAt {
+                    kind: UnitKind::Boss,
+                    x: 4.0,
+                    y: 2.0,
+                    target: PlayerId::P1,
+                }),
+            )
+            .unwrap();
+        assert_eq!(sb_sim.units.len(), 1);
+
+        // Scenario JSON serialization roundtrip
+        let sc = crate::model::SandboxScenario {
+            name: "test_bench".to_string(),
+            theme: sb_sim.config.theme,
+            biome: sb_sim.config.biome,
+            layout: sb_sim.config.layout,
+            sandbox: sb_sim.sandbox.clone().unwrap(),
+            towers: sb_sim.towers.clone(),
+            farms: sb_sim.farms.clone(),
+        };
+        let raw = serde_json::to_string(&sc).unwrap();
+        let parsed: crate::model::SandboxScenario = serde_json::from_str(&raw).unwrap();
+        let mut sb2 = GameSim::new(mk_cfg(GameMode::Sandbox));
+        sb2.apply_action(PlayerId::P1, PlayerAction::Sandbox(SandboxCmd::LoadScenario(parsed)))
+            .unwrap();
+        assert_eq!(sb2.sandbox.as_ref().unwrap().cols, 18);
+        assert_eq!(sb2.towers.len(), 1);
+        assert_eq!(sb2.towers[0].level, TowerKind::MAX_LEVEL);
     }
 }

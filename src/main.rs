@@ -12,6 +12,9 @@ mod render;
 mod sim;
 mod theme;
 mod ui_kit;
+mod ui_research;
+mod ui_sandbox;
+mod ui_shop;
 
 use app::BastionApp;
 use eframe::egui::Vec2;

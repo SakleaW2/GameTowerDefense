@@ -5,6 +5,8 @@ use crate::theme::VisualTheme;
 
 pub const MAX_PLAYERS: usize = 10;
 pub const MAX_TOWERS_PER_PLAYER: usize = 20;
+pub const MAX_FARMS_PER_PLAYER: usize = 6;
+pub const FARM_INCOME_INTERVAL: f32 = 12.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PlayerId(pub u8);
@@ -44,15 +46,36 @@ pub enum GameMode {
     RaceSurvival,
     TugOfWar,
     ChaosRandom,
+    Triumvirate,
+    CoopVsAi,
+    Sandbox,
 }
 
 impl GameMode {
-    pub const ALL: [GameMode; 4] = [
+    pub const ALL: [GameMode; 6] = [
         GameMode::PvpSend,
         GameMode::RaceSurvival,
         GameMode::TugOfWar,
         GameMode::ChaosRandom,
+        GameMode::Triumvirate,
+        GameMode::CoopVsAi,
     ];
+
+    pub const COOP_MAX_WAVES: u32 = 20;
+
+    pub fn allows_sending(self) -> bool {
+        !matches!(self, GameMode::RaceSurvival | GameMode::CoopVsAi | GameMode::Sandbox)
+    }
+
+    #[allow(dead_code)]
+    pub fn is_coop(self) -> bool {
+        matches!(self, GameMode::CoopVsAi)
+    }
+
+    #[allow(dead_code)]
+    pub fn is_sandbox(self) -> bool {
+        matches!(self, GameMode::Sandbox)
+    }
 
     #[allow(dead_code)]
     pub fn display_name(self) -> &'static str {
@@ -61,13 +84,16 @@ impl GameMode {
             GameMode::RaceSurvival => "Выживание наперегонки",
             GameMode::TugOfWar => "Встречный штурм (2 линии)",
             GameMode::ChaosRandom => "Хаос-Рулетка",
+            GameMode::Triumvirate => "Триумвират (1v1v1)",
+            GameMode::CoopVsAi => "Кооперация против ИИ",
+            GameMode::Sandbox => "Песочница (Полигон)",
         }
     }
 
     pub fn short_desc(self) -> &'static str {
         match self {
             GameMode::PvpSend => {
-                "Два поля рядом: строй башни и отправляй врагов сопернику, повышая свой доход!"
+                "Два поля рядом: развивай экономику, строй башни и отправляй отряды давления сопернику!"
             }
             GameMode::RaceSurvival => {
                 "Одинаковые нарастающие волны для всех игроков — победит лучшая защита!"
@@ -77,6 +103,15 @@ impl GameMode {
             }
             GameMode::ChaosRandom => {
                 "Случайные башни со скидкой (шанс сразу Ур.2–3!), безумные мутации волн и PvP-атаки до 10 игроков!"
+            }
+            GameMode::Triumvirate => {
+                "Ровно 3 независимых игрока (1v1v1) на полностью симметричных базах и маршрутах. Побеждает последний выживший!"
+            }
+            GameMode::CoopVsAi => {
+                "Команда из 2–5 союзников обороняет общую Цитадель на динамической карте (до 5 фронтов) против 20 волн ИИ!"
+            }
+            GameMode::Sandbox => {
+                "Автономный полигон: беск. золото, спавн любых юнитов, редактор сетки, препятствий и пути, 0.1×–10×."
             }
         }
     }
@@ -99,6 +134,162 @@ impl MapLayout {
             MapLayout::Snake => "S-Змейка (Классика)",
             MapLayout::Spiral => "Спираль (Обход)",
             MapLayout::Zigzag => "Острый Зигзаг",
+        }
+    }
+}
+
+/// 9 Distinct tactical biomes selectable independently or matched to epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum BiomeKind {
+    #[default]
+    Plains,
+    Forest,
+    Desert,
+    Snow,
+    Mountains,
+    Industrial,
+    RuinedCity,
+    Metropolis,
+    Islands,
+}
+
+impl BiomeKind {
+    pub const ALL: [BiomeKind; 9] = [
+        BiomeKind::Plains,
+        BiomeKind::Forest,
+        BiomeKind::Desert,
+        BiomeKind::Snow,
+        BiomeKind::Mountains,
+        BiomeKind::Industrial,
+        BiomeKind::RuinedCity,
+        BiomeKind::Metropolis,
+        BiomeKind::Islands,
+    ];
+
+    pub fn default_for_theme(theme: VisualTheme) -> Self {
+        match theme {
+            VisualTheme::Fantasy => BiomeKind::Forest,
+            VisualTheme::Military => BiomeKind::Industrial,
+            VisualTheme::SciFi => BiomeKind::Metropolis,
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            BiomeKind::Plains => "Равнины",
+            BiomeKind::Forest => "Леса",
+            BiomeKind::Desert => "Пустыни",
+            BiomeKind::Snow => "Заснеженные",
+            BiomeKind::Mountains => "Горные",
+            BiomeKind::Industrial => "Промзона",
+            BiomeKind::RuinedCity => "Разрушенный город",
+            BiomeKind::Metropolis => "Мегаполис 2077",
+            BiomeKind::Islands => "Острова",
+        }
+    }
+
+    pub fn ground_tint(self, _theme: VisualTheme) -> (u8, u8, u8) {
+        match self {
+            BiomeKind::Plains => (196, 232, 146),
+            BiomeKind::Forest => (148, 212, 134),
+            BiomeKind::Desert => (246, 214, 146),
+            BiomeKind::Snow => (232, 245, 255),
+            BiomeKind::Mountains => (176, 184, 194),
+            BiomeKind::Industrial => (182, 186, 172),
+            BiomeKind::RuinedCity => (166, 162, 158),
+            BiomeKind::Metropolis => (186, 210, 248),
+            BiomeKind::Islands => (168, 236, 188),
+        }
+    }
+
+    pub fn cliff_tint(self) -> (u8, u8, u8) {
+        match self {
+            BiomeKind::Plains | BiomeKind::Forest => (145, 165, 138),
+            BiomeKind::Desert => (212, 166, 108),
+            BiomeKind::Snow => (196, 218, 238),
+            BiomeKind::Mountains | BiomeKind::RuinedCity => (142, 148, 156),
+            BiomeKind::Industrial => (136, 142, 136),
+            BiomeKind::Metropolis => (138, 174, 218),
+            BiomeKind::Islands => (148, 178, 172),
+        }
+    }
+}
+
+/// Cosmetic collection tier exclusively for Epoch 2077 (SciFi).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum SkinCollection {
+    #[default]
+    Standard,
+    Silver,
+    Gold,
+}
+
+/// Purely cosmetic skin selection for Epoch 2077 (SciFi).
+/// Strictly zero combat, defense, or economic bonuses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum SkinId {
+    #[default]
+    Standard2077,
+    SilverChrome,
+    SilverValkyrie,
+    GoldImperial,
+    GoldSolaris,
+}
+
+impl SkinId {
+    #[allow(dead_code)]
+    pub const ALL: [SkinId; 5] = [
+        SkinId::Standard2077,
+        SkinId::SilverChrome,
+        SkinId::SilverValkyrie,
+        SkinId::GoldImperial,
+        SkinId::GoldSolaris,
+    ];
+
+    pub fn collection(self) -> SkinCollection {
+        match self {
+            SkinId::Standard2077 => SkinCollection::Standard,
+            SkinId::SilverChrome | SkinId::SilverValkyrie => SkinCollection::Silver,
+            SkinId::GoldImperial | SkinId::GoldSolaris => SkinCollection::Gold,
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            SkinId::Standard2077 => "Стандарт 2077",
+            SkinId::SilverChrome => "Серебряный легион",
+            SkinId::SilverValkyrie => "Платиновый призрак",
+            SkinId::GoldImperial => "Золотой суверен",
+            SkinId::GoldSolaris => "Имперский аурум",
+        }
+    }
+
+    pub fn collection_label(self) -> &'static str {
+        match self.collection() {
+            SkinCollection::Standard => "БАЗОВЫЙ КОМПЛЕКТ",
+            SkinCollection::Silver => "СЕРЕБРЯНАЯ КОЛЛЕКЦИЯ",
+            SkinCollection::Gold => "ЗОЛОТАЯ КОЛЛЕКЦИЯ",
+        }
+    }
+
+    pub fn short_desc(self) -> &'static str {
+        match self {
+            SkinId::Standard2077 => "Штатная сине-стальная окраска турелей, ферм и Цитадели эпохи 2077.",
+            SkinId::SilverChrome => "Холодный полированный хром и серебристые энергетические обводы корпусов.",
+            SkinId::SilverValkyrie => "Перламутровое зеркальное серебро с ледяным сиянием орбитального реактора.",
+            SkinId::GoldImperial => "Позолоченная парадная броня 24K с янтарными трассерами и солнечной короной.",
+            SkinId::GoldSolaris => "Тёмный сплав с имперским золотом, сияющей аурой Цитадели и яркими бликами.",
+        }
+    }
+
+    /// Cost as (gold, crystals). Pure cosmetic unlock only.
+    pub fn cost(self) -> (i32, i32) {
+        match self {
+            SkinId::Standard2077 => (0, 0),
+            SkinId::SilverChrome => (300, 0),
+            SkinId::SilverValkyrie => (0, 15),
+            SkinId::GoldImperial => (500, 20),
+            SkinId::GoldSolaris => (0, 45),
         }
     }
 }
@@ -141,8 +332,11 @@ pub struct SupplyDrop {
 }
 
 pub fn econ_upgrade_cost(econ_level: u32) -> i32 {
-    60 + (econ_level as i32) * 35
+    55 + (econ_level as i32) * 30
 }
+
+/// Passive income gained per Economy Upgrade [G] (+7 / 6 s).
+pub const ECON_UPGRADE_GAIN: i32 = 7;
 
 pub fn base_repair_cost(wave: u32) -> i32 {
     95 + (wave.min(40) as i32) * 3
@@ -276,6 +470,7 @@ pub fn research_speed_mult(research_tier: u8) -> f32 {
         + (if research_tier >= 6 { 0.18 } else { 0.0 })
 }
 
+#[allow(dead_code)]
 pub fn research_range_mult(research_tier: u8) -> f32 {
     1.0 + (if research_tier >= 4 { 0.10 } else { 0.0 })
         + (if research_tier >= 6 { 0.06 } else { 0.0 })
@@ -289,6 +484,349 @@ pub fn research_cd_mult(research_tier: u8, mode: GameMode) -> f32 {
     } else {
         base
     }
+}
+
+/// Expanded 10-branch Epoch Research Tree with multi-level nodes, prerequisites, and real study timers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TechBranch {
+    Economy = 0,
+    Defense = 1,
+    Military = 2,
+    Engineering = 3,
+    Energy = 4,
+    Artillery = 5,
+    Recon = 6,
+    Robotics = 7,
+    Aviation = 8,
+    Special = 9,
+}
+
+impl TechBranch {
+    pub const MAX_LEVEL: u8 = 3;
+    pub const ALL: [TechBranch; 10] = [
+        TechBranch::Economy,
+        TechBranch::Defense,
+        TechBranch::Military,
+        TechBranch::Engineering,
+        TechBranch::Energy,
+        TechBranch::Artillery,
+        TechBranch::Recon,
+        TechBranch::Robotics,
+        TechBranch::Aviation,
+        TechBranch::Special,
+    ];
+
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    pub const fn category_name(self) -> &'static str {
+        match self {
+            TechBranch::Economy => "Экономика",
+            TechBranch::Military => "Военные технологии",
+            TechBranch::Defense => "Оборона",
+            TechBranch::Artillery => "Артиллерия",
+            TechBranch::Aviation => "Авиация",
+            TechBranch::Energy => "Энергетика",
+            TechBranch::Engineering => "Инженерия",
+            TechBranch::Robotics => "Робототехника",
+            TechBranch::Recon => "Разведка",
+            TechBranch::Special => "Специальные технологии",
+        }
+    }
+
+    /// Logical DAG column (0..4) and row (0..3) in the visual tech tree.
+    pub const fn grid_pos(self) -> (u8, u8) {
+        match self {
+            TechBranch::Economy => (0, 0),
+            TechBranch::Defense => (0, 1),
+            TechBranch::Military => (0, 2),
+            TechBranch::Engineering => (1, 0),
+            TechBranch::Energy => (1, 1),
+            TechBranch::Artillery => (1, 2),
+            TechBranch::Recon => (2, 0),
+            TechBranch::Robotics => (2, 1),
+            TechBranch::Aviation => (2, 2),
+            TechBranch::Special => (3, 1),
+        }
+    }
+
+    pub const fn prereqs(self) -> &'static [TechBranch] {
+        match self {
+            TechBranch::Economy | TechBranch::Defense | TechBranch::Military => &[],
+            TechBranch::Engineering => &[TechBranch::Economy],
+            TechBranch::Energy => &[TechBranch::Defense],
+            TechBranch::Artillery => &[TechBranch::Military],
+            TechBranch::Recon => &[TechBranch::Engineering],
+            TechBranch::Robotics => &[TechBranch::Energy, TechBranch::Engineering],
+            TechBranch::Aviation => &[TechBranch::Artillery, TechBranch::Recon],
+            TechBranch::Special => &[TechBranch::Robotics, TechBranch::Aviation],
+        }
+    }
+
+    pub fn epoch_title(self, theme: VisualTheme) -> &'static str {
+        match (self, theme) {
+            (TechBranch::Economy, VisualTheme::Fantasy) => "Торговая гильдия",
+            (TechBranch::Economy, VisualTheme::Military) => "Военная экономика",
+            (TechBranch::Economy, VisualTheme::SciFi) => "Квантовый капитал",
+
+            (TechBranch::Defense, VisualTheme::Fantasy) => "Крепостной бастион",
+            (TechBranch::Defense, VisualTheme::Military) => "Эшелонированная броня",
+            (TechBranch::Defense, VisualTheme::SciFi) => "Крио-матрица щита",
+
+            (TechBranch::Military, VisualTheme::Fantasy) => "Королевская гвардия",
+            (TechBranch::Military, VisualTheme::Military) => "Боевой устав",
+            (TechBranch::Military, VisualTheme::SciFi) => "Нейро-доктрина боя",
+
+            (TechBranch::Engineering, VisualTheme::Fantasy) => "Осадные мастерские",
+            (TechBranch::Engineering, VisualTheme::Military) => "Полевая инженерия",
+            (TechBranch::Engineering, VisualTheme::SciFi) => "Нано-фабрикация",
+
+            (TechBranch::Energy, VisualTheme::Fantasy) => "Магия молний и огня",
+            (TechBranch::Energy, VisualTheme::Military) => "Высоковольтная сеть",
+            (TechBranch::Energy, VisualTheme::SciFi) => "Реактор нулевой точки",
+
+            (TechBranch::Artillery, VisualTheme::Fantasy) => "Осадные требушеты",
+            (TechBranch::Artillery, VisualTheme::Military) => "Тяжёлая артиллерия",
+            (TechBranch::Artillery, VisualTheme::SciFi) => "Орбитальная баллистика",
+
+            (TechBranch::Recon, VisualTheme::Fantasy) => "Следопыты короны",
+            (TechBranch::Recon, VisualTheme::Military) => "Радиоразведка",
+            (TechBranch::Recon, VisualTheme::SciFi) => "Гипер-сканеры",
+
+            (TechBranch::Robotics, VisualTheme::Fantasy) => "Часовые автоматоны",
+            (TechBranch::Robotics, VisualTheme::Military) => "Автономные турели",
+            (TechBranch::Robotics, VisualTheme::SciFi) => "Рой боевых дронов",
+
+            (TechBranch::Aviation, VisualTheme::Fantasy) => "Соколиный налёт",
+            (TechBranch::Aviation, VisualTheme::Military) => "Штурмовая авиация",
+            (TechBranch::Aviation, VisualTheme::SciFi) => "Орбитальные перехватчики",
+
+            (TechBranch::Special, VisualTheme::Fantasy) => "Печать Судного дня",
+            (TechBranch::Special, VisualTheme::Military) => "Проект «Омега»",
+            (TechBranch::Special, VisualTheme::SciFi) => "Протокол «Сингулярность»",
+        }
+    }
+
+    pub fn epoch_desc(self, theme: VisualTheme) -> &'static str {
+        match (self, theme) {
+            (TechBranch::Economy, VisualTheme::Fantasy) => "Развивает торговые караваны, урожайность мельниц и снижает траты казны.",
+            (TechBranch::Economy, VisualTheme::Military) => "Оптимизирует логистику снабжения, агрокомплексы и стоимость инвестиций.",
+            (TechBranch::Economy, VisualTheme::SciFi) => "Ускоряет синтез ресурсов на гидрофермах и повышает пассивный поток золота.",
+
+            (TechBranch::Defense, VisualTheme::Fantasy) => "Укрепляет каменные стены Цитадели и открывает ледяные обелиски.",
+            (TechBranch::Defense, VisualTheme::Military) => "Наращивает прочность штаба, снижает урон прорыва и открывает ЭМИ-вышки.",
+            (TechBranch::Defense, VisualTheme::SciFi) => "Усиливает энергощит Цитадели, крио-замедление и открывает крио-генератор.",
+
+            (TechBranch::Military, VisualTheme::Fantasy) => "Закаляет сталь, ускоряет арбалетчиков и усиливает атакующие отряды.",
+            (TechBranch::Military, VisualTheme::Military) => "Повышает калибр огня, темп стрельбы ДОТов и живучесть штурмовых колонн.",
+            (TechBranch::Military, VisualTheme::SciFi) => "Повышает выходную мощность лазеров и броню десантных единиц.",
+
+            (TechBranch::Engineering, VisualTheme::Fantasy) => "Сокращает цену возведения башен, усиливает ремонт и расширяет обзор.",
+            (TechBranch::Engineering, VisualTheme::Military) => "Удешевляет застройку и улучшение, повышает возврат золота при разборе.",
+            (TechBranch::Engineering, VisualTheme::SciFi) => "Модульная сборка снижает цену турелей и увеличивает их радиус наведения.",
+
+            (TechBranch::Energy, VisualTheme::Fantasy) => "Открывает огненные залы и грозовые шпили, ускоряя перезарядку приказов.",
+            (TechBranch::Energy, VisualTheme::Military) => "Открывает ракетные и электро-башни, ускоряя перезарядку поддержки.",
+            (TechBranch::Energy, VisualTheme::SciFi) => "Открывает плазменные и Тесла-установки, добавляя доп. дуги и заряд навыков.",
+
+            (TechBranch::Artillery, VisualTheme::Fantasy) => "Открывает тяжёлые мортиры, расширяет взрывы и даёт шанс сокруш. крита.",
+            (TechBranch::Artillery, VisualTheme::Military) => "Открывает САУ [5], увеличивает радиус фугасов и шанс критического урона.",
+            (TechBranch::Artillery, VisualTheme::SciFi) => "Открывает Рельсотрон [5], усиливает сплэш плазмы и критические попадания.",
+
+            (TechBranch::Recon, VisualTheme::Fantasy) => "Находит уязвимости брони, увеличивает добычу золота и грузов снабжения.",
+            (TechBranch::Recon, VisualTheme::Military) => "Пробивает тяжёлую броню танков/боссов и увеличивает награду за фраги.",
+            (TechBranch::Recon, VisualTheme::SciFi) => "Нейтрализует стелс фантомов, пробивает броню и повышает трофейный доход.",
+
+            (TechBranch::Robotics, VisualTheme::Fantasy) => "Открывает алхимиков [6], призывает автоматоны защиты и ускоряет науку.",
+            (TechBranch::Robotics, VisualTheme::Military) => "Открывает хим-миномёт [6], разворачивает дрон-турели и ускоряет исследования.",
+            (TechBranch::Robotics, VisualTheme::SciFi) => "Открывает нейро-окислитель [6], запускает автономных дронов и НИОКР.",
+
+            (TechBranch::Aviation, VisualTheme::Fantasy) => "Периодически вызывает соколиные бомбардировки и усиливает Удар с неба.",
+            (TechBranch::Aviation, VisualTheme::Military) => "Регулярные авиаудары штурмовиков по передовой волне + усиление артудара.",
+            (TechBranch::Aviation, VisualTheme::SciFi) => "Автоматические орбитальные перехватчики накрывают врагов и усиливают Зевс-удар.",
+
+            (TechBranch::Special, VisualTheme::Fantasy) => "Высшая королевская печать: форсаж, мощь башен и доступ к Небесному суду.",
+            (TechBranch::Special, VisualTheme::Military) => "Секретная доктрина: импульсы перегрузки, доход и доступ к Ядерному удару.",
+            (TechBranch::Special, VisualTheme::SciFi) => "Пик технологий 2077: квантовый форсаж и готовность Орбитального удара.",
+        }
+    }
+
+    pub fn unlocks_note(self) -> Option<&'static str> {
+        match self {
+            TechBranch::Defense => Some("Ур.1: башня [2] + апгрейд Ур.2"),
+            TechBranch::Energy => Some("Ур.1: башня [3] · Ур.2: башня [4] и Ур.3"),
+            TechBranch::Artillery => Some("Ур.1: башня [5] + апгрейд Ур.4"),
+            TechBranch::Robotics => Some("Ур.1: башня [6] + макс. Ур.5"),
+            TechBranch::Special => Some("Ур.1: доступ к Супероружию (1M)"),
+            _ => None,
+        }
+    }
+
+    pub fn effect_lines(self, level: u8) -> Vec<String> {
+        let lv = level.clamp(1, Self::MAX_LEVEL) as usize;
+        match self {
+            TechBranch::Economy => {
+                let p = [0, 12, 24, 38][lv];
+                let d = [0, 5, 10, 15][lv];
+                let inc = [0, 4, 6, 10][lv];
+                vec![
+                    format!("+{}% к доходу Ферм и пассивному доходу", p),
+                    format!("-{}% к цене Ферм и инвестиций [G]", d),
+                    format!("+{} золота/тик мгновенно при завершении", inc),
+                ]
+            }
+            TechBranch::Defense => {
+                let hp = [0, 8, 10, 14][lv];
+                let arm = [0, 12, 22, 32][lv];
+                let slow = [0, 15, 30, 45][lv];
+                vec![
+                    "Ур.1: открывает Крио/Обелиск/ЭМИ [2] и Ур.2 башен".to_string(),
+                    format!("+{} макс. HP Цитадели · -{}% урона от прорыва", hp, arm),
+                    format!("+{}% к длительности эффектов замедления", slow),
+                ]
+            }
+            TechBranch::Military => {
+                let dmg = [0, 12, 24, 40][lv];
+                let spd = [0, 8, 16, 25][lv];
+                let thp = [0, 12, 25, 40][lv];
+                vec![
+                    format!("+{}% к урону всех ваших башен", dmg),
+                    format!("+{}% к скорострельности всех башен", spd),
+                    format!("+{}% к здоровью отправляемых врагам отрядов", thp),
+                ]
+            }
+            TechBranch::Engineering => {
+                let disc = [0, 7, 14, 20][lv];
+                let ref_pct = [70, 76, 82, 88][lv];
+                let rep = [0, 40, 80, 120][lv];
+                let rng = [0, 6, 12, 18][lv];
+                vec![
+                    format!("-{}% к стоимости постройки и улучшения башен", disc),
+                    format!("Возврат при продаже: {}% · +{}% к ремонту [H]", ref_pct, rep),
+                    format!("+{}% к дальности стрельбы башен", rng),
+                ]
+            }
+            TechBranch::Energy => {
+                let cd = [0, 12, 22, 32][lv];
+                let chain = [0, 1, 1, 2][lv];
+                vec![
+                    "Ур.1: башня [3] · Ур.2: Тесла [4] и апгрейд Ур.3".to_string(),
+                    format!("-{}% к перезарядке способностей командира", cd),
+                    format!("+{} доп. цель(и) цепной молнии Тесла [4]", chain),
+                ]
+            }
+            TechBranch::Artillery => {
+                let spl = [0, 18, 35, 55][lv];
+                let crit = [0, 10, 20, 30][lv];
+                vec![
+                    "Ур.1: открывает Рельсотрон/Мортиру/САУ [5] и Ур.4".to_string(),
+                    format!("+{}% к радиусу взрывов по площади", spl),
+                    format!("{}% шанс критического попадания (1.75x урона)", crit),
+                ]
+            }
+            TechBranch::Recon => {
+                let b = [0, 12, 24, 38][lv];
+                let ap = [0, 15, 30, 45][lv];
+                let dr = [0, 25, 50, 80][lv];
+                vec![
+                    format!("+{}% к золотой награде за каждого убитого врага", b),
+                    format!("Игнорирует {}% брони · ослабляет невидимость", ap),
+                    format!("+{}% к ценности ящиков снабжения на карте", dr),
+                ]
+            }
+            TechBranch::Robotics => {
+                let iv = ["1.7", "1.15", "0.75"][lv - 1];
+                let spd = [0, 15, 30, 45][lv];
+                vec![
+                    "Ур.1: открывает Био/Алхимика/Хим. [6] и Ур.5 башен".to_string(),
+                    format!("Боевой дрон стреляет по врагам каждые {} с", iv),
+                    format!("+{}% к скорости изучения всех технологий", spd),
+                ]
+            }
+            TechBranch::Aviation => {
+                let iv = ["13.0", "9.5", "6.5"][lv - 1];
+                let orb = [0, 25, 50, 80][lv];
+                vec![
+                    format!("Авто-налёт авиации по площади каждые {} с", iv),
+                    format!("+{}% к урону Орбитального удара [Z]", orb),
+                ]
+            }
+            TechBranch::Special => {
+                let dmg = [0, 15, 30, 50][lv];
+                let inc = [0, 15, 20, 25][lv];
+                let pulse = ["16", "13", "10"][lv - 1];
+                vec![
+                    format!("+{}% к общему урону и +{} дохода/тик при изучении", dmg, inc),
+                    format!("Импульс авто-перегрузки башен каждые {} с", pulse),
+                    "Открывает стратегический комплекс Супероружия".to_string(),
+                ]
+            }
+        }
+    }
+
+    pub fn cost_for_level(self, cur_level: u8, mode: GameMode) -> Option<i32> {
+        if cur_level >= Self::MAX_LEVEL {
+            return None;
+        }
+        let base = match self {
+            TechBranch::Economy => [80, 150, 250][cur_level as usize],
+            TechBranch::Defense => [85, 155, 265][cur_level as usize],
+            TechBranch::Military => [90, 165, 280][cur_level as usize],
+            TechBranch::Engineering => [100, 180, 300][cur_level as usize],
+            TechBranch::Energy => [125, 215, 335][cur_level as usize],
+            TechBranch::Artillery => [140, 235, 360][cur_level as usize],
+            TechBranch::Recon => [115, 200, 315][cur_level as usize],
+            TechBranch::Robotics => [175, 285, 430][cur_level as usize],
+            TechBranch::Aviation => [195, 310, 460][cur_level as usize],
+            TechBranch::Special => [260, 425, 650][cur_level as usize],
+        };
+        if mode == GameMode::ChaosRandom {
+            Some((((base as f32 * 0.82) / 5.0).round() as i32 * 5).max(40))
+        } else {
+            Some(base)
+        }
+    }
+
+    pub fn duration_for_level(self, cur_level: u8) -> Option<f32> {
+        if cur_level >= Self::MAX_LEVEL {
+            return None;
+        }
+        let dur = match self {
+            TechBranch::Economy | TechBranch::Defense | TechBranch::Military => {
+                [4.0, 6.0, 8.0][cur_level as usize]
+            }
+            TechBranch::Engineering | TechBranch::Recon => [5.0, 7.0, 9.0][cur_level as usize],
+            TechBranch::Energy | TechBranch::Artillery => [5.0, 7.0, 10.0][cur_level as usize],
+            TechBranch::Robotics => [6.0, 8.0, 11.0][cur_level as usize],
+            TechBranch::Aviation => [6.0, 9.0, 12.0][cur_level as usize],
+            TechBranch::Special => [8.0, 11.0, 14.0][cur_level as usize],
+        };
+        Some(dur)
+    }
+}
+
+pub const SUPERWEAPON_UNLOCK_GOLD: i32 = 1_000_000;
+pub const SUPERWEAPON_LAUNCH_COST: i32 = 800_000;
+pub const SUPERWEAPON_COOLDOWN: f32 = 90.0;
+pub const SUPERWEAPON_WINDUP_SEC: f32 = 4.0;
+pub const SUPERWEAPON_PENALTY_SEC: f32 = 35.0;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActiveSuperweapon {
+    pub attacker: PlayerId,
+    pub target: Option<PlayerId>,
+    pub theme: VisualTheme,
+    pub windup_remaining: f32,
+    pub total_windup: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActiveTechResearch {
+    pub branch: TechBranch,
+    pub target_level: u8,
+    pub remaining_sec: f32,
+    pub total_sec: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -965,14 +1503,14 @@ impl UnitKind {
 
     pub fn send_cost(self) -> i32 {
         match self {
-            UnitKind::Scout => 35,
-            UnitKind::Soldier => 60,
-            UnitKind::Swarm => 85,
-            UnitKind::Runner => 115,
-            UnitKind::Tank => 105,
-            UnitKind::Healer => 135,
-            UnitKind::Specter => 170,
-            UnitKind::Boss => 240,
+            UnitKind::Scout => 25,
+            UnitKind::Soldier => 45,
+            UnitKind::Swarm => 65,
+            UnitKind::Runner => 85,
+            UnitKind::Tank => 95,
+            UnitKind::Healer => 115,
+            UnitKind::Specter => 145,
+            UnitKind::Boss => 210,
         }
     }
 
@@ -982,22 +1520,9 @@ impl UnitKind {
         (((raw / 5.0).round() as i32) * 5).max(self.send_cost())
     }
 
-    pub fn income_bonus(self) -> i32 {
-        match self {
-            UnitKind::Scout => 4,
-            UnitKind::Soldier => 7,
-            UnitKind::Swarm => 10,
-            UnitKind::Runner => 14,
-            UnitKind::Tank => 13,
-            UnitKind::Healer => 16,
-            UnitKind::Specter => 21,
-            UnitKind::Boss => 30,
-        }
-    }
-
-    pub fn dynamic_income_bonus(self, wave: u32) -> i32 {
-        let mult = 1.0 + ((wave.saturating_sub(1) as f32) * 0.012).min(0.65);
-        ((self.income_bonus() as f32) * mult).round() as i32
+    /// Tactical raid bounty earned ONLY if the sent unit breaches an opponent's Citadel (~35% of send cost, net negative to prevent collusion).
+    pub fn breach_bounty(self, wave: u32) -> i32 {
+        (((self.dynamic_send_cost(wave) as f32) * 0.35).round() as i32).max(5)
     }
 
     pub fn spawn_count(self) -> usize {
@@ -1123,6 +1648,60 @@ pub struct Tower {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Farm {
+    pub id: u32,
+    pub owner: PlayerId,
+    pub level: u8,
+    pub x: f32,
+    pub y: f32,
+    pub invested_gold: i32,
+    #[serde(default)]
+    pub harvest_timer: f32,
+    #[serde(default)]
+    pub total_generated: i64,
+}
+
+impl Farm {
+    pub const MAX_LEVEL: u8 = 5;
+
+    pub fn build_cost() -> i32 {
+        200
+    }
+
+    pub fn upgrade_cost(current_level: u8) -> Option<i32> {
+        match current_level {
+            1 => Some(500),
+            2 => Some(750),
+            3 => Some(1250),
+            4 => Some(2000),
+            _ => None,
+        }
+    }
+
+    /// Base harvest gold every `FARM_INCOME_INTERVAL` seconds (Lv I = +100).
+    pub fn base_income(level: u8) -> i32 {
+        match level.clamp(1, Self::MAX_LEVEL) {
+            1 => 100,
+            2 => 320,
+            3 => 680,
+            4 => 1320,
+            _ => 2400,
+        }
+    }
+
+    pub fn roman_level(level: u8) -> &'static str {
+        match level {
+            1 => "I",
+            2 => "II",
+            3 => "III",
+            4 => "IV",
+            5 => "V",
+            _ => "?",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnemyUnit {
     pub id: u32,
     /// In PvpSend/RaceSurvival: whose arena this unit is attacking (`P1` or `P2`).
@@ -1221,6 +1800,13 @@ pub enum EffectKind {
     ClashSpark {
         x: f32,
         y: f32,
+    },
+    SuperweaponImpact {
+        x: f32,
+        y: f32,
+        radius: f32,
+        arena: PlayerId,
+        theme: VisualTheme,
     },
 }
 
@@ -1340,15 +1926,147 @@ pub struct PlayerState {
     /// Individual damage bonus tier (0..=3 => +0%, +10%, +20%, +30%) per research branch.
     #[serde(default)]
     pub tech_damage_bonus: [u8; 6],
+    /// Levels (0..=3) across the 10-branch Epoch Tech Tree.
+    #[serde(default)]
+    pub branch_levels: [u8; 10],
+    /// Currently researching branch with active countdown timer.
+    #[serde(default)]
+    pub active_tech: Option<ActiveTechResearch>,
+    #[serde(default)]
+    pub drone_timer: f32,
+    #[serde(default)]
+    pub aviation_timer: f32,
+    #[serde(default)]
+    pub special_pulse_timer: f32,
+    #[serde(default)]
+    pub superweapon_cd: f32,
+    #[serde(default)]
+    pub econ_penalty_timer: f32,
+    #[serde(default)]
+    pub superweapon_uses: u32,
+    #[serde(default)]
+    pub is_bot: bool,
+    #[serde(default)]
+    pub disconnected: bool,
+    /// Purely visual 2077 Sci-Fi cosmetic skin (strictly 0 gameplay stat impact).
+    #[serde(default)]
+    pub skin: SkinId,
 }
 
 impl PlayerState {
+    pub fn branch_level(&self, branch: TechBranch) -> u8 {
+        self.branch_levels[branch.index()].min(TechBranch::MAX_LEVEL)
+    }
+
+    pub fn total_branch_levels(&self) -> u32 {
+        self.branch_levels.iter().map(|&v| v.min(3) as u32).sum()
+    }
+
+    pub fn can_start_branch(&self, branch: TechBranch) -> bool {
+        if self.active_tech.is_some() || self.branch_level(branch) >= TechBranch::MAX_LEVEL {
+            return false;
+        }
+        branch.prereqs().iter().all(|&req| self.branch_level(req) >= 1)
+    }
+
+    pub fn research_speed_mult(&self) -> f32 {
+        1.0 + [0.0, 0.15, 0.30, 0.45][self.branch_level(TechBranch::Robotics) as usize]
+    }
+
+    pub fn tower_cost_mult(&self) -> f32 {
+        1.0 - [0.0, 0.07, 0.14, 0.20][self.branch_level(TechBranch::Engineering) as usize]
+    }
+
+    pub fn econ_cost_mult(&self) -> f32 {
+        1.0 - [0.0, 0.05, 0.10, 0.15][self.branch_level(TechBranch::Economy) as usize]
+    }
+
+    pub fn effective_tower_cost(&self, base_cost: i32) -> i32 {
+        ((base_cost as f32 * self.tower_cost_mult()).round() as i32).max(15)
+    }
+
+    pub fn effective_econ_cost(&self, base_cost: i32) -> i32 {
+        ((base_cost as f32 * self.econ_cost_mult()).round() as i32).max(20)
+    }
+
+    pub fn sell_refund_pct(&self) -> i32 {
+        [70, 76, 82, 88][self.branch_level(TechBranch::Engineering) as usize]
+    }
+
+    pub fn crit_chance(&self) -> f32 {
+        [0.0, 0.10, 0.20, 0.30][self.branch_level(TechBranch::Artillery) as usize]
+    }
+
+    pub fn splash_radius_mult(&self) -> f32 {
+        [1.0, 1.18, 1.35, 1.55][self.branch_level(TechBranch::Artillery) as usize]
+    }
+
+    pub fn bounty_mult(&self) -> f32 {
+        [1.0, 1.12, 1.24, 1.38][self.branch_level(TechBranch::Recon) as usize]
+    }
+
+    pub fn armor_pierce_pct(&self) -> f32 {
+        [0.0, 0.15, 0.30, 0.45][self.branch_level(TechBranch::Recon) as usize]
+    }
+
+    pub fn drop_bonus_mult(&self) -> f32 {
+        [1.0, 1.25, 1.50, 1.80][self.branch_level(TechBranch::Recon) as usize]
+    }
+
+    pub fn citadel_armor_reduction(&self) -> f32 {
+        [0.0, 0.12, 0.22, 0.32][self.branch_level(TechBranch::Defense) as usize]
+    }
+
+    pub fn passive_income_mult(&self) -> f32 {
+        let base = [1.0, 1.12, 1.24, 1.38][self.branch_level(TechBranch::Economy) as usize];
+        if self.econ_penalty_timer > 0.0 {
+            base * 0.40
+        } else {
+            base
+        }
+    }
+
+    pub fn repair_bonus_mult(&self) -> f32 {
+        [1.0, 1.40, 1.80, 2.20][self.branch_level(TechBranch::Engineering) as usize]
+    }
+
+    pub fn cryo_duration_mult(&self) -> f32 {
+        1.0 + (self.bonus_level(1) as f32) * 0.10
+            + [0.0, 0.15, 0.30, 0.45][self.branch_level(TechBranch::Defense) as usize]
+    }
+
+    pub fn sent_hp_mult(&self) -> f32 {
+        [1.0, 1.12, 1.25, 1.40][self.branch_level(TechBranch::Military) as usize]
+    }
+
+    pub fn extra_tesla_bounces(&self) -> usize {
+        [0, 1, 1, 2][self.branch_level(TechBranch::Energy) as usize]
+    }
+
+    pub fn aviation_strike_mult(&self) -> f32 {
+        [1.0, 1.25, 1.50, 1.80][self.branch_level(TechBranch::Aviation) as usize]
+    }
+
+    pub fn superweapon_unlocked(&self) -> bool {
+        self.gold >= SUPERWEAPON_UNLOCK_GOLD
+    }
+
     pub fn has_tech(&self, tier: u8) -> bool {
         if !(1..=6).contains(&tier) {
             return false;
         }
         let idx = (tier - 1) as usize;
+        let branch_sync = match tier {
+            1 => self.branch_level(TechBranch::Defense) >= 1,
+            2 => self.branch_level(TechBranch::Energy) >= 1,
+            3 => self.branch_level(TechBranch::Energy) >= 2,
+            4 => self.branch_level(TechBranch::Artillery) >= 1,
+            5 => self.branch_level(TechBranch::Robotics) >= 1,
+            6 => self.branch_level(TechBranch::Special) >= 1,
+            _ => false,
+        };
         self.unlocked_techs[idx]
+            || branch_sync
             || (self.unlocked_techs == [false; 6] && self.research_tier >= tier)
     }
 
@@ -1367,13 +2085,13 @@ impl PlayerState {
     }
 
     pub fn max_tower_level(&self) -> u8 {
-        if self.has_tech(5) || self.research_tier >= 5 {
+        if self.has_tech(5) || self.research_tier >= 5 || self.branch_level(TechBranch::Robotics) >= 1 {
             5
-        } else if self.has_tech(4) || self.research_tier >= 4 {
+        } else if self.has_tech(4) || self.research_tier >= 4 || self.branch_level(TechBranch::Artillery) >= 1 {
             4
-        } else if self.has_tech(3) || self.research_tier >= 3 {
+        } else if self.has_tech(3) || self.research_tier >= 3 || self.branch_level(TechBranch::Energy) >= 2 {
             3
-        } else if self.has_tech(1) || self.research_tier >= 1 {
+        } else if self.has_tech(1) || self.research_tier >= 1 || self.branch_level(TechBranch::Defense) >= 1 {
             2
         } else {
             1
@@ -1393,8 +2111,8 @@ impl PlayerState {
         }
     }
 
-    /// Combines core Plasma/Overlord multipliers with the tower's own orange branch bonus (+10%/+20%/+30%)
-    /// and Doctrine bonus (+10%/+20%/+30% global).
+    /// Combines core Plasma/Overlord multipliers, orange branch bonuses (+10%..+30%),
+    /// plus Military (+12/24/40%) and Special (+15/30/50%) branch bonuses.
     pub fn effective_tower_damage_mult(&self, kind: TowerKind) -> f32 {
         let mut mult = 1.0;
         if self.has_tech(2) {
@@ -1403,6 +2121,8 @@ impl PlayerState {
         if self.has_tech(6) {
             mult += 0.18;
         }
+        mult += [0.0, 0.12, 0.24, 0.40][self.branch_level(TechBranch::Military) as usize];
+        mult += [0.0, 0.15, 0.30, 0.50][self.branch_level(TechBranch::Special) as usize];
         let branch_lv = match kind {
             TowerKind::Rapid => 0,
             TowerKind::Slow => self.bonus_level(1),
@@ -1415,23 +2135,31 @@ impl PlayerState {
         mult + (branch_lv as f32) * 0.10 + (doctrine_lv as f32) * 0.10
     }
 
+    /// Effective gold per harvest cycle for a Farm of `farm_level` (Citadel [G] + Economy branch synergy).
+    pub fn effective_farm_income(&self, farm_level: u8) -> i32 {
+        let base = Farm::base_income(farm_level) as f32;
+        let econ_mult = 1.0 + (self.econ_level.min(7) as f32) * 0.05;
+        (base * econ_mult * self.passive_income_mult()).round() as i32
+    }
+
     pub fn effective_speed_mult(&self) -> f32 {
         1.0 + (if self.has_tech(3) { 0.08 } else { 0.0 })
             + (if self.has_tech(6) { 0.18 } else { 0.0 })
+            + [0.0, 0.08, 0.16, 0.25][self.branch_level(TechBranch::Military) as usize]
     }
 
     pub fn effective_range_mult(&self) -> f32 {
         1.0 + (if self.has_tech(4) { 0.10 } else { 0.0 })
             + (if self.has_tech(6) { 0.06 } else { 0.0 })
+            + [0.0, 0.06, 0.12, 0.18][self.branch_level(TechBranch::Engineering) as usize]
     }
 
     pub fn effective_cd_mult(&self, mode: GameMode) -> f32 {
-        let base = if mode == GameMode::ChaosRandom { 0.65 } else { 1.0 };
+        let mut base = if mode == GameMode::ChaosRandom { 0.65 } else { 1.0 };
         if self.has_tech(6) {
-            base * 0.80
-        } else {
-            base
+            base *= 0.80;
         }
+        base * [1.0, 0.88, 0.78, 0.68][self.branch_level(TechBranch::Energy) as usize]
     }
 }
 
@@ -1441,9 +2169,13 @@ pub struct MatchConfig {
     pub theme: VisualTheme,
     #[serde(default)]
     pub layout: MapLayout,
+    #[serde(default)]
+    pub biome: BiomeKind,
     pub player_names: Vec<String>,
     pub starting_gold: i32,
     pub starting_hp: i32,
+    #[serde(default)]
+    pub player_skins: Vec<SkinId>,
 }
 
 impl Default for MatchConfig {
@@ -1452,9 +2184,11 @@ impl Default for MatchConfig {
             mode: GameMode::PvpSend,
             theme: VisualTheme::SciFi,
             layout: MapLayout::Snake,
+            biome: BiomeKind::Metropolis,
             player_names: vec!["Игрок 1".to_string(), "Игрок 2".to_string()],
-            starting_gold: 220,
+            starting_gold: 260,
             starting_hp: 20,
+            player_skins: Vec::new(),
         }
     }
 }
@@ -1491,6 +2225,111 @@ pub enum PlayerAction {
     UnlockResearch,
     UnlockTech(u8),
     UpgradeTechBonus(u8),
+    StartTechBranch(TechBranch),
+    BuildFarm {
+        x: f32,
+        y: f32,
+    },
+    UpgradeFarm {
+        farm_id: u32,
+    },
+    SellFarm {
+        farm_id: u32,
+    },
+    TransferGold {
+        target: PlayerId,
+        amount: i32,
+    },
+    LaunchSuperweapon {
+        target: Option<PlayerId>,
+    },
+    Sandbox(SandboxCmd),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SandboxTileProp {
+    Obstacle,
+    GrassTile,
+    SandTile,
+    SnowTile,
+    MetalTile,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SandboxObstacle {
+    pub id: u32,
+    pub x: f32,
+    pub y: f32,
+    pub kind: SandboxTileProp,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SandboxState {
+    pub infinite_gold: bool,
+    pub free_instant_build: bool,
+    pub wave_freeze: bool,
+    pub cols: usize,
+    pub rows: usize,
+    pub custom_waypoints: Vec<(f32, f32)>,
+    pub extra_portals: Vec<(f32, f32)>,
+    pub obstacles: Vec<SandboxObstacle>,
+    pub bot_enabled: bool,
+    pub bot_difficulty: BotDifficulty,
+}
+
+impl Default for SandboxState {
+    fn default() -> Self {
+        Self {
+            infinite_gold: true,
+            free_instant_build: true,
+            wave_freeze: true,
+            cols: 13,
+            rows: 13,
+            custom_waypoints: Vec::new(),
+            extra_portals: Vec::new(),
+            obstacles: Vec::new(),
+            bot_enabled: false,
+            bot_difficulty: BotDifficulty::Medium,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SandboxScenario {
+    pub name: String,
+    pub theme: VisualTheme,
+    pub biome: BiomeKind,
+    pub layout: MapLayout,
+    pub sandbox: SandboxState,
+    pub towers: Vec<Tower>,
+    pub farms: Vec<Farm>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum SandboxCmd {
+    SetInfiniteGold(bool),
+    SetFreeInstantBuild(bool),
+    SetWaveFreeze(bool),
+    UnlockAllTech,
+    UpgradeAllTowersMax,
+    ResizeGrid { cols: usize, rows: usize },
+    PaintTile { x: f32, y: f32, kind: SandboxTileProp },
+    RemoveTileAt { x: f32, y: f32 },
+    ClearObstacles,
+    SpawnUnitAt { kind: UnitKind, x: f32, y: f32, target: PlayerId },
+    SpawnWave(u32),
+    AddWaypoint { x: f32, y: f32 },
+    PopWaypoint,
+    ResetWaypoints,
+    AddExtraPortal { x: f32, y: f32 },
+    ClearExtraPortals,
+    SetTheme(VisualTheme),
+    SetBiome(BiomeKind),
+    SetBot { enabled: bool, difficulty: BotDifficulty },
+    ClearEntities,
+    HealCitadel,
+    LoadScenario(SandboxScenario),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1499,6 +2338,8 @@ pub struct SimSnapshot {
     pub theme: VisualTheme,
     #[serde(default)]
     pub layout: MapLayout,
+    #[serde(default)]
+    pub biome: BiomeKind,
     pub elapsed: f32,
     pub wave: u32,
     pub wave_timer: f32,
@@ -1506,13 +2347,21 @@ pub struct SimSnapshot {
     pub chaos_event: ChaosEvent,
     pub players: Vec<PlayerState>,
     pub towers: Vec<Tower>,
+    #[serde(default)]
+    pub farms: Vec<Farm>,
     pub units: Vec<EnemyUnit>,
     pub projectiles: Vec<Projectile>,
     pub effects: Vec<VisualEffect>,
     pub floating_texts: Vec<FloatingText>,
     #[serde(default)]
     pub supply_drops: Vec<SupplyDrop>,
+    #[serde(default)]
+    pub active_superweapons: Vec<ActiveSuperweapon>,
+    #[serde(default)]
+    pub sandbox: Option<SandboxState>,
     pub winner: Option<PlayerId>,
     pub paused_by: Option<String>,
+    #[serde(default)]
+    pub paused_players: Vec<PlayerId>,
     pub tick: u64,
 }

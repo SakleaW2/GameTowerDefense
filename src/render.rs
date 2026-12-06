@@ -5,21 +5,84 @@ use eframe::egui::{
 
 use crate::assets::GameAssets;
 use crate::map::{
-    check_free_placement, dist_to_roads, dual_waypoints, sample_path, tug_waypoints, DUAL_COLS,
-    DUAL_ROWS, ROAD_CLEARANCE, ROAD_HALF_WIDTH, TOWER_MIN_SPACING, TOWER_RADIUS, TUG_COLS,
-    TUG_ROWS,
+    check_free_placement_full, check_sandbox_placement, coop_citadel_pos, coop_dimensions,
+    coop_lane_count, coop_waypoints, dist_to_roads_with_players, dual_waypoints, sample_path,
+    sandbox_scaled_waypoints, tug_waypoints, DUAL_COLS, DUAL_ROWS, ROAD_CLEARANCE, ROAD_HALF_WIDTH,
+    TOWER_MIN_SPACING, TOWER_RADIUS, TUG_COLS, TUG_ROWS,
 };
 use crate::model::{
-    DropKind, EffectKind, EnemyUnit, FloatingKind, GameMode, MapLayout, PlayerId, SimSnapshot,
-    SupplyDrop, Tower, TowerKind, UnitKind, MAX_PLAYERS, MAX_TOWERS_PER_PLAYER,
+    BiomeKind, DropKind, EffectKind, EnemyUnit, Farm, FloatingKind, GameMode, MapLayout, PlayerId,
+    SandboxTileProp, SimSnapshot, SkinId, SupplyDrop, Tower, TowerKind, UnitKind,
+    FARM_INCOME_INTERVAL, MAX_FARMS_PER_PLAYER, MAX_PLAYERS, MAX_TOWERS_PER_PLAYER,
 };
 use crate::theme::{ThemePalette, VisualTheme};
-use crate::ui_kit::{draw_chamfer_panel, draw_icon, UiIcon, ACCENT_GOLD, BG_PANEL, BORDER_SUBTLE};
+use crate::ui_kit::{
+    draw_chamfer_panel, draw_icon, UiIcon, ACCENT_GOLD, BG_INSET, BG_PANEL, BORDER_SUBTLE,
+};
+
+pub const ALLY_GREEN: Color32 = Color32::from_rgb(74, 222, 128);
+pub const ENEMY_RED: Color32 = Color32::from_rgb(244, 63, 94);
+pub const NEUTRAL_BLUE: Color32 = Color32::from_rgb(56, 189, 248);
+
+#[derive(Debug, Clone, Copy)]
+pub struct SkinVisualStyle {
+    pub sprite_tint: Color32,
+    pub metal_rim: Color32,
+    pub core_glow: Color32,
+    pub sparkle: Color32,
+}
+
+/// Purely cosmetic visual shader palette for Epoch 2077 Silver & Gold collections.
+pub fn skin_visual_style(theme: VisualTheme, skin: SkinId) -> Option<SkinVisualStyle> {
+    if theme != VisualTheme::SciFi || skin == SkinId::Standard2077 {
+        return None;
+    }
+    Some(match skin {
+        SkinId::Standard2077 => unreachable!(),
+        SkinId::SilverChrome => SkinVisualStyle {
+            sprite_tint: Color32::from_rgb(230, 238, 250),
+            metal_rim: Color32::from_rgb(208, 226, 246),
+            core_glow: Color32::from_rgb(226, 244, 255),
+            sparkle: Color32::from_rgb(248, 252, 255),
+        },
+        SkinId::SilverValkyrie => SkinVisualStyle {
+            sprite_tint: Color32::from_rgb(206, 228, 255),
+            metal_rim: Color32::from_rgb(164, 214, 255),
+            core_glow: Color32::from_rgb(196, 234, 255),
+            sparkle: Color32::from_rgb(232, 248, 255),
+        },
+        SkinId::GoldImperial => SkinVisualStyle {
+            sprite_tint: Color32::from_rgb(255, 224, 134),
+            metal_rim: Color32::from_rgb(251, 191, 36),
+            core_glow: Color32::from_rgb(253, 224, 71),
+            sparkle: Color32::from_rgb(255, 248, 196),
+        },
+        SkinId::GoldSolaris => SkinVisualStyle {
+            sprite_tint: Color32::from_rgb(255, 206, 86),
+            metal_rim: Color32::from_rgb(245, 158, 11),
+            core_glow: Color32::from_rgb(254, 240, 138),
+            sparkle: Color32::from_rgb(255, 252, 220),
+        },
+    })
+}
+
+fn draw_skin_sparkle(painter: &Painter, pos: Pos2, radius: f32, col: Color32) {
+    painter.line_segment(
+        [pos - Vec2::new(radius, 0.0), pos + Vec2::new(radius, 0.0)],
+        Stroke::new(1.3_f32, col),
+    );
+    painter.line_segment(
+        [pos - Vec2::new(0.0, radius), pos + Vec2::new(0.0, radius)],
+        Stroke::new(1.3_f32, col),
+    );
+}
 
 /// Global scale & ground-pivot constants measured by `tools/pack_all_tower_sheets.py`
 /// and `tools/pack_citadels_portals.py` across all Blender PBR sprites.
 const TOWER_SHEET_SCALE: f32 = 1.95;
 const TOWER_ANCHOR_Y: f32 = 0.6994;
+const FARM_SHEET_SCALE: f32 = 2.0691;
+const FARM_ANCHOR_Y: f32 = 0.6950;
 const CITADEL_SHEET_SCALE: f32 = 2.60;
 const CITADEL_ANCHOR_Y: f32 = 0.7276;
 const PORTAL_SHEET_SCALE: f32 = 1.92;
@@ -31,7 +94,9 @@ pub struct CanvasInput {
     pub local_player: PlayerId,
     pub target_opponent: Option<PlayerId>,
     pub active_build: Option<TowerKind>,
+    pub active_build_farm: bool,
     pub selected_tower_id: Option<u32>,
+    pub selected_farm_id: Option<u32>,
     pub local_gold: i32,
     pub pointer_pos: Option<Pos2>,
     pub ui_time: f32,
@@ -45,9 +110,12 @@ pub struct CanvasOutput {
     pub clicked_world: Option<(PlayerId, f32, f32)>,
     pub hovered_tower_id: Option<u32>,
     pub clicked_tower_id: Option<u32>,
+    pub hovered_farm_id: Option<u32>,
+    pub clicked_farm_id: Option<u32>,
     pub clicked_drop_id: Option<u32>,
     pub clicked_opponent: Option<PlayerId>,
     pub selected_tower_screen: Option<(Pos2, f32)>,
+    pub selected_farm_screen: Option<(Pos2, f32)>,
     pub right_clicked: bool,
     pub zoom_delta: f32,
     pub pan_delta: Vec2,
@@ -58,7 +126,9 @@ pub struct CanvasOutput {
 struct ArenaTransform {
     mode: GameMode,
     layout: MapLayout,
+    player_count: usize,
     local_player: PlayerId,
+    sandbox_dims: (usize, usize),
     arenas: [Option<(Pos2, f32, bool)>; MAX_PLAYERS],
     left_grid_zone: Option<Rect>,
     right_main_zone: Option<Rect>,
@@ -66,23 +136,50 @@ struct ArenaTransform {
     tug_tile: f32,
 }
 
+fn sandbox_route(sim: &SimSnapshot) -> Vec<(f32, f32)> {
+    if let Some(sb) = &sim.sandbox {
+        if sb.custom_waypoints.len() >= 2 {
+            sb.custom_waypoints.clone()
+        } else {
+            sandbox_scaled_waypoints(sim.layout, sb.cols, sb.rows)
+        }
+    } else {
+        dual_waypoints(sim.layout, PlayerId::P1)
+    }
+}
+
 impl ArenaTransform {
     fn from_rect(sim: &SimSnapshot, rect: Rect, local_player: PlayerId, zoom: f32, pan: Vec2) -> Self {
         let mut arenas = [None; MAX_PLAYERS];
         let field = rect.shrink2(Vec2::new(10.0, 6.0));
-        let shared = sim.mode == GameMode::TugOfWar;
+        let shared = matches!(sim.mode, GameMode::TugOfWar | GameMode::CoopVsAi);
+        let player_count = sim.players.len().max(1);
+        let sandbox_dims = sim
+            .sandbox
+            .as_ref()
+            .map_or((DUAL_COLS as usize, DUAL_ROWS as usize), |s| (s.cols, s.rows));
         let foes: Vec<_> = sim
             .players
             .iter()
             .filter(|p| p.id != local_player)
             .map(|p| p.id)
             .collect();
-        let sidebar = (!shared && !foes.is_empty()).then(|| {
-            Rect::from_min_max(
+        let sidebar = if shared {
+            Some(Rect::from_min_max(
+                field.min,
+                Pos2::new(
+                    field.left() + (field.width() * 0.215).clamp(256.0, 368.0),
+                    field.bottom(),
+                ),
+            ))
+        } else if !foes.is_empty() {
+            Some(Rect::from_min_max(
                 field.min,
                 Pos2::new(field.left() + field.width() * 0.175, field.bottom()),
-            )
-        });
+            ))
+        } else {
+            None
+        };
         let main = Rect::from_min_max(
             Pos2::new(
                 sidebar.map_or(field.left(), |side| side.right() + 14.0),
@@ -90,10 +187,14 @@ impl ArenaTransform {
             ),
             field.max,
         );
-        let size = if shared {
-            Vec2::new(TUG_COLS as f32, TUG_ROWS as f32)
-        } else {
-            Vec2::splat(DUAL_ROWS as f32)
+        let size = match sim.mode {
+            GameMode::TugOfWar => Vec2::new(TUG_COLS as f32, TUG_ROWS as f32),
+            GameMode::CoopVsAi => {
+                let (cw, ch) = coop_dimensions(player_count);
+                Vec2::new(cw as f32, ch as f32)
+            }
+            GameMode::Sandbox => Vec2::new(sandbox_dims.0 as f32, sandbox_dims.1 as f32),
+            _ => Vec2::splat(DUAL_ROWS as f32),
         };
         let (fit_origin, fit_tile) = Self::fit(main.shrink2(Vec2::new(12.0, 26.0)), size);
         let z = zoom.clamp(0.62, 1.95);
@@ -101,8 +202,8 @@ impl ArenaTransform {
         let origin = fit_origin + Self::project(size * 0.5) * (fit_tile - tile) + pan;
         arenas[local_player.index()] = Some((origin, tile, true));
 
-        if let Some(side) = sidebar {
-            let rows = foes.len().clamp(4, 5);
+        if let Some(side) = sidebar.filter(|_| !shared) {
+            let rows = foes.len().clamp(2, 5);
             let cols = foes.len().div_ceil(rows);
             let width = side.width() / cols as f32;
             let height = side.height() / rows as f32;
@@ -125,7 +226,9 @@ impl ArenaTransform {
         Self {
             mode: sim.mode,
             layout: sim.layout,
+            player_count,
             local_player,
+            sandbox_dims,
             arenas,
             left_grid_zone: sidebar,
             right_main_zone: Some(main),
@@ -173,7 +276,7 @@ impl ArenaTransform {
 
     fn arena_tile(&self, arena: PlayerId) -> f32 {
         match self.mode {
-            GameMode::TugOfWar => self.tug_tile,
+            GameMode::TugOfWar | GameMode::CoopVsAi => self.tug_tile,
             _ => self
                 .arenas
                 .get(arena.index())
@@ -185,17 +288,18 @@ impl ArenaTransform {
 
     fn arena_slot(&self, arena: PlayerId) -> Option<(Pos2, f32, bool)> {
         match self.mode {
-            GameMode::TugOfWar => Some((self.tug_origin, self.tug_tile, true)),
+            GameMode::TugOfWar | GameMode::CoopVsAi => Some((self.tug_origin, self.tug_tile, true)),
             _ => self.arenas.get(arena.index()).and_then(|x| *x),
         }
     }
 
     fn arena_board_rect(&self, arena: PlayerId) -> Option<Rect> {
         self.arena_slot(arena)?;
-        let (w, h) = if self.mode == GameMode::TugOfWar {
-            (TUG_COLS, TUG_ROWS)
-        } else {
-            (DUAL_COLS, DUAL_ROWS)
+        let (w, h) = match self.mode {
+            GameMode::TugOfWar => (TUG_COLS, TUG_ROWS),
+            GameMode::CoopVsAi => coop_dimensions(self.player_count),
+            GameMode::Sandbox if arena == PlayerId::P1 => (self.sandbox_dims.0 as i32, self.sandbox_dims.1 as i32),
+            _ => (DUAL_COLS, DUAL_ROWS),
         };
         Some(Rect::from_points(&self.corners(arena, w as f32, h as f32)))
     }
@@ -225,15 +329,26 @@ impl ArenaTransform {
                     None
                 }
             }
+            GameMode::CoopVsAi => {
+                let Vec2 { x: wx, y: wy } =
+                    Self::unproject((pos - self.tug_origin) / self.tug_tile);
+                let (cw, ch) = coop_dimensions(self.player_count);
+                if wx >= 0.0 && wx < cw as f32 && wy >= 0.0 && wy < ch as f32 {
+                    Some((self.local_player, wx, wy))
+                } else {
+                    None
+                }
+            }
             _ => {
                 for (i, slot_opt) in self.arenas.iter().enumerate() {
                     if let Some((origin, tile, _)) = *slot_opt {
                         let Vec2 { x: wx, y: wy } = Self::unproject((pos - origin) / tile);
-                        if wx >= 0.0
-                            && wx < DUAL_COLS as f32
-                            && wy >= 0.0
-                            && wy < DUAL_ROWS as f32
-                        {
+                        let (bw, bh) = if self.mode == GameMode::Sandbox && i == 0 {
+                            (self.sandbox_dims.0 as f32, self.sandbox_dims.1 as f32)
+                        } else {
+                            (DUAL_COLS as f32, DUAL_ROWS as f32)
+                        };
+                        if wx >= 0.0 && wx < bw && wy >= 0.0 && wy < bh {
                             return Some((PlayerId(i as u8), wx, wy));
                         }
                     }
@@ -242,6 +357,17 @@ impl ArenaTransform {
             }
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum ArchKind {
+    House,
+    Skyscraper,
+    Factory,
+    Warehouse,
+    Watchtower,
+    Ruins,
+    Bridge,
 }
 
 enum DepthItem<'a> {
@@ -253,10 +379,22 @@ enum DepthItem<'a> {
         scale: f32,
         flip: bool,
     },
+    ArchBuilding {
+        arena: PlayerId,
+        wx: f32,
+        wy: f32,
+        kind: ArchKind,
+        scale: f32,
+        flip: bool,
+    },
     Tower {
         tower: &'a Tower,
         is_selected: bool,
         in_overdrive: bool,
+    },
+    Farm {
+        farm: &'a Farm,
+        is_selected: bool,
     },
     Unit {
         unit: &'a EnemyUnit,
@@ -269,6 +407,11 @@ enum DepthItem<'a> {
         is_enemy_tint: bool,
     },
     Portal {
+        arena: PlayerId,
+        wx: f32,
+        wy: f32,
+    },
+    SandboxBlock {
         arena: PlayerId,
         wx: f32,
         wy: f32,
@@ -289,8 +432,8 @@ pub fn draw_battlefield(
 
     let xf = ArenaTransform::from_rect(sim, rect, input.local_player, input.camera_zoom, input.camera_pan);
 
-    // Theme-matched full-bleed isometric valley / deck backdrop covering the entire battlefield canvas!
-    draw_green_valley_backdrop(&painter, rect, xf, sim.theme, assets);
+    // Theme + Biome matched full-bleed isometric valley / deck / sea backdrop!
+    draw_green_valley_backdrop(&painter, rect, xf, sim.theme, sim.biome, sim.elapsed, assets);
 
     let hover_pos = response
         .hover_pos()
@@ -305,6 +448,13 @@ pub fn draw_battlefield(
                 .iter()
                 .find(|t| t.owner == owner && ((t.x - wx).powi(2) + (t.y - wy).powi(2) <= hit_r_sq))
                 .map(|t| t.id);
+            if out.hovered_tower_id.is_none() {
+                out.hovered_farm_id = sim
+                    .farms
+                    .iter()
+                    .find(|f| f.owner == owner && ((f.x - wx).powi(2) + (f.y - wy).powi(2) <= hit_r_sq))
+                    .map(|f| f.id);
+            }
         }
     }
 
@@ -339,36 +489,46 @@ pub fn draw_battlefield(
         out.right_clicked = true;
     }
 
-    // Left observation sidebar framing in multi-arena modes (sleek dark tactical glass over terrain)
+    // Left observation / team roster sidebar framing (sleek dark tactical glass over terrain)
     if let (Some(left_z), Some(right_z)) = (xf.left_grid_zone, xf.right_main_zone) {
         let div_x = (left_z.right() + right_z.left()) * 0.5;
         painter.rect_filled(
             Rect::from_min_max(rect.min, Pos2::new(div_x, rect.bottom())),
             0.0,
-            Color32::from_rgba_unmultiplied(8, 17, 26, 228),
+            Color32::from_rgba_unmultiplied(8, 17, 26, 232),
         );
         painter.line_segment(
             [Pos2::new(div_x, left_z.top() + 6.0), Pos2::new(div_x, left_z.bottom() - 6.0)],
             Stroke::new(1.5_f32, BORDER_SUBTLE),
         );
-        let left_title = format!("СОПЕРНИКИ ({})", sim.players.len().saturating_sub(1));
-        painter.text(
-            Pos2::new(left_z.center().x, left_z.top() + 9.0),
-            Align2::CENTER_CENTER,
-            left_title,
-            FontId::proportional(11.5),
-            Color32::from_rgb(156, 178, 206),
-        );
+        if sim.mode == GameMode::TugOfWar {
+            draw_tug_roster_sidebar(&painter, left_z, sim, xf.local_player);
+        } else if sim.mode == GameMode::CoopVsAi {
+            draw_coop_roster_sidebar(&painter, left_z, sim, xf.local_player);
+        } else {
+            let left_title = if sim.mode == GameMode::Triumvirate {
+                format!("ТРИУМВИРАТ ({})", sim.players.len().saturating_sub(1))
+            } else {
+                format!("СОПЕРНИКИ ({})", sim.players.len().saturating_sub(1))
+            };
+            painter.text(
+                Pos2::new(left_z.center().x, left_z.top() + 9.0),
+                Align2::CENTER_CENTER,
+                left_title,
+                FontId::proportional(11.5),
+                Color32::from_rgb(156, 178, 206),
+            );
+        }
     }
 
     // 1. Draw Plateau, Grass Terrain Tiles, and Textured Stone Roads
     match sim.mode {
-        GameMode::PvpSend | GameMode::RaceSurvival | GameMode::ChaosRandom => {
+        GameMode::PvpSend | GameMode::RaceSurvival | GameMode::ChaosRandom | GameMode::Triumvirate | GameMode::Sandbox => {
             for p_state in &sim.players {
                 let is_local = p_state.id == xf.local_player;
                 let is_target = !is_local && input.target_opponent == Some(p_state.id);
                 let is_hovered_opp = !is_local
-                    && matches!(sim.mode, GameMode::PvpSend | GameMode::ChaosRandom)
+                    && sim.mode.allows_sending()
                     && input.active_build.is_none()
                     && hovered_world.map_or(false, |(id, _, _)| id == p_state.id);
                 draw_dual_board_base(
@@ -387,14 +547,18 @@ pub fn draw_battlefield(
         GameMode::TugOfWar => {
             draw_tug_board_base(&painter, xf, sim, assets, &pal);
         }
+        GameMode::CoopVsAi => {
+            draw_coop_board_base(&painter, xf, sim, assets, &pal);
+        }
     }
 
     // 2. Depth-Sorted Props, Towers, Units, and Citadels per Arena
-    let mut arenas_to_draw: Vec<PlayerId> = if sim.mode == GameMode::TugOfWar {
-        vec![PlayerId::P1]
-    } else {
-        sim.players.iter().map(|p| p.id).collect()
-    };
+    let mut arenas_to_draw: Vec<PlayerId> =
+        if matches!(sim.mode, GameMode::TugOfWar | GameMode::CoopVsAi) {
+            vec![PlayerId::P1]
+        } else {
+            sim.players.iter().map(|p| p.id).collect()
+        };
     // Ensure main right arena draws after sidebar minimaps
     arenas_to_draw.sort_by_key(|a| (*a == xf.local_player) as u8);
 
@@ -405,18 +569,38 @@ pub fn draw_battlefield(
         let mut items: Vec<(f32, DepthItem<'_>)> = Vec::new();
 
         // Outer border decorative pines on main arenas only (never inside playable area)
-        if is_main || sim.mode == GameMode::TugOfWar {
-            let (bw, bh) = if sim.mode == GameMode::TugOfWar {
-                (TUG_COLS as f32, TUG_ROWS as f32)
-            } else {
-                (DUAL_COLS as f32, DUAL_ROWS as f32)
+        if is_main || matches!(sim.mode, GameMode::TugOfWar | GameMode::CoopVsAi) {
+            let (bw, bh) = match sim.mode {
+                GameMode::TugOfWar => (TUG_COLS as f32, TUG_ROWS as f32),
+                GameMode::CoopVsAi => {
+                    let (cw, ch) = coop_dimensions(sim.players.len());
+                    (cw as f32, ch as f32)
+                }
+                GameMode::Sandbox if arena == PlayerId::P1 => {
+                    sim.sandbox
+                        .as_ref()
+                        .map_or((DUAL_COLS as f32, DUAL_ROWS as f32), |s| (s.cols as f32, s.rows as f32))
+                }
+                _ => (DUAL_COLS as f32, DUAL_ROWS as f32),
             };
-            collect_border_props(sim.layout, arena, bw, bh, &mut items);
+            collect_border_props(sim.layout, sim.theme, sim.biome, arena, bw, bh, &mut items);
+        }
+        if sim.mode == GameMode::Sandbox && arena == PlayerId::P1 {
+            if let Some(sb) = &sim.sandbox {
+                for ob in &sb.obstacles {
+                    if ob.kind == SandboxTileProp::Obstacle {
+                        items.push((ob.x + ob.y, DepthItem::SandboxBlock { arena, wx: ob.x, wy: ob.y }));
+                    }
+                }
+                for &(px, py) in &sb.extra_portals {
+                    items.push((px + py, DepthItem::Portal { arena, wx: px, wy: py }));
+                }
+            }
         }
 
         // Towers in this arena
         for tower in &sim.towers {
-            let belongs = if sim.mode == GameMode::TugOfWar {
+            let belongs = if matches!(sim.mode, GameMode::TugOfWar | GameMode::CoopVsAi) {
                 arena == PlayerId::P1
             } else {
                 tower.owner == arena
@@ -439,9 +623,26 @@ pub fn draw_battlefield(
             ));
         }
 
+        // Farms in this arena
+        for farm in &sim.farms {
+            let belongs = if matches!(sim.mode, GameMode::TugOfWar | GameMode::CoopVsAi) {
+                arena == PlayerId::P1
+            } else {
+                farm.owner == arena
+            };
+            if !belongs {
+                continue;
+            }
+            let is_selected = input.selected_farm_id == Some(farm.id);
+            items.push((
+                farm.x + farm.y,
+                DepthItem::Farm { farm, is_selected },
+            ));
+        }
+
         // Units in this arena
         for unit in &sim.units {
-            let belongs = if sim.mode == GameMode::TugOfWar {
+            let belongs = if matches!(sim.mode, GameMode::TugOfWar | GameMode::CoopVsAi) {
                 arena == PlayerId::P1
             } else {
                 unit.target_player == arena
@@ -455,8 +656,15 @@ pub fn draw_battlefield(
         // Citadel(s)
         if sim.mode == GameMode::TugOfWar {
             let cy = TUG_ROWS as f32 * 0.5;
-            for (side, x, accent) in [(0, 0.65, pal.p1_accent), (1, TUG_COLS as f32 - 0.65, pal.p2_accent)] {
-                if let Some(p) = sim.players.iter().find(|p| p.id.tug_side() == side) {
+            for (side, x) in [(0, 0.65), (1, TUG_COLS as f32 - 0.65)] {
+                if let Some(_p) = sim
+                    .players
+                    .iter()
+                    .find(|p| p.id.tug_side() == side && !p.eliminated)
+                    .or_else(|| sim.players.iter().find(|p| p.id.tug_side() == side))
+                {
+                    let is_ally = side == xf.local_player.tug_side();
+                    let accent = if is_ally { ALLY_GREEN } else { ENEMY_RED };
                     items.push((
                         x + cy,
                         DepthItem::Citadel {
@@ -464,14 +672,44 @@ pub fn draw_battlefield(
                             wx: x,
                             wy: cy,
                             accent,
-                            is_enemy_tint: side != xf.local_player.tug_side(),
+                            is_enemy_tint: !is_ally,
                         },
                     ));
-                    let _ = p;
                 }
             }
+        } else if sim.mode == GameMode::CoopVsAi {
+            let n = sim.players.len().max(2);
+            let lanes = coop_lane_count(n);
+            for lane in 0..lanes {
+                let route = coop_waypoints(n, lane);
+                if let Some(&(px, py)) = route.first() {
+                    items.push((
+                        px + py,
+                        DepthItem::Portal {
+                            arena: PlayerId::P1,
+                            wx: px,
+                            wy: py,
+                        },
+                    ));
+                }
+            }
+            let (cx, cy) = coop_citadel_pos(n);
+            items.push((
+                cx + cy,
+                DepthItem::Citadel {
+                    arena: PlayerId::P1,
+                    wx: cx,
+                    wy: cy,
+                    accent: ALLY_GREEN,
+                    is_enemy_tint: false,
+                },
+            ));
         } else {
-            let route = dual_waypoints(sim.layout, arena);
+            let route = if sim.mode == GameMode::Sandbox && arena == PlayerId::P1 {
+                sandbox_route(sim)
+            } else {
+                dual_waypoints(sim.layout, arena)
+            };
             // Enemy Spawn Portal depth-sorted right at route start
             let (px, py) = route[0];
             items.push((
@@ -508,44 +746,51 @@ pub fn draw_battlefield(
 
         // Ground selection rings & overdrive under sprites
         for (_, item) in &items {
-            if let DepthItem::Tower {
-                tower,
-                is_selected,
-                in_overdrive,
-            } = item
-            {
-                let c = xf.world_to_screen(tower.owner, tower.x, tower.y);
-                let t_tile = xf.arena_tile(tower.owner);
-                if *in_overdrive {
-                    let pulse = 0.88 + 0.12 * (sim.elapsed * 12.0).sin();
-                    painter.add(Shape::convex_polygon(
-                        ArenaTransform::ground_disk(c, t_tile * 0.56 * pulse),
-                        Color32::from_rgba_unmultiplied(34, 211, 238, 22),
-                        Stroke::new(1.8_f32, Color32::from_rgb(34, 211, 238)),
-                    ));
+            let sel_pos = match item {
+                DepthItem::Tower {
+                    tower,
+                    is_selected,
+                    in_overdrive,
+                } => {
+                    let c = xf.world_to_screen(tower.owner, tower.x, tower.y);
+                    let t_tile = xf.arena_tile(tower.owner);
+                    if *in_overdrive {
+                        let pulse = 0.88 + 0.12 * (sim.elapsed * 12.0).sin();
+                        painter.add(Shape::convex_polygon(
+                            ArenaTransform::ground_disk(c, t_tile * 0.56 * pulse),
+                            Color32::from_rgba_unmultiplied(34, 211, 238, 22),
+                            Stroke::new(1.8_f32, Color32::from_rgb(34, 211, 238)),
+                        ));
+                    }
+                    is_selected.then_some((c, t_tile, Color32::from_rgb(56, 206, 255)))
                 }
-                if *is_selected {
-                    // Glowing cyan octagonal base highlight under the selected tower (Image 3 style)
-                    let pulse = 0.94 + 0.06 * (sim.elapsed * 5.0).sin();
-                    let oct = |rad: f32| -> Vec<Pos2> {
-                        (0..8)
-                            .map(|i| {
-                                let a = i as f32 * std::f32::consts::FRAC_PI_4 + std::f32::consts::FRAC_PI_8;
-                                Pos2::new(c.x + a.cos() * rad, c.y + a.sin() * rad * 0.48)
-                            })
-                            .collect()
-                    };
-                    painter.add(Shape::convex_polygon(
-                        oct(t_tile * 0.76 * pulse),
-                        Color32::from_rgba_unmultiplied(56, 206, 255, 42),
-                        Stroke::new(3.6_f32, Color32::from_rgba_unmultiplied(14, 165, 255, 115)),
-                    ));
-                    painter.add(Shape::convex_polygon(
-                        oct(t_tile * 0.68 * pulse),
-                        Color32::from_rgba_unmultiplied(125, 232, 255, 34),
-                        Stroke::new(2.0_f32, Color32::from_rgb(125, 238, 255)),
-                    ));
+                DepthItem::Farm { farm, is_selected } => {
+                    let c = xf.world_to_screen(farm.owner, farm.x, farm.y);
+                    let f_tile = xf.arena_tile(farm.owner);
+                    is_selected.then_some((c, f_tile, ACCENT_GOLD))
                 }
+                _ => None,
+            };
+            if let Some((c, t_tile, glow_col)) = sel_pos {
+                let pulse = 0.94 + 0.06 * (sim.elapsed * 5.0).sin();
+                let oct = |rad: f32| -> Vec<Pos2> {
+                    (0..8)
+                        .map(|i| {
+                            let a = i as f32 * std::f32::consts::FRAC_PI_4 + std::f32::consts::FRAC_PI_8;
+                            Pos2::new(c.x + a.cos() * rad, c.y + a.sin() * rad * 0.48)
+                        })
+                        .collect()
+                };
+                painter.add(Shape::convex_polygon(
+                    oct(t_tile * 0.76 * pulse),
+                    Color32::from_rgba_unmultiplied(glow_col.r(), glow_col.g(), glow_col.b(), 42),
+                    Stroke::new(3.6_f32, Color32::from_rgba_unmultiplied(glow_col.r(), glow_col.g(), glow_col.b(), 115)),
+                ));
+                painter.add(Shape::convex_polygon(
+                    oct(t_tile * 0.68 * pulse),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 28),
+                    Stroke::new(2.0_f32, glow_col),
+                ));
             }
         }
 
@@ -568,20 +813,53 @@ pub fn draw_battlefield(
                 } => {
                     draw_prop_pine(&arena_painter, xf, arena, wx, wy, kind_idx, scale, flip, sim.theme, assets);
                 }
+                DepthItem::ArchBuilding {
+                    arena,
+                    wx,
+                    wy,
+                    kind,
+                    scale,
+                    flip,
+                } => {
+                    draw_arch_building(&arena_painter, xf, arena, wx, wy, kind, scale, flip, sim.theme, sim.biome, sim.elapsed);
+                }
                 DepthItem::Tower {
                     tower,
                     is_selected,
                     in_overdrive,
                 } => {
+                    let owner_skin = sim
+                        .players
+                        .get(tower.owner.index())
+                        .map(|p| p.skin)
+                        .unwrap_or_default();
                     draw_tower(
                         &arena_painter,
                         xf,
                         tower,
                         sim.theme,
+                        owner_skin,
                         &pal,
                         assets,
                         is_selected,
                         in_overdrive,
+                        sim.elapsed,
+                    );
+                }
+                DepthItem::Farm { farm, is_selected } => {
+                    let owner_skin = sim
+                        .players
+                        .get(farm.owner.index())
+                        .map(|p| p.skin)
+                        .unwrap_or_default();
+                    draw_farm(
+                        &arena_painter,
+                        xf,
+                        farm,
+                        sim.theme,
+                        owner_skin,
+                        assets,
+                        is_selected,
                         sim.elapsed,
                     );
                 }
@@ -596,12 +874,19 @@ pub fn draw_battlefield(
                     is_enemy_tint,
                 } => {
                     let c = xf.world_to_screen(arena, wx, wy);
+                    let owner_skin = sim
+                        .players
+                        .get(arena.index())
+                        .map(|p| p.skin)
+                        .unwrap_or_default();
                     draw_citadel(
                         &arena_painter,
                         c,
                         tile,
                         accent,
                         is_enemy_tint,
+                        sim.theme,
+                        owner_skin,
                         assets.citadel(sim.theme),
                         input.ui_time,
                     );
@@ -617,6 +902,30 @@ pub fn draw_battlefield(
                         sim.elapsed,
                     );
                 }
+                DepthItem::SandboxBlock { arena, wx, wy } => {
+                    let c = xf.world_to_screen(arena, wx, wy);
+                    let (top_c, l_c, r_c, edge_c) = match sim.theme {
+                        VisualTheme::Fantasy => (
+                            Color32::from_rgb(138, 134, 128),
+                            Color32::from_rgb(104, 100, 94),
+                            Color32::from_rgb(76, 72, 68),
+                            Color32::from_rgb(245, 194, 92),
+                        ),
+                        VisualTheme::Military => (
+                            Color32::from_rgb(118, 124, 118),
+                            Color32::from_rgb(86, 92, 86),
+                            Color32::from_rgb(62, 68, 62),
+                            Color32::from_rgb(250, 204, 21),
+                        ),
+                        VisualTheme::SciFi => (
+                            Color32::from_rgb(48, 72, 104),
+                            Color32::from_rgb(32, 52, 82),
+                            Color32::from_rgb(20, 34, 58),
+                            Color32::from_rgb(56, 206, 255),
+                        ),
+                    };
+                    draw_iso_prism(&arena_painter, c, tile, 0.36, 0.36, tile * 0.44, top_c, l_c, r_c, edge_c);
+                }
             }
         }
     }
@@ -626,7 +935,12 @@ pub fn draw_battlefield(
         if xf.arena_slot(proj.target_arena).is_none() {
             continue;
         }
-        draw_projectile(&painter, xf, proj, sim.theme, &pal, sim.elapsed);
+        let owner_skin = sim
+            .players
+            .get(proj.owner.index())
+            .map(|p| p.skin)
+            .unwrap_or_default();
+        draw_projectile(&painter, xf, proj, sim.theme, owner_skin, &pal, sim.elapsed);
     }
 
     for eff in &sim.effects {
@@ -761,6 +1075,8 @@ pub fn draw_battlefield(
         }
     }
 
+    draw_farm_overlays(&painter, xf, sim, input.selected_farm_id, &mut out);
+
     // Unit HP bars overlay
     for unit in &sim.units {
         if xf.arena_slot(unit.target_player).is_none() {
@@ -808,12 +1124,26 @@ pub fn draw_battlefield(
     // Citadel HP bars overlay
     if sim.mode == GameMode::TugOfWar {
         let cy = TUG_ROWS as f32 * 0.5;
-        for (side, x, accent) in [(0, 0.65, pal.p1_accent), (1, TUG_COLS as f32 - 0.65, pal.p2_accent)] {
-            if let Some(p) = sim.players.iter().find(|p| p.id.tug_side() == side) {
+        for (side, x) in [(0, 0.65), (1, TUG_COLS as f32 - 0.65)] {
+            if let Some(p) = sim
+                .players
+                .iter()
+                .filter(|p| p.id.tug_side() == side && !p.eliminated)
+                .max_by_key(|p| p.hp)
+                .or_else(|| sim.players.iter().find(|p| p.id.tug_side() == side))
+            {
+                let is_ally = side == xf.local_player.tug_side();
+                let accent = if is_ally { ALLY_GREEN } else { ENEMY_RED };
                 let c = xf.world_to_screen(PlayerId::P1, x, cy);
                 draw_citadel_hp_bar(&painter, c, xf.tug_tile, accent, p.hp, p.max_hp, assets.citadel(sim.theme));
             }
         }
+    } else if sim.mode == GameMode::CoopVsAi {
+        let n = sim.players.len().max(2);
+        let (cx, cy) = coop_citadel_pos(n);
+        let c = xf.world_to_screen(PlayerId::P1, cx, cy);
+        let (hp, max_hp) = sim.players.first().map(|p| (p.hp, p.max_hp)).unwrap_or((0, 1));
+        draw_citadel_hp_bar(&painter, c, xf.tug_tile, ALLY_GREEN, hp, max_hp, assets.citadel(sim.theme));
     } else {
         for p in &sim.players {
             let Some((_, tile, _)) = xf.arena_slot(p.id) else {
@@ -831,14 +1161,60 @@ pub fn draw_battlefield(
         }
     }
 
+    // Active Superweapon Incoming Target Lock Reticle
+    for sw in &sim.active_superweapons {
+        let (arena, wx, wy) = if let Some(tp) = sw.target {
+            if sim.mode == GameMode::TugOfWar {
+                let side = tp.tug_side();
+                (
+                    PlayerId::P1,
+                    if side == 0 { 1.4 } else { TUG_COLS as f32 - 1.4 },
+                    TUG_ROWS as f32 * 0.5,
+                )
+            } else {
+                let route = dual_waypoints(sim.layout, tp);
+                let (cx, cy) = route.last().copied().unwrap_or((DUAL_COLS as f32 * 0.5, DUAL_ROWS as f32 - 1.5));
+                (tp, cx, cy)
+            }
+        } else if sim.mode == GameMode::CoopVsAi {
+            let (cw, ch) = coop_dimensions(sim.players.len());
+            (PlayerId::P1, cw as f32 * 0.5, ch as f32 * 0.5)
+        } else {
+            (sw.attacker, DUAL_COLS as f32 * 0.5, DUAL_ROWS as f32 * 0.5)
+        };
+        if let Some((_, tile, _)) = xf.arena_slot(arena) {
+            let c = xf.world_to_screen(arena, wx, wy);
+            let pulse = 0.85 + 0.15 * (input.ui_time * 10.0).sin();
+            let rad = tile * 2.1 * pulse;
+            let warn_col = Color32::from_rgb(248, 64, 82);
+            painter.add(Shape::convex_polygon(
+                ArenaTransform::ground_disk(c, rad),
+                Color32::from_rgba_unmultiplied(239, 68, 68, 28),
+                Stroke::new((tile * 0.10).clamp(1.6, 3.2), warn_col),
+            ));
+            painter.add(Shape::convex_polygon(
+                ArenaTransform::ground_disk(c, rad * 0.55),
+                Color32::TRANSPARENT,
+                Stroke::new((tile * 0.06).clamp(1.2, 2.2), ACCENT_GOLD),
+            ));
+            painter.text(
+                c - Vec2::new(0.0, tile * 1.4),
+                Align2::CENTER_CENTER,
+                format!("УДАР {:.1} с", sw.windup_remaining.max(0.0)),
+                FontId::proportional((tile * 0.36).clamp(10.0, 16.0)),
+                warn_col,
+            );
+        }
+    }
+
     // Interactive Supply Drops
     for drop in &sim.supply_drops {
         if xf.arena_slot(drop.arena).is_none() {
             continue;
         }
-        let is_hovered = drop.arena == xf.local_player
+        let is_hovered = (drop.arena == xf.local_player || sim.mode == GameMode::CoopVsAi)
             && hovered_world.map_or(false, |(ho, wx, wy)| {
-                ho == xf.local_player
+                (ho == xf.local_player || sim.mode == GameMode::CoopVsAi)
                     && ((drop.x - wx).powi(2) + (drop.y - wy).powi(2) <= 0.52_f32.powi(2))
             });
         draw_supply_drop(&painter, xf, drop, input.ui_time, is_hovered);
@@ -869,7 +1245,7 @@ pub fn draw_battlefield(
     }
 
     // Eliminated dim overlays
-    if sim.mode != GameMode::TugOfWar {
+    if !matches!(sim.mode, GameMode::TugOfWar | GameMode::CoopVsAi) {
         for p_state in &sim.players {
             if !p_state.eliminated {
                 continue;
@@ -894,12 +1270,31 @@ pub fn draw_battlefield(
     }
 
     // Build Exclusion Guides + Placement Ghost Preview (overlay)
-    if let Some(build_kind) = input.active_build {
+    if input.active_build.is_some() || input.active_build_farm {
         let local_tile = xf.arena_tile(xf.local_player);
         let warn_col = Color32::from_rgba_unmultiplied(248, 113, 113, 28);
         let warn_edge = Color32::from_rgba_unmultiplied(248, 113, 113, 80);
-        if sim.mode != GameMode::TugOfWar {
-            let road_pts: Vec<Pos2> = dual_waypoints(sim.layout, xf.local_player)
+        if sim.mode == GameMode::CoopVsAi {
+            let n = sim.players.len().max(2);
+            for lane in 0..coop_lane_count(n) {
+                let road_pts: Vec<Pos2> = coop_waypoints(n, lane)
+                    .into_iter()
+                    .map(|(wx, wy)| xf.world_to_screen(PlayerId::P1, wx, wy))
+                    .collect();
+                if road_pts.len() >= 2 {
+                    painter.add(Shape::line(
+                        road_pts,
+                        Stroke::new(ROAD_CLEARANCE * 2.0 * local_tile, warn_col),
+                    ));
+                }
+            }
+        } else if sim.mode != GameMode::TugOfWar {
+            let route = if sim.mode == GameMode::Sandbox {
+                sandbox_route(sim)
+            } else {
+                dual_waypoints(sim.layout, xf.local_player)
+            };
+            let road_pts: Vec<Pos2> = route
                 .into_iter()
                 .map(|(wx, wy)| xf.world_to_screen(xf.local_player, wx, wy))
                 .collect();
@@ -911,8 +1306,19 @@ pub fn draw_battlefield(
             }
         }
         for t in &sim.towers {
-            if t.owner == xf.local_player {
+            if t.owner == xf.local_player || sim.mode == GameMode::CoopVsAi {
                 let c = xf.world_to_screen(t.owner, t.x, t.y);
+                let ex_r = TOWER_MIN_SPACING * local_tile;
+                painter.add(Shape::convex_polygon(
+                    ArenaTransform::ground_disk(c, ex_r),
+                    warn_col,
+                    Stroke::new(1.0_f32, warn_edge),
+                ));
+            }
+        }
+        for f in &sim.farms {
+            if f.owner == xf.local_player || sim.mode == GameMode::CoopVsAi {
+                let c = xf.world_to_screen(f.owner, f.x, f.y);
                 let ex_r = TOWER_MIN_SPACING * local_tile;
                 painter.add(Shape::convex_polygon(
                     ArenaTransform::ground_disk(c, ex_r),
@@ -926,86 +1332,199 @@ pub fn draw_battlefield(
             let tile = xf.arena_tile(h_owner);
             let center = xf.world_to_screen(h_owner, wx, wy);
             let footprint_r = TOWER_RADIUS * tile;
-            let owned_count = sim
-                .towers
-                .iter()
-                .filter(|t| t.owner == xf.local_player)
-                .count();
-            let req_cost = if sim.mode == GameMode::ChaosRandom {
-                TowerKind::chaos_roll_cost(owned_count, sim.wave.max(1))
-            } else {
-                build_kind.dynamic_build_cost(owned_count, sim.wave.max(1))
-            };
-            let affordable = input.local_gold >= req_cost;
-            let placement_res = if h_owner != xf.local_player {
-                Err("Территория соперника!")
-            } else if owned_count >= MAX_TOWERS_PER_PLAYER {
-                Err("Лимит: 20 башен на игрока")
-            } else {
-                check_free_placement(sim.mode, sim.layout, h_owner, wx, wy, &sim.towers)
-            };
-            let is_valid = placement_res.is_ok() && affordable;
-            let ring_col = if is_valid {
-                Color32::from_rgb(74, 222, 128)
-            } else {
-                Color32::from_rgb(248, 113, 113)
-            };
+            if let Some(build_kind) = input.active_build {
+                let sb_mode = sim.mode == GameMode::Sandbox && h_owner == PlayerId::P1;
+                let sb_free = sb_mode && sim.sandbox.as_ref().is_some_and(|s| s.free_instant_build);
+                let owned_count = sim
+                    .towers
+                    .iter()
+                    .filter(|t| t.owner == xf.local_player)
+                    .count();
+                let raw_cost = if sim.mode == GameMode::ChaosRandom {
+                    TowerKind::chaos_roll_cost(owned_count, sim.wave.max(1))
+                } else {
+                    build_kind.dynamic_build_cost(owned_count, sim.wave.max(1))
+                };
+                let req_cost = if sb_free {
+                    0
+                } else {
+                    sim.players[xf.local_player.index()].effective_tower_cost(raw_cost)
+                };
+                let affordable = input.local_gold >= req_cost;
+                let max_t = if sb_mode { 64 } else { MAX_TOWERS_PER_PLAYER };
+                let placement_res = if h_owner != xf.local_player && sim.mode != GameMode::CoopVsAi {
+                    Err("Территория соперника!")
+                } else if owned_count >= max_t {
+                    Err("Лимит башен достигнут")
+                } else if let Some(sb) = sim.sandbox.as_ref().filter(|_| sb_mode) {
+                    let route = sandbox_route(sim);
+                    check_sandbox_placement(
+                        sb.cols,
+                        sb.rows,
+                        &route,
+                        &sb.extra_portals,
+                        &sb.obstacles,
+                        &sim.towers,
+                        &sim.farms,
+                        h_owner,
+                        wx,
+                        wy,
+                    )
+                } else {
+                    check_free_placement_full(
+                        sim.mode,
+                        sim.layout,
+                        sim.players.len(),
+                        h_owner,
+                        wx,
+                        wy,
+                        &sim.towers,
+                        &sim.farms,
+                    )
+                };
+                let is_valid = placement_res.is_ok() && affordable;
+                let ring_col = if is_valid {
+                    Color32::from_rgb(74, 222, 128)
+                } else {
+                    Color32::from_rgb(248, 113, 113)
+                };
 
-            let tier = sim.players[xf.local_player.index()].research_tier;
-            let r_px = build_kind.stats(1).range * crate::model::research_range_mult(tier) * tile;
-            painter.add(Shape::convex_polygon(
-                ArenaTransform::ground_disk(center, r_px),
-                Color32::from_rgba_unmultiplied(ring_col.r(), ring_col.g(), ring_col.b(), 22),
-                Stroke::new(
-                    1.6_f32,
-                    Color32::from_rgba_unmultiplied(ring_col.r(), ring_col.g(), ring_col.b(), 170),
-                ),
-            ));
+                let r_px = build_kind.stats(1).range * sim.players[xf.local_player.index()].effective_range_mult() * tile;
+                painter.add(Shape::convex_polygon(
+                    ArenaTransform::ground_disk(center, r_px),
+                    Color32::from_rgba_unmultiplied(ring_col.r(), ring_col.g(), ring_col.b(), 22),
+                    Stroke::new(
+                        1.6_f32,
+                        Color32::from_rgba_unmultiplied(ring_col.r(), ring_col.g(), ring_col.b(), 170),
+                    ),
+                ));
 
-            painter.add(Shape::convex_polygon(
-                ArenaTransform::ground_disk(center, footprint_r),
-                Color32::from_rgba_unmultiplied(ring_col.r(), ring_col.g(), ring_col.b(), 70),
-                Stroke::new(2.2_f32, ring_col),
-            ));
+                painter.add(Shape::convex_polygon(
+                    ArenaTransform::ground_disk(center, footprint_r),
+                    Color32::from_rgba_unmultiplied(ring_col.r(), ring_col.g(), ring_col.b(), 70),
+                    Stroke::new(2.2_f32, ring_col),
+                ));
 
-            let ghost_tint = if is_valid {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 195)
-            } else {
-                Color32::from_rgba_unmultiplied(255, 110, 110, 160)
-            };
-            let tex = assets.iso_tower(sim.theme, build_kind);
-            let w = tile * TOWER_SHEET_SCALE * 0.92;
-            let rect = Rect::from_min_size(
-                Pos2::new(center.x - w * 0.5, center.y - w * TOWER_ANCHOR_Y),
-                Vec2::splat(w),
-            );
-            painter.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), ghost_tint);
-
-            if let Err(reason) = placement_res {
-                painter.text(
-                    center - Vec2::new(0.0, footprint_r + 14.0),
-                    Align2::CENTER_CENTER,
-                    reason,
-                    FontId::proportional(11.5),
-                    Color32::from_rgb(252, 165, 165),
+                let ghost_tint = if is_valid {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 195)
+                } else {
+                    Color32::from_rgba_unmultiplied(255, 110, 110, 160)
+                };
+                let tex = assets.iso_tower(sim.theme, build_kind);
+                let w = tile * TOWER_SHEET_SCALE * 0.92;
+                let rect = Rect::from_min_size(
+                    Pos2::new(center.x - w * 0.5, center.y - w * TOWER_ANCHOR_Y),
+                    Vec2::splat(w),
                 );
-            } else if !affordable {
-                let lbl = format!("Нужно {} зол.", req_cost);
+                painter.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), ghost_tint);
+
+                let lbl = if let Err(reason) = placement_res {
+                    reason.to_string()
+                } else if !affordable {
+                    format!("Нужно {} зол.", req_cost)
+                } else {
+                    format!("{} зол.", req_cost)
+                };
                 painter.text(
                     center - Vec2::new(0.0, footprint_r + 14.0),
                     Align2::CENTER_CENTER,
                     lbl,
                     FontId::proportional(11.5),
-                    Color32::from_rgb(252, 165, 165),
+                    if is_valid {
+                        Color32::from_rgb(134, 239, 172)
+                    } else {
+                        Color32::from_rgb(252, 165, 165)
+                    },
                 );
-            } else {
-                let lbl = format!("{} зол.", req_cost);
+            } else if input.active_build_farm {
+                let sb_mode = sim.mode == GameMode::Sandbox && h_owner == PlayerId::P1;
+                let sb_free = sb_mode && sim.sandbox.as_ref().is_some_and(|s| s.free_instant_build);
+                let owned_farms = sim
+                    .farms
+                    .iter()
+                    .filter(|f| f.owner == xf.local_player)
+                    .count();
+                let req_cost = if sb_free {
+                    0
+                } else {
+                    sim.players[xf.local_player.index()].effective_econ_cost(Farm::build_cost())
+                };
+                let affordable = input.local_gold >= req_cost;
+                let max_f = if sb_mode { 20 } else { MAX_FARMS_PER_PLAYER };
+                let placement_res = if h_owner != xf.local_player && sim.mode != GameMode::CoopVsAi {
+                    Err("Территория соперника!")
+                } else if owned_farms >= max_f {
+                    Err("Лимит ферм достигнут")
+                } else if let Some(sb) = sim.sandbox.as_ref().filter(|_| sb_mode) {
+                    let route = sandbox_route(sim);
+                    check_sandbox_placement(
+                        sb.cols,
+                        sb.rows,
+                        &route,
+                        &sb.extra_portals,
+                        &sb.obstacles,
+                        &sim.towers,
+                        &sim.farms,
+                        h_owner,
+                        wx,
+                        wy,
+                    )
+                } else {
+                    check_free_placement_full(
+                        sim.mode,
+                        sim.layout,
+                        sim.players.len(),
+                        h_owner,
+                        wx,
+                        wy,
+                        &sim.towers,
+                        &sim.farms,
+                    )
+                };
+                let is_valid = placement_res.is_ok() && affordable;
+                let ring_col = if is_valid {
+                    Color32::from_rgb(74, 222, 128)
+                } else {
+                    Color32::from_rgb(248, 113, 113)
+                };
+
+                painter.add(Shape::convex_polygon(
+                    ArenaTransform::ground_disk(center, footprint_r * 1.1),
+                    Color32::from_rgba_unmultiplied(ring_col.r(), ring_col.g(), ring_col.b(), 65),
+                    Stroke::new(2.2_f32, ring_col),
+                ));
+
+                let ghost_tint = if is_valid {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 200)
+                } else {
+                    Color32::from_rgba_unmultiplied(255, 110, 110, 165)
+                };
+                let sheet = assets.farm_sheet(sim.theme);
+                let uv = GameAssets::farm_uv(1);
+                let w = tile * FARM_SHEET_SCALE;
+                let rect = Rect::from_min_size(
+                    Pos2::new(center.x - w * 0.5, center.y - w * FARM_ANCHOR_Y),
+                    Vec2::splat(w),
+                );
+                painter.image(sheet.id(), rect, uv, ghost_tint);
+
+                let lbl = if let Err(reason) = placement_res {
+                    reason.to_string()
+                } else if !affordable {
+                    format!("Нужно {} зол.", req_cost)
+                } else {
+                    format!("Ферма I · {} зол.", req_cost)
+                };
                 painter.text(
                     center - Vec2::new(0.0, footprint_r + 14.0),
                     Align2::CENTER_CENTER,
                     lbl,
                     FontId::proportional(11.5),
-                    Color32::from_rgb(134, 239, 172),
+                    if is_valid {
+                        Color32::from_rgb(134, 239, 172)
+                    } else {
+                        Color32::from_rgb(252, 165, 165)
+                    },
                 );
             }
         }
@@ -1014,7 +1533,8 @@ pub fn draw_battlefield(
     // 5. Handle Click (preserve input mapping)
     if response.clicked() {
         if input.active_build.is_none()
-            && matches!(sim.mode, GameMode::PvpSend | GameMode::ChaosRandom)
+            && !input.active_build_farm
+            && sim.mode.allows_sending()
         {
             out.clicked_opponent = hover_pos.and_then(|position| {
                 sim.players
@@ -1037,19 +1557,23 @@ pub fn draw_battlefield(
             }
         }
         if let Some((owner, wx, wy)) = hovered_world {
-            let hit_drop = if owner == xf.local_player {
+            let hit_drop = if owner == xf.local_player || sim.mode == GameMode::CoopVsAi {
                 let d_r_sq = 0.52_f32.powi(2);
                 sim.supply_drops
                     .iter()
-                    .find(|d| d.arena == owner && ((d.x - wx).powi(2) + (d.y - wy).powi(2) <= d_r_sq))
+                    .find(|d| {
+                        (sim.mode == GameMode::CoopVsAi || d.arena == owner)
+                            && ((d.x - wx).powi(2) + (d.y - wy).powi(2) <= d_r_sq)
+                    })
             } else {
                 None
             };
             if let Some(d) = hit_drop {
                 out.clicked_drop_id = Some(d.id);
             } else if owner != xf.local_player
-                && matches!(sim.mode, GameMode::PvpSend | GameMode::ChaosRandom)
+                && sim.mode.allows_sending()
                 && input.active_build.is_none()
+                && !input.active_build_farm
             {
                 let is_alive = sim
                     .players
@@ -1061,10 +1585,21 @@ pub fn draw_battlefield(
             } else {
                 let hit_r_sq = (TOWER_RADIUS + 0.08).powi(2);
                 let hit_tower = sim.towers.iter().find(|t| {
-                    t.owner == owner && ((t.x - wx).powi(2) + (t.y - wy).powi(2) <= hit_r_sq)
+                    (sim.mode == GameMode::CoopVsAi || t.owner == owner)
+                        && ((t.x - wx).powi(2) + (t.y - wy).powi(2) <= hit_r_sq)
                 });
+                let hit_farm = if hit_tower.is_none() {
+                    sim.farms.iter().find(|f| {
+                        (sim.mode == GameMode::CoopVsAi || f.owner == owner)
+                            && ((f.x - wx).powi(2) + (f.y - wy).powi(2) <= hit_r_sq)
+                    })
+                } else {
+                    None
+                };
                 if let Some(t) = hit_tower {
                     out.clicked_tower_id = Some(t.id);
+                } else if let Some(f) = hit_farm {
+                    out.clicked_farm_id = Some(f.id);
                 } else {
                     out.clicked_world = Some((owner, wx, wy));
                 }
@@ -1080,25 +1615,64 @@ fn draw_green_valley_backdrop(
     rect: Rect,
     xf: ArenaTransform,
     theme: VisualTheme,
+    biome: BiomeKind,
+    elapsed: f32,
     assets: &GameAssets,
 ) {
-    // Epoch-specific isometric ground backdrop covering the entire battlefield canvas edge-to-edge
-    let (center_col, mid_col, edge_col) = match theme {
-        VisualTheme::SciFi => (
-            Color32::from_rgb(186, 206, 232),
-            Color32::from_rgb(138, 162, 194),
-            Color32::from_rgb(86, 108, 140),
+    // Biome + Epoch isometric backdrop covering the entire battlefield canvas edge-to-edge
+    let (center_col, mid_col, edge_col) = match biome {
+        BiomeKind::Islands => (
+            Color32::from_rgb(38, 134, 174),
+            Color32::from_rgb(20, 88, 128),
+            Color32::from_rgb(10, 46, 78),
         ),
-        VisualTheme::Fantasy => (
-            Color32::from_rgb(168, 224, 128),
-            Color32::from_rgb(120, 178, 96),
-            Color32::from_rgb(78, 126, 72),
+        BiomeKind::Snow => (
+            Color32::from_rgb(214, 232, 248),
+            Color32::from_rgb(156, 186, 214),
+            Color32::from_rgb(92, 122, 152),
         ),
-        VisualTheme::Military => (
-            Color32::from_rgb(188, 194, 172),
-            Color32::from_rgb(142, 148, 128),
-            Color32::from_rgb(96, 102, 86),
+        BiomeKind::Desert => (
+            Color32::from_rgb(232, 194, 132),
+            Color32::from_rgb(184, 140, 82),
+            Color32::from_rgb(118, 82, 44),
         ),
+        BiomeKind::Mountains => (
+            Color32::from_rgb(162, 172, 184),
+            Color32::from_rgb(112, 122, 136),
+            Color32::from_rgb(66, 74, 86),
+        ),
+        BiomeKind::Industrial => (
+            Color32::from_rgb(154, 158, 146),
+            Color32::from_rgb(106, 112, 102),
+            Color32::from_rgb(64, 68, 62),
+        ),
+        BiomeKind::RuinedCity => (
+            Color32::from_rgb(142, 136, 132),
+            Color32::from_rgb(96, 92, 88),
+            Color32::from_rgb(56, 54, 52),
+        ),
+        BiomeKind::Metropolis => (
+            Color32::from_rgb(74, 102, 148),
+            Color32::from_rgb(36, 56, 88),
+            Color32::from_rgb(14, 24, 44),
+        ),
+        BiomeKind::Plains => (
+            Color32::from_rgb(184, 216, 134),
+            Color32::from_rgb(134, 168, 92),
+            Color32::from_rgb(84, 112, 58),
+        ),
+        BiomeKind::Forest => match theme {
+            VisualTheme::SciFi => (
+                Color32::from_rgb(156, 186, 212),
+                Color32::from_rgb(110, 142, 172),
+                Color32::from_rgb(66, 90, 118),
+            ),
+            _ => (
+                Color32::from_rgb(158, 212, 120),
+                Color32::from_rgb(108, 162, 86),
+                Color32::from_rgb(64, 108, 56),
+            ),
+        },
     };
 
     // Determine isometric tile size & center anchor from the main playable arena so the background
@@ -1113,7 +1687,22 @@ fn draw_green_valley_backdrop(
     // 10x7 smooth vertex-shaded isometric terrain mesh filling the full canvas
     let gx = 10_usize;
     let gy = 7_usize;
-    let mut mesh = Mesh::with_texture(assets.terrain_tex(theme).id());
+    let textured_bg = biome != BiomeKind::Islands;
+    let mut mesh = if textured_bg {
+        Mesh::with_texture(assets.terrain_tex(theme).id())
+    } else {
+        Mesh::default()
+    };
+    let wash_alpha: u8 = match biome {
+        BiomeKind::Snow => 176,
+        BiomeKind::Desert => 162,
+        BiomeKind::Mountains | BiomeKind::Industrial | BiomeKind::RuinedCity => 136,
+        BiomeKind::Metropolis => 148,
+        BiomeKind::Plains => 68,
+        BiomeKind::Forest | BiomeKind::Islands => 0,
+    };
+    let mut wash_mesh = (textured_bg && wash_alpha > 0).then(Mesh::default);
+
     for iy in 0..=gy {
         let fy = iy as f32 / gy as f32;
         let py = rect.top() + fy * rect.height();
@@ -1138,6 +1727,13 @@ fn draw_green_valley_backdrop(
                 uv: Pos2::new(iso_u, iso_v),
                 color: col,
             });
+            if let Some(w_mesh) = wash_mesh.as_mut() {
+                w_mesh.vertices.push(Vertex {
+                    pos: Pos2::new(px, py),
+                    uv: Pos2::ZERO,
+                    color: Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), wash_alpha),
+                });
+            }
         }
     }
     let stride = (gx + 1) as u32;
@@ -1148,9 +1744,35 @@ fn draw_green_valley_backdrop(
             let i2 = i0 + stride + 1;
             let i3 = i0 + stride;
             mesh.indices.extend_from_slice(&[i0, i1, i2, i0, i2, i3]);
+            if let Some(w_mesh) = wash_mesh.as_mut() {
+                w_mesh.indices.extend_from_slice(&[i0, i1, i2, i0, i2, i3]);
+            }
         }
     }
     painter.add(Shape::mesh(mesh));
+    if let Some(w_mesh) = wash_mesh {
+        painter.add(Shape::mesh(w_mesh));
+    }
+
+    if biome == BiomeKind::Islands {
+        let wave_col = Color32::from_rgba_unmultiplied(165, 243, 252, 56);
+        for row in 0..11 {
+            let y0 = rect.top() + (row as f32 + 0.45) * rect.height() / 11.0;
+            let shift = (elapsed * 18.0 + row as f32 * 42.0).sin() * 26.0;
+            let x0 = rect.left() + ((row as f32 * 157.0 + shift) % (rect.width() * 0.72).max(100.0));
+            let x1 = x0 + 96.0;
+            let mid = Pos2::new((x0 + x1) * 0.5, y0 + 14.0);
+            painter.line_segment([Pos2::new(x0, y0), mid], Stroke::new(2.0_f32, wave_col));
+            painter.line_segment([mid, Pos2::new(x1, y0 + 22.0)], Stroke::new(1.5_f32, wave_col));
+        }
+    } else if biome == BiomeKind::Metropolis {
+        let grid_c = Color32::from_rgba_unmultiplied(56, 206, 255, 32);
+        for step in -4..12 {
+            let p_a = xf.world_to_screen(xf.local_player, step as f32 * 3.0, -8.0);
+            let p_b = xf.world_to_screen(xf.local_player, step as f32 * 3.0, 24.0);
+            painter.line_segment([p_a, p_b], Stroke::new(1.0_f32, grid_c));
+        }
+    }
 }
 
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -1164,6 +1786,8 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 
 fn collect_border_props<'a>(
     layout: MapLayout,
+    theme: VisualTheme,
+    biome: BiomeKind,
     arena: PlayerId,
     bw: f32,
     bh: f32,
@@ -1174,32 +1798,52 @@ fn collect_border_props<'a>(
         MapLayout::Spiral => 53_u32,
         MapLayout::Zigzag => 97_u32,
     };
-    let base_seed = layout_seed.wrapping_add(arena.0 as u32 * 31);
+    let base_seed = layout_seed
+        .wrapping_add(arena.0 as u32 * 31)
+        .wrapping_add((biome as u32).wrapping_mul(131));
+
+    // Place 2 perimeter isometric bridges anchored safely outside road approaches
+    for (bx, by, flip) in [(-1.35, 1.35, false), (bw + 1.55, bh * 0.52, true)] {
+        if matches!(biome, BiomeKind::Islands | BiomeKind::Forest | BiomeKind::Metropolis | BiomeKind::Plains) {
+            items.push((
+                bx + by,
+                DepthItem::ArchBuilding {
+                    arena,
+                    wx: bx,
+                    wy: by,
+                    kind: ArchKind::Bridge,
+                    scale: 1.05,
+                    flip,
+                },
+            ));
+        }
+    }
+
     let mut spots = Vec::new();
     // Perimeter valley props spaced cleanly outside back rims & below front cliff walls
     let step = 2.25_f32;
     let mut k = 0.5_f32;
     while k < bw - 0.3 {
-        spots.push((k, -0.78));
-        spots.push((k - 0.5, -2.35));
+        spots.push((k, -0.82));
+        spots.push((k - 0.5, -2.45));
         k += step;
     }
     let mut k = 0.5_f32;
     while k < bh - 0.3 {
-        spots.push((-0.78, k));
-        spots.push((-2.35, k - 0.4));
+        spots.push((-0.82, k));
+        spots.push((-2.45, k - 0.4));
         k += step;
     }
     let mut k = 0.8_f32;
     while k < bh - 0.8 {
-        spots.push((bw + 1.48, k));
-        spots.push((bw + 3.05, k + 0.5));
+        spots.push((bw + 1.52, k));
+        spots.push((bw + 3.15, k + 0.5));
         k += step * 1.1;
     }
     let mut k = 0.8_f32;
     while k < bw - 0.8 {
-        spots.push((k, bh + 1.48));
-        spots.push((k + 0.5, bh + 3.05));
+        spots.push((k, bh + 1.52));
+        spots.push((k + 0.5, bh + 3.15));
         k += step * 1.1;
     }
     // Outer quadrants around the valley floor (safely clear of playable cliff apron)
@@ -1214,31 +1858,93 @@ fn collect_border_props<'a>(
 
     for (idx, (wx, wy)) in spots.into_iter().enumerate() {
         let h = base_seed.wrapping_add((idx as u32).wrapping_mul(2654435761));
-        if h % 4 == 0 {
+        if h % 5 == 0 {
             continue;
         }
-        let jx = ((h % 100) as f32 / 100.0 - 0.5) * 0.42;
-        let jy = (((h >> 8) % 100) as f32 / 100.0 - 0.5) * 0.42;
+        let jx = ((h % 100) as f32 / 100.0 - 0.5) * 0.38;
+        let jy = (((h >> 8) % 100) as f32 / 100.0 - 0.5) * 0.38;
         let kind_idx = ((h >> 16) as usize) % 3;
-        let scale = 0.78 + (((h >> 20) % 30) as f32) / 100.0;
+        let scale = 0.82 + (((h >> 20) % 28) as f32) / 100.0;
         let flip = (h & 1) == 1;
         let px = wx + jx;
         let py = wy + jy;
-        // Guard: keep clear of both the playable diamond and front cliff drop face!
-        if px > -0.35 && px < bw + 1.05 && py > -0.35 && py < bh + 1.05 {
+        // Strict guard: never encroach on playable diamond or front cliff apron!
+        if px > -0.45 && px < bw + 1.15 && py > -0.45 && py < bh + 1.15 {
             continue;
         }
-        items.push((
-            px + py,
-            DepthItem::Prop {
-                arena,
-                wx: px,
-                wy: py,
-                kind_idx,
-                scale,
-                flip,
+        let arch_roll = (h >> 11) % 10;
+        let arch_opt: Option<ArchKind> = match biome {
+            BiomeKind::Metropolis => match arch_roll {
+                0..=2 => Some(ArchKind::Skyscraper),
+                3..=4 => Some(ArchKind::House),
+                5 => Some(ArchKind::Watchtower),
+                6 => Some(ArchKind::Warehouse),
+                _ => None,
             },
-        ));
+            BiomeKind::Industrial => match arch_roll {
+                0..=2 => Some(ArchKind::Factory),
+                3..=4 => Some(ArchKind::Warehouse),
+                5 => Some(ArchKind::Watchtower),
+                _ => None,
+            },
+            BiomeKind::RuinedCity => match arch_roll {
+                0..=3 => Some(ArchKind::Ruins),
+                4..=5 => Some(ArchKind::House),
+                6 => Some(ArchKind::Skyscraper),
+                _ => None,
+            },
+            BiomeKind::Plains | BiomeKind::Forest => match arch_roll {
+                0 => Some(ArchKind::House),
+                1 => Some(ArchKind::Warehouse),
+                2 => Some(ArchKind::Watchtower),
+                3 if theme != VisualTheme::Fantasy => Some(ArchKind::Factory),
+                _ => None,
+            },
+            BiomeKind::Desert => match arch_roll {
+                0..=1 => Some(ArchKind::Ruins),
+                2 => Some(ArchKind::Watchtower),
+                3 => Some(ArchKind::Warehouse),
+                _ => None,
+            },
+            BiomeKind::Snow | BiomeKind::Mountains => match arch_roll {
+                0 => Some(ArchKind::Watchtower),
+                1 => Some(ArchKind::Warehouse),
+                2 => Some(ArchKind::Ruins),
+                3 if matches!(theme, VisualTheme::Military | VisualTheme::SciFi) => Some(ArchKind::Factory),
+                _ => None,
+            },
+            BiomeKind::Islands => match arch_roll {
+                0 => Some(ArchKind::Watchtower),
+                1 => Some(ArchKind::Warehouse),
+                2 => Some(ArchKind::House),
+                _ => None,
+            },
+        };
+        if let Some(kind) = arch_opt {
+            items.push((
+                px + py,
+                DepthItem::ArchBuilding {
+                    arena,
+                    wx: px,
+                    wy: py,
+                    kind,
+                    scale,
+                    flip,
+                },
+            ));
+        } else if !matches!(biome, BiomeKind::Desert | BiomeKind::Metropolis) || idx % 3 == 0 {
+            items.push((
+                px + py,
+                DepthItem::Prop {
+                    arena,
+                    wx: px,
+                    wy: py,
+                    kind_idx,
+                    scale,
+                    flip,
+                },
+            ));
+        }
     }
 }
 
@@ -1333,9 +2039,283 @@ fn draw_dual_board_base(
         );
     }
 
-    draw_platform(painter, xf, arena, DUAL_COLS, DUAL_ROWS, sim, assets, pal);
-    let route = dual_waypoints(sim.layout, arena);
+    let (bw, bh) = if sim.mode == GameMode::Sandbox && arena == PlayerId::P1 {
+        sim.sandbox.as_ref().map_or((DUAL_COLS, DUAL_ROWS), |s| (s.cols as i32, s.rows as i32))
+    } else {
+        (DUAL_COLS, DUAL_ROWS)
+    };
+    draw_platform(painter, xf, arena, bw, bh, sim, assets, pal);
+
+    // Draw Sandbox custom painted tiles + extra portal feeder branches before main road
+    if sim.mode == GameMode::Sandbox && arena == PlayerId::P1 {
+        if let Some(sb) = &sim.sandbox {
+            for ob in &sb.obstacles {
+                let patch_col = match ob.kind {
+                    SandboxTileProp::Obstacle => continue,
+                    SandboxTileProp::GrassTile => Color32::from_rgba_unmultiplied(74, 182, 92, 145),
+                    SandboxTileProp::SandTile => Color32::from_rgba_unmultiplied(232, 192, 112, 165),
+                    SandboxTileProp::SnowTile => Color32::from_rgba_unmultiplied(228, 244, 255, 195),
+                    SandboxTileProp::MetalTile => Color32::from_rgba_unmultiplied(64, 118, 168, 165),
+                };
+                let (gx, gy) = (ob.x.floor(), ob.y.floor());
+                let quad = vec![
+                    xf.world_to_screen(arena, gx + 0.04, gy + 0.04),
+                    xf.world_to_screen(arena, gx + 0.96, gy + 0.04),
+                    xf.world_to_screen(arena, gx + 0.96, gy + 0.96),
+                    xf.world_to_screen(arena, gx + 0.04, gy + 0.96),
+                ];
+                painter.add(Shape::convex_polygon(quad, patch_col, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 45))));
+            }
+        }
+    }
+
+    let route = if sim.mode == GameMode::Sandbox && arena == PlayerId::P1 {
+        sandbox_route(sim)
+    } else {
+        dual_waypoints(sim.layout, arena)
+    };
+    if sim.mode == GameMode::Sandbox && arena == PlayerId::P1 {
+        if let Some(sb) = &sim.sandbox {
+            let cit = route.last().copied().unwrap_or((bw as f32 - 2.0, bh as f32 - 1.8));
+            for &(px, py) in &sb.extra_portals {
+                draw_road_polyline(painter, xf, arena, &[(px, py), cit], sim.theme, assets, pal, sim.elapsed);
+            }
+        }
+    }
     draw_road_polyline(painter, xf, arena, &route, sim.theme, assets, pal, sim.elapsed);
+
+    if sim.mode == GameMode::Sandbox && arena == PlayerId::P1 && !sim.sandbox.as_ref().map_or(true, |s| s.custom_waypoints.is_empty()) {
+        for (idx, &(wx, wy)) in route.iter().enumerate() {
+            let c = xf.world_to_screen(arena, wx, wy);
+            painter.circle_filled(c, 8.5, Color32::from_rgb(16, 42, 68));
+            painter.circle_stroke(c, 8.5, Stroke::new(1.5_f32, Color32::from_rgb(56, 206, 255)));
+            painter.text(c, Align2::CENTER_CENTER, format!("{}", idx + 1), FontId::proportional(10.0), Color32::WHITE);
+        }
+    }
+}
+
+fn draw_coop_board_base(
+    painter: &Painter,
+    xf: ArenaTransform,
+    sim: &SimSnapshot,
+    assets: &GameAssets,
+    pal: &ThemePalette,
+) {
+    let n = sim.players.len().max(2);
+    let (cw, ch) = coop_dimensions(n);
+    draw_platform(painter, xf, PlayerId::P1, cw, ch, sim, assets, pal);
+    let lanes = coop_lane_count(n);
+    for lane in 0..lanes {
+        let route = coop_waypoints(n, lane);
+        draw_road_polyline(painter, xf, PlayerId::P1, &route, sim.theme, assets, pal, sim.elapsed);
+    }
+    let (cx, cy) = coop_citadel_pos(n);
+    let c_px = xf.world_to_screen(PlayerId::P1, cx, cy);
+    painter.add(Shape::convex_polygon(
+        ArenaTransform::ground_disk(c_px, xf.tug_tile * 1.45),
+        Color32::from_rgba_unmultiplied(ALLY_GREEN.r(), ALLY_GREEN.g(), ALLY_GREEN.b(), 18),
+        Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(ALLY_GREEN.r(), ALLY_GREEN.g(), ALLY_GREEN.b(), 110)),
+    ));
+}
+
+fn draw_coop_roster_sidebar(
+    painter: &Painter,
+    zone: Rect,
+    sim: &SimSnapshot,
+    local_player: PlayerId,
+) {
+    let side_clip = painter.with_clip_rect(zone);
+    let pad = 6.0;
+    let inner = zone.shrink2(Vec2::new(pad, 6.0));
+    let n = sim.players.len().max(2);
+    let (cw, ch) = coop_dimensions(n);
+    let lanes = coop_lane_count(n);
+
+    // Header
+    let hdr_rect = Rect::from_min_size(inner.min, Vec2::new(inner.width(), 28.0));
+    draw_chamfer_panel(
+        &side_clip,
+        hdr_rect,
+        6.0,
+        BG_INSET,
+        Color32::from_rgba_unmultiplied(ALLY_GREEN.r(), ALLY_GREEN.g(), ALLY_GREEN.b(), 165),
+        false,
+    );
+    draw_icon(
+        &side_clip,
+        Pos2::new(hdr_rect.left() + 16.0, hdr_rect.center().y),
+        14.0,
+        UiIcon::Users,
+        ALLY_GREEN,
+    );
+    side_clip.text(
+        Pos2::new(hdr_rect.left() + 30.0, hdr_rect.center().y),
+        Align2::LEFT_CENTER,
+        format!("КООПЕРАЦИЯ ({n})"),
+        FontId::proportional(13.0),
+        Color32::WHITE,
+    );
+    side_clip.text(
+        Pos2::new(hdr_rect.right() - 8.0, hdr_rect.center().y),
+        Align2::RIGHT_CENTER,
+        format!("Волна {}/{}", sim.wave, GameMode::COOP_MAX_WAVES),
+        FontId::proportional(11.5),
+        NEUTRAL_BLUE,
+    );
+
+    // Dynamic arena info strip
+    let info_r = Rect::from_min_size(
+        Pos2::new(inner.left(), hdr_rect.bottom() + 6.0),
+        Vec2::new(inner.width(), 24.0),
+    );
+    side_clip.rect_filled(info_r, 4.0, Color32::from_rgba_unmultiplied(56, 189, 248, 22));
+    side_clip.rect_stroke(
+        info_r,
+        4.0,
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(NEUTRAL_BLUE.r(), NEUTRAL_BLUE.g(), NEUTRAL_BLUE.b(), 120)),
+    );
+    side_clip.text(
+        info_r.center(),
+        Align2::CENTER_CENTER,
+        format!("Карта {}×{}  ·  Фронтов: {}  ·  Вместе!", cw, ch, lanes),
+        FontId::proportional(10.8),
+        Color32::from_rgb(206, 232, 248),
+    );
+
+    // Shared Bastion HP banner
+    let shared_hp = sim.players.first().map(|p| (p.hp.max(0), p.max_hp.max(1))).unwrap_or((0, 1));
+    let hp_frac = (shared_hp.0 as f32 / shared_hp.1 as f32).clamp(0.0, 1.0);
+    let hp_r = Rect::from_min_size(
+        Pos2::new(inner.left(), info_r.bottom() + 6.0),
+        Vec2::new(inner.width(), 30.0),
+    );
+    draw_chamfer_panel(&side_clip, hp_r, 5.0, BG_PANEL, ALLY_GREEN, false);
+    side_clip.text(
+        Pos2::new(hp_r.left() + 10.0, hp_r.top() + 9.0),
+        Align2::LEFT_CENTER,
+        "ОБЩИЙ БАСТИОН",
+        FontId::proportional(10.5),
+        ALLY_GREEN,
+    );
+    side_clip.text(
+        Pos2::new(hp_r.right() - 10.0, hp_r.top() + 9.0),
+        Align2::RIGHT_CENTER,
+        format!("{}/{}", shared_hp.0, shared_hp.1),
+        FontId::proportional(10.8),
+        Color32::WHITE,
+    );
+    let bar_bg = Rect::from_min_size(
+        Pos2::new(hp_r.left() + 8.0, hp_r.bottom() - 9.0),
+        Vec2::new(hp_r.width() - 16.0, 5.0),
+    );
+    side_clip.rect_filled(bar_bg, 2.5, Color32::from_rgb(16, 28, 42));
+    side_clip.rect_filled(
+        Rect::from_min_size(bar_bg.min, Vec2::new(bar_bg.width() * hp_frac, bar_bg.height())),
+        2.5,
+        if hp_frac > 0.45 { ALLY_GREEN } else { ENEMY_RED },
+    );
+
+    let mut cur_y = hp_r.bottom() + 8.0;
+    let avail_h = (inner.bottom() - cur_y).max(120.0);
+    let count = sim.players.len().max(1) as f32;
+    let row_gap = 5.0;
+    let row_h = ((avail_h - row_gap * count) / count).clamp(44.0, 68.0);
+
+    for p in &sim.players {
+        if cur_y + row_h > inner.bottom() + 2.0 {
+            break;
+        }
+        let is_me = p.id == local_player;
+        let row_r = Rect::from_min_size(Pos2::new(inner.left(), cur_y), Vec2::new(inner.width(), row_h));
+        let row_fill = if is_me {
+            Color32::from_rgba_unmultiplied(14, 46, 54, 240)
+        } else {
+            BG_PANEL
+        };
+        let border_col = if p.disconnected {
+            Color32::from_rgb(88, 98, 114)
+        } else if is_me {
+            ALLY_GREEN
+        } else {
+            Color32::from_rgba_unmultiplied(ALLY_GREEN.r(), ALLY_GREEN.g(), ALLY_GREEN.b(), 125)
+        };
+        draw_chamfer_panel(&side_clip, row_r, 6.0, row_fill, border_col, is_me);
+
+        side_clip.rect_filled(
+            Rect::from_min_size(row_r.min + Vec2::new(2.0, 5.0), Vec2::new(3.5, row_h - 10.0)),
+            1.5,
+            ALLY_GREEN,
+        );
+        let dot_c = Pos2::new(row_r.left() + 14.0, row_r.top() + row_h * 0.34);
+        if is_me {
+            side_clip.circle_stroke(dot_c, 6.2, Stroke::new(1.3_f32, NEUTRAL_BLUE));
+        }
+        side_clip.circle_filled(dot_c, 4.2, ALLY_GREEN);
+
+        let (conn_txt, conn_col) = if p.disconnected {
+            ("Вышел", ENEMY_RED)
+        } else if p.is_bot {
+            ("Союзн. ИИ", NEUTRAL_BLUE)
+        } else {
+            ("Онлайн", ALLY_GREEN)
+        };
+        side_clip.text(
+            Pos2::new(row_r.right() - 8.0, dot_c.y),
+            Align2::RIGHT_CENTER,
+            conn_txt,
+            FontId::proportional(10.2),
+            conn_col,
+        );
+
+        let name_lbl = if is_me {
+            format!("{} [Вы]", p.name)
+        } else {
+            p.name.clone()
+        };
+        let name_clip_r = Rect::from_min_max(
+            Pos2::new(row_r.left() + 23.0, row_r.top() + 2.0),
+            Pos2::new((row_r.right() - 62.0).max(row_r.left() + 48.0), row_r.top() + row_h * 0.56),
+        );
+        side_clip.with_clip_rect(name_clip_r).text(
+            Pos2::new(name_clip_r.left(), dot_c.y),
+            Align2::LEFT_CENTER,
+            name_lbl,
+            FontId::proportional(11.8),
+            Color32::WHITE,
+        );
+
+        let stats_y = row_r.top() + row_h * 0.74;
+        let towers_n = sim.towers.iter().filter(|t| t.owner == p.id).count();
+        let farms_n = sim.farms.iter().filter(|f| f.owner == p.id).count();
+        side_clip.text(
+            Pos2::new(row_r.left() + 12.0, stats_y),
+            Align2::LEFT_CENTER,
+            format!("Баш: {}  Ферм: {}", towers_n, farms_n),
+            FontId::proportional(10.4),
+            Color32::from_rgb(198, 220, 240),
+        );
+
+        let kill_x = row_r.center().x + 6.0;
+        draw_icon(&side_clip, Pos2::new(kill_x, stats_y), 11.5, UiIcon::Crosshair, Color32::from_rgb(203, 213, 225));
+        side_clip.text(
+            Pos2::new(kill_x + 9.0, stats_y),
+            Align2::LEFT_CENTER,
+            format!("{}", p.enemies_killed),
+            FontId::proportional(10.4),
+            Color32::from_rgb(226, 232, 240),
+        );
+
+        draw_icon(&side_clip, Pos2::new(row_r.right() - 48.0, stats_y), 11.0, UiIcon::Coin, Color32::from_rgb(250, 204, 21));
+        side_clip.text(
+            Pos2::new(row_r.right() - 8.0, stats_y),
+            Align2::RIGHT_CENTER,
+            format!("{}", p.gold),
+            FontId::proportional(10.5),
+            Color32::from_rgb(250, 204, 21),
+        );
+
+        cur_y += row_h + row_gap;
+    }
 }
 
 fn draw_tug_board_base(
@@ -1349,6 +2329,287 @@ fn draw_tug_board_base(
     for lane in 0..=1 {
         let route = tug_waypoints(lane, PlayerId::P2);
         draw_road_polyline(painter, xf, PlayerId::P1, &route, sim.theme, assets, pal, sim.elapsed);
+    }
+    // Crisp territory divider (Ally Green half | Neutral Blue axis | Enemy Red half)
+    let mid_x = TUG_COLS as f32 * 0.5;
+    let p_top = xf.world_to_screen(PlayerId::P1, mid_x, 0.25);
+    let p_bot = xf.world_to_screen(PlayerId::P1, mid_x, TUG_ROWS as f32 - 0.25);
+    let dir = (p_bot - p_top).normalized();
+    let norm = Vec2::new(-dir.y, dir.x);
+    let left_offset = if xf.local_player.tug_side() == 0 {
+        -norm * 3.0
+    } else {
+        norm * 3.0
+    };
+    let right_offset = -left_offset;
+    painter.line_segment(
+        [p_top, p_bot],
+        Stroke::new(2.0_f32, Color32::from_rgba_unmultiplied(NEUTRAL_BLUE.r(), NEUTRAL_BLUE.g(), NEUTRAL_BLUE.b(), 145)),
+    );
+    painter.line_segment(
+        [p_top + left_offset, p_bot + left_offset],
+        Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(ALLY_GREEN.r(), ALLY_GREEN.g(), ALLY_GREEN.b(), 125)),
+    );
+    painter.line_segment(
+        [p_top + right_offset, p_bot + right_offset],
+        Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(ENEMY_RED.r(), ENEMY_RED.g(), ENEMY_RED.b(), 125)),
+    );
+}
+
+fn draw_tug_roster_sidebar(
+    painter: &Painter,
+    zone: Rect,
+    sim: &SimSnapshot,
+    local_player: PlayerId,
+) {
+    let side_clip = painter.with_clip_rect(zone);
+    let pad = 6.0;
+    let inner = zone.shrink2(Vec2::new(pad, 6.0));
+    let my_side = local_player.tug_side();
+
+    // Header
+    let hdr_rect = Rect::from_min_size(inner.min, Vec2::new(inner.width(), 28.0));
+    draw_chamfer_panel(
+        &side_clip,
+        hdr_rect,
+        6.0,
+        BG_INSET,
+        Color32::from_rgba_unmultiplied(NEUTRAL_BLUE.r(), NEUTRAL_BLUE.g(), NEUTRAL_BLUE.b(), 160),
+        false,
+    );
+    draw_icon(
+        &side_clip,
+        Pos2::new(hdr_rect.left() + 16.0, hdr_rect.center().y),
+        14.0,
+        UiIcon::Users,
+        NEUTRAL_BLUE,
+    );
+    side_clip.text(
+        Pos2::new(hdr_rect.left() + 30.0, hdr_rect.center().y),
+        Align2::LEFT_CENTER,
+        format!("УЧАСТНИКИ ({})", sim.players.len()),
+        FontId::proportional(13.0),
+        Color32::WHITE,
+    );
+    side_clip.text(
+        Pos2::new(hdr_rect.right() - 8.0, hdr_rect.center().y),
+        Align2::RIGHT_CENTER,
+        format!("Волна {}", sim.wave),
+        FontId::proportional(11.5),
+        NEUTRAL_BLUE,
+    );
+
+    // Compact legend: Ally Green | Enemy Red | Info Blue
+    let leg_y = hdr_rect.bottom() + 11.0;
+    let leg_w = inner.width() / 3.0;
+    for (idx, (col, label)) in [
+        (ALLY_GREEN, "Союзник"),
+        (ENEMY_RED, "Противник"),
+        (NEUTRAL_BLUE, "Система"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let lx = inner.left() + idx as f32 * leg_w + 8.0;
+        side_clip.circle_filled(Pos2::new(lx, leg_y), 3.8, col);
+        side_clip.text(
+            Pos2::new(lx + 8.0, leg_y),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(10.5),
+            col,
+        );
+    }
+
+    let allies: Vec<&crate::model::PlayerState> = sim
+        .players
+        .iter()
+        .filter(|p| p.id.tug_side() == my_side)
+        .collect();
+    let enemies: Vec<&crate::model::PlayerState> = sim
+        .players
+        .iter()
+        .filter(|p| p.id.tug_side() != my_side)
+        .collect();
+
+    let total_players = (allies.len() + enemies.len()).max(1) as f32;
+    let mut cur_y = leg_y + 14.0;
+    let avail_h = (inner.bottom() - cur_y).max(160.0);
+    let group_headers_h = 2.0 * 30.0 + 10.0;
+    let row_gap = 4.0;
+    let row_h = ((avail_h - group_headers_h - row_gap * total_players) / total_players).clamp(38.0, 62.0);
+
+    for (title, col, list, group_hp_opt) in [
+        (
+            "ВАША КОМАНДА",
+            ALLY_GREEN,
+            &allies,
+            allies
+                .iter()
+                .filter(|p| !p.eliminated)
+                .map(|p| (p.hp, p.max_hp))
+                .max_by_key(|&(hp, _)| hp)
+                .or_else(|| allies.first().map(|p| (p.hp, p.max_hp))),
+        ),
+        (
+            "ПРОТИВНИКИ",
+            ENEMY_RED,
+            &enemies,
+            enemies
+                .iter()
+                .filter(|p| !p.eliminated)
+                .map(|p| (p.hp, p.max_hp))
+                .max_by_key(|&(hp, _)| hp)
+                .or_else(|| enemies.first().map(|p| (p.hp, p.max_hp))),
+        ),
+    ] {
+        let banner_r = Rect::from_min_size(Pos2::new(inner.left(), cur_y), Vec2::new(inner.width(), 26.0));
+        side_clip.rect_filled(
+            banner_r,
+            4.0,
+            Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 26),
+        );
+        side_clip.rect_stroke(
+            banner_r,
+            4.0,
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 135)),
+        );
+        side_clip.circle_filled(Pos2::new(banner_r.left() + 10.0, banner_r.center().y), 4.0, col);
+        side_clip.text(
+            Pos2::new(banner_r.left() + 20.0, banner_r.center().y),
+            Align2::LEFT_CENTER,
+            title,
+            FontId::proportional(11.5),
+            col,
+        );
+        if let Some((hp, max_hp)) = group_hp_opt {
+            side_clip.text(
+                Pos2::new(banner_r.right() - 8.0, banner_r.center().y),
+                Align2::RIGHT_CENTER,
+                format!("База {}/{}", hp.max(0), max_hp),
+                FontId::proportional(11.0),
+                Color32::from_rgb(228, 238, 248),
+            );
+        }
+        cur_y = banner_r.bottom() + 4.0;
+
+        for p in list {
+            if cur_y + row_h > inner.bottom() + 2.0 {
+                break;
+            }
+            let is_me = p.id == local_player;
+            let row_r = Rect::from_min_size(Pos2::new(inner.left(), cur_y), Vec2::new(inner.width(), row_h));
+            let row_fill = if is_me {
+                Color32::from_rgba_unmultiplied(14, 46, 54, 240)
+            } else {
+                BG_PANEL
+            };
+            let border_col = if p.eliminated || p.disconnected {
+                Color32::from_rgb(88, 98, 114)
+            } else if is_me {
+                col
+            } else {
+                Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 120)
+            };
+            draw_chamfer_panel(&side_clip, row_r, 6.0, row_fill, border_col, is_me);
+
+            // Team accent bar + dot
+            side_clip.rect_filled(
+                Rect::from_min_size(row_r.min + Vec2::new(2.0, 5.0), Vec2::new(3.5, row_h - 10.0)),
+                1.5,
+                col,
+            );
+            let dot_c = Pos2::new(row_r.left() + 14.0, row_r.top() + row_h * 0.34);
+            if is_me {
+                side_clip.circle_stroke(dot_c, 6.2, Stroke::new(1.3_f32, NEUTRAL_BLUE));
+            }
+            side_clip.circle_filled(dot_c, 4.2, col);
+
+            // Status / connection tag on top-right
+            let (conn_txt, conn_col) = if p.disconnected {
+                ("Отключён", ENEMY_RED)
+            } else if p.eliminated {
+                ("Выбыл", Color32::from_rgb(148, 163, 184))
+            } else if p.is_bot {
+                ("Бот", NEUTRAL_BLUE)
+            } else {
+                ("Онлайн", ALLY_GREEN)
+            };
+            side_clip.text(
+                Pos2::new(row_r.right() - 8.0, dot_c.y),
+                Align2::RIGHT_CENTER,
+                conn_txt,
+                FontId::proportional(10.5),
+                conn_col,
+            );
+
+            // Relation badge + player name
+            let role_txt = if is_me {
+                "Вы · Союзн."
+            } else if p.id.tug_side() == my_side {
+                "Союзник"
+            } else {
+                "Противник"
+            };
+            let name_clip_r = Rect::from_min_max(
+                Pos2::new(row_r.left() + 23.0, row_r.top() + 2.0),
+                Pos2::new((row_r.right() - 60.0).max(row_r.left() + 48.0), row_r.top() + row_h * 0.56),
+            );
+            side_clip.with_clip_rect(name_clip_r).text(
+                Pos2::new(name_clip_r.left(), dot_c.y),
+                Align2::LEFT_CENTER,
+                format!("{}  [{}]", p.name, role_txt),
+                FontId::proportional(11.8),
+                if p.eliminated {
+                    Color32::from_rgb(148, 163, 184)
+                } else {
+                    Color32::WHITE
+                },
+            );
+
+            // Bottom stats strip: Sent troops (active on map / total), Kills, Gold
+            let active_troops = sim
+                .units
+                .iter()
+                .filter(|u| u.sent_by == Some(p.id))
+                .count();
+            let stats_y = row_r.top() + row_h * 0.74;
+            draw_icon(
+                &side_clip,
+                Pos2::new(row_r.left() + 14.0, stats_y),
+                11.0,
+                UiIcon::Shield,
+                NEUTRAL_BLUE,
+            );
+            side_clip.text(
+                Pos2::new(row_r.left() + 23.0, stats_y),
+                Align2::LEFT_CENTER,
+                format!("Войск: {} ({})", p.units_sent, active_troops),
+                FontId::proportional(10.6),
+                Color32::from_rgb(198, 220, 240),
+            );
+
+            let kill_x = row_r.center().x + 12.0;
+            draw_icon(&side_clip, Pos2::new(kill_x, stats_y), 12.0, UiIcon::Crosshair, Color32::from_rgb(203, 213, 225));
+            side_clip.text(
+                Pos2::new(kill_x + 9.0, stats_y),
+                Align2::LEFT_CENTER,
+                format!("{}", p.enemies_killed),
+                FontId::proportional(10.6),
+                Color32::from_rgb(226, 232, 240),
+            );
+
+            side_clip.text(
+                Pos2::new(row_r.right() - 8.0, stats_y),
+                Align2::RIGHT_CENTER,
+                format!("{} зол.", p.gold),
+                FontId::proportional(11.0),
+                ACCENT_GOLD,
+            );
+
+            cur_y = row_r.bottom() + row_gap;
+        }
+        cur_y += 5.0;
     }
 }
 
@@ -1367,14 +2628,24 @@ fn draw_platform(
     let corners = xf.corners(arena, width as f32, height as f32);
     let drop = Vec2::new(0.0, tile * 0.90);
 
-    // Plateau drop shadow onto abyssal water
-    painter.add(Shape::convex_polygon(
-        corners.map(|point| point + drop * 1.28).to_vec(),
-        Color32::from_rgba_unmultiplied(2, 6, 14, 150),
-        Stroke::NONE,
-    ));
+    // Plateau drop shadow or ocean shore foam onto surrounding biome valley
+    if sim.biome == BiomeKind::Islands {
+        let wave_pulse = 1.0 + 0.04 * (sim.elapsed * 2.2).sin();
+        painter.add(Shape::convex_polygon(
+            corners.map(|point| point + drop * (1.28 * wave_pulse)).to_vec(),
+            Color32::from_rgba_unmultiplied(56, 212, 232, 36),
+            Stroke::new(2.2_f32, Color32::from_rgba_unmultiplied(165, 243, 252, 130)),
+        ));
+    } else {
+        painter.add(Shape::convex_polygon(
+            corners.map(|point| point + drop * 1.28).to_vec(),
+            Color32::from_rgba_unmultiplied(2, 6, 14, 150),
+            Stroke::NONE,
+        ));
+    }
 
-    // Two visible cliff / bulkhead faces extruded downward using epoch cliff texture
+    // Two visible cliff / bulkhead faces extruded downward using epoch + biome cliff tint
+    let (cr, cg, cb) = sim.biome.cliff_tint();
     for (idx, (a, b, top_shade, bot_shade)) in [
         (corners[1], corners[2], 210_u8, 106_u8),
         (corners[2], corners[3], 175_u8, 86_u8),
@@ -1384,8 +2655,16 @@ fn draw_platform(
     {
         let mut cliff_mesh = Mesh::with_texture(assets.cliff_tex(sim.theme).id());
         let u_span = ((b - a).length() / (tile * 2.4).max(1.0)).max(1.0);
-        let top_col = Color32::from_rgb(top_shade, top_shade + 8, top_shade + 16);
-        let bot_col = Color32::from_rgb(bot_shade, bot_shade + 8, bot_shade + 16);
+        let top_col = Color32::from_rgb(
+            ((cr as u16 * top_shade as u16) / 210).min(255) as u8,
+            ((cg as u16 * top_shade as u16) / 210).min(255) as u8,
+            ((cb as u16 * top_shade as u16) / 210).min(255) as u8,
+        );
+        let bot_col = Color32::from_rgb(
+            ((cr as u16 * bot_shade as u16) / 210).min(255) as u8,
+            ((cg as u16 * bot_shade as u16) / 210).min(255) as u8,
+            ((cb as u16 * bot_shade as u16) / 210).min(255) as u8,
+        );
         let v_off = idx as f32 * 0.35;
         cliff_mesh.vertices.push(Vertex {
             pos: a,
@@ -1420,12 +2699,8 @@ fn draw_platform(
         ));
     }
 
-    // Diamond playable ground surface using epoch terrain texture
-    let theme_tint = match sim.theme {
-        VisualTheme::SciFi => (232_u8, 242_u8, 255_u8),
-        VisualTheme::Fantasy => (222_u8, 255_u8, 186_u8),
-        VisualTheme::Military => (236_u8, 238_u8, 222_u8),
-    };
+    // Diamond playable ground surface using epoch terrain texture & selected Biome tint
+    let theme_tint = sim.biome.ground_tint(sim.theme);
     let mut grass_mesh = Mesh::with_texture(assets.terrain_tex(sim.theme).id());
     if tile >= 14.0 {
         let uv_scale = 0.42_f32;
@@ -1471,6 +2746,28 @@ fn draw_platform(
     }
     painter.add(Shape::mesh(grass_mesh));
 
+    // Biome surface wash so snow, sand, asphalt, granite, and coastal grass stay unmistakable over base textures
+    let surface_wash = match sim.biome {
+        BiomeKind::Snow => Some(Color32::from_rgba_unmultiplied(226, 242, 255, 178)),
+        BiomeKind::Desert => Some(Color32::from_rgba_unmultiplied(224, 184, 114, 162)),
+        BiomeKind::Mountains => Some(Color32::from_rgba_unmultiplied(128, 138, 152, 142)),
+        BiomeKind::Industrial => Some(Color32::from_rgba_unmultiplied(104, 110, 102, 128)),
+        BiomeKind::RuinedCity => Some(Color32::from_rgba_unmultiplied(98, 92, 88, 132)),
+        BiomeKind::Metropolis => Some(Color32::from_rgba_unmultiplied(22, 42, 78, 144)),
+        BiomeKind::Islands => Some(Color32::from_rgba_unmultiplied(68, 166, 118, 96)),
+        BiomeKind::Plains => Some(Color32::from_rgba_unmultiplied(124, 174, 84, 72)),
+        BiomeKind::Forest => None,
+    };
+    if let Some(wash_col) = surface_wash {
+        painter.add(Shape::convex_polygon(corners.to_vec(), wash_col, Stroke::NONE));
+    }
+    if sim.biome == BiomeKind::Islands {
+        painter.add(Shape::closed_line(
+            corners.to_vec(),
+            Stroke::new(3.0_f32, Color32::from_rgba_unmultiplied(238, 206, 142, 185)),
+        ));
+    }
+
     // Terrain details inside clipped diamond (no trees inside playable ground; subtle terrain details only)
     if tile >= 14.0 {
         let clipped = painter.with_clip_rect(Rect::from_points(&corners));
@@ -1479,10 +2776,12 @@ fn draw_platform(
             xf,
             sim.mode,
             sim.layout,
+            sim.players.len(),
             arena,
             width as f32,
             height as f32,
             sim.theme,
+            sim.biome,
             pal,
             sim.elapsed,
         );
@@ -1512,10 +2811,12 @@ fn draw_continuous_terrain(
     xf: ArenaTransform,
     mode: GameMode,
     layout: MapLayout,
+    player_count: usize,
     arena: PlayerId,
     width_units: f32,
     height_units: f32,
     theme: VisualTheme,
+    biome: BiomeKind,
     _pal: &ThemePalette,
     elapsed: f32,
 ) {
@@ -1531,7 +2832,7 @@ fn draw_continuous_terrain(
         let wy = 0.5 + u2 * (height_units - 1.0);
         let pos = xf.world_to_screen(arena, wx, wy);
 
-        if dist_to_roads(mode, layout, arena, wx, wy) < ROAD_CLEARANCE + 0.12 {
+        if dist_to_roads_with_players(mode, layout, player_count, arena, wx, wy) < ROAD_CLEARANCE + 0.12 {
             continue;
         }
         if mode == GameMode::TugOfWar && !(1.2..=(TUG_COLS as f32 - 1.2)).contains(&wx) {
@@ -1539,36 +2840,58 @@ fn draw_continuous_terrain(
         }
 
         let prop_kind = i % 7;
-        match theme {
-            VisualTheme::SciFi if prop_kind == 1 || prop_kind == 4 => {
-                let s = tile * 0.28;
-                let col = Color32::from_rgba_unmultiplied(56, 189, 248, 38);
-                let b = pos + Vec2::new(s, 0.0);
-                let c = b + Vec2::new(0.0, s * 0.65);
-                painter.line_segment([pos, b], Stroke::new(1.1_f32, col));
-                painter.line_segment([b, c], Stroke::new(1.1_f32, col));
-                let pkt_t = (elapsed * 0.8 + i as f32 * 0.27) % 1.0;
-                let pkt_pos = if pkt_t < 0.6 {
-                    pos.lerp(b, pkt_t / 0.6)
-                } else {
-                    b.lerp(c, (pkt_t - 0.6) / 0.4)
-                };
-                painter.circle_filled(pkt_pos, (tile * 0.032).max(1.1), Color32::from_rgb(165, 243, 252));
+        match biome {
+            BiomeKind::Snow if prop_kind == 1 || prop_kind == 4 => {
+                painter.add(Shape::convex_polygon(
+                    ArenaTransform::ground_disk(pos, tile * 0.24),
+                    Color32::from_rgba_unmultiplied(238, 248, 255, 78),
+                    Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(186, 230, 253, 85)),
+                ));
             }
-            VisualTheme::Fantasy if prop_kind == 2 => {
-                painter.circle_filled(pos, (tile * 0.03).max(1.0), Color32::from_rgb(250, 204, 21));
-                painter.circle_filled(
-                    pos + Vec2::new(tile * 0.09, tile * 0.06),
-                    (tile * 0.025).max(1.0),
-                    Color32::from_rgb(165, 243, 252),
+            BiomeKind::Desert if prop_kind == 1 || prop_kind == 4 => {
+                painter.line_segment(
+                    [pos - Vec2::new(tile * 0.28, -tile * 0.06), pos + Vec2::new(tile * 0.28, tile * 0.06)],
+                    Stroke::new(1.4_f32, Color32::from_rgba_unmultiplied(253, 224, 138, 72)),
                 );
             }
-            VisualTheme::Military if prop_kind == 2 => {
-                let r = tile * 0.13;
-                painter.circle_filled(pos, r, Color32::from_rgba_unmultiplied(24, 24, 20, 85));
-                painter.circle_stroke(pos, r * 0.9, Stroke::new(0.9_f32, Color32::from_rgba_unmultiplied(120, 114, 92, 65)));
+            BiomeKind::Islands if prop_kind == 2 => {
+                painter.add(Shape::convex_polygon(
+                    ArenaTransform::ground_disk(pos, tile * 0.20),
+                    Color32::from_rgba_unmultiplied(56, 189, 248, 52),
+                    Stroke::new(0.9_f32, Color32::from_rgba_unmultiplied(165, 243, 252, 90)),
+                ));
             }
+            BiomeKind::Industrial | BiomeKind::RuinedCity if prop_kind == 2 || prop_kind == 5 => {
+                let s = tile * 0.16;
+                let col = if biome == BiomeKind::Industrial {
+                    Color32::from_rgba_unmultiplied(250, 204, 21, 56)
+                } else {
+                    Color32::from_rgba_unmultiplied(24, 22, 20, 95)
+                };
+                painter.line_segment([pos - Vec2::new(s, 0.0), pos + Vec2::new(s, s * 0.45)], Stroke::new(1.3_f32, col));
+            }
+            BiomeKind::Plains | BiomeKind::Forest if prop_kind == 2 => {
+                painter.circle_filled(pos, (tile * 0.035).max(1.1), Color32::from_rgb(250, 204, 21));
+                painter.circle_filled(pos + Vec2::new(tile * 0.08, tile * 0.05), (tile * 0.028).max(1.0), Color32::from_rgb(165, 243, 252));
+            }
+            BiomeKind::Metropolis => {}
             _ => {}
+        }
+
+        if (theme == VisualTheme::SciFi || biome == BiomeKind::Metropolis) && (prop_kind == 1 || prop_kind == 4) {
+            let s = tile * 0.28;
+            let col = Color32::from_rgba_unmultiplied(56, 189, 248, 38);
+            let b = pos + Vec2::new(s, 0.0);
+            let c = b + Vec2::new(0.0, s * 0.65);
+            painter.line_segment([pos, b], Stroke::new(1.1_f32, col));
+            painter.line_segment([b, c], Stroke::new(1.1_f32, col));
+            let pkt_t = (elapsed * 0.8 + i as f32 * 0.27) % 1.0;
+            let pkt_pos = if pkt_t < 0.6 {
+                pos.lerp(b, pkt_t / 0.6)
+            } else {
+                b.lerp(c, (pkt_t - 0.6) / 0.4)
+            };
+            painter.circle_filled(pkt_pos, (tile * 0.032).max(1.1), Color32::from_rgb(165, 243, 252));
         }
     }
 }
@@ -1760,6 +3083,187 @@ fn draw_prop_pine(
     painter.image(tex.id(), rect, uv, Color32::WHITE);
 }
 
+/// Shared shaded isometric 3D box prism helper anchored at `center` (base corners projected via ArenaTransform).
+fn draw_iso_prism(
+    painter: &Painter,
+    center: Pos2,
+    tile: f32,
+    hw: f32,
+    hd: f32,
+    height_px: f32,
+    top_col: Color32,
+    left_col: Color32,
+    right_col: Color32,
+    edge_col: Color32,
+) {
+    let p_n = center + ArenaTransform::project(Vec2::new(-hw, -hd)) * tile;
+    let p_e = center + ArenaTransform::project(Vec2::new(hw, -hd)) * tile;
+    let p_s = center + ArenaTransform::project(Vec2::new(hw, hd)) * tile;
+    let p_w = center + ArenaTransform::project(Vec2::new(-hw, hd)) * tile;
+    let up = Vec2::new(0.0, -height_px);
+    let t_n = p_n + up;
+    let t_e = p_e + up;
+    let t_s = p_s + up;
+    let t_w = p_w + up;
+
+    // Left visible front face (w -> s), Right visible front face (s -> e), Top roof face
+    let stroke = Stroke::new((tile * 0.028).clamp(0.7, 1.4), edge_col);
+    painter.add(Shape::convex_polygon(vec![p_w, p_s, t_s, t_w], left_col, stroke));
+    painter.add(Shape::convex_polygon(vec![p_s, p_e, t_e, t_s], right_col, stroke));
+    painter.add(Shape::convex_polygon(vec![t_n, t_e, t_s, t_w], top_col, stroke));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_arch_building(
+    painter: &Painter,
+    xf: ArenaTransform,
+    arena: PlayerId,
+    wx: f32,
+    wy: f32,
+    kind: ArchKind,
+    scale: f32,
+    flip: bool,
+    theme: VisualTheme,
+    biome: BiomeKind,
+    elapsed: f32,
+) {
+    let tile = xf.arena_tile(arena);
+    if tile < 11.0 {
+        return;
+    }
+    let center = xf.world_to_screen(arena, wx, wy);
+    let s = scale;
+    let snow_cap = biome == BiomeKind::Snow;
+
+    // Soft contact ground shadow
+    painter.add(Shape::convex_polygon(
+        ArenaTransform::ground_disk(center + Vec2::new(tile * 0.08, tile * 0.12), tile * 0.56 * s),
+        Color32::from_rgba_unmultiplied(0, 0, 0, 88),
+        Stroke::NONE,
+    ));
+
+    let (base_l, base_r, roof_base, trim) = match theme {
+        VisualTheme::Fantasy => (
+            Color32::from_rgb(138, 130, 118),
+            Color32::from_rgb(104, 96, 86),
+            if snow_cap { Color32::from_rgb(232, 242, 252) } else { Color32::from_rgb(166, 74, 58) },
+            Color32::from_rgb(66, 56, 48),
+        ),
+        VisualTheme::Military => (
+            Color32::from_rgb(112, 118, 110),
+            Color32::from_rgb(84, 90, 84),
+            if snow_cap { Color32::from_rgb(224, 236, 248) } else { Color32::from_rgb(134, 140, 132) },
+            Color32::from_rgb(38, 44, 42),
+        ),
+        VisualTheme::SciFi => (
+            Color32::from_rgb(42, 58, 86),
+            Color32::from_rgb(28, 40, 64),
+            if snow_cap { Color32::from_rgb(212, 232, 252) } else { Color32::from_rgb(66, 94, 136) },
+            Color32::from_rgb(56, 206, 255),
+        ),
+    };
+
+    match kind {
+        ArchKind::House => {
+            let wall_h = tile * 0.34 * s;
+            draw_iso_prism(painter, center, tile, 0.38 * s, 0.32 * s, wall_h, roof_base, base_l, base_r, trim);
+            let roof_peak = center + Vec2::new(0.0, -(wall_h + tile * 0.24 * s));
+            let t_w = center + ArenaTransform::project(Vec2::new(-0.38 * s, 0.32 * s)) * tile + Vec2::new(0.0, -wall_h);
+            let t_s = center + ArenaTransform::project(Vec2::new(0.38 * s, 0.32 * s)) * tile + Vec2::new(0.0, -wall_h);
+            let t_e = center + ArenaTransform::project(Vec2::new(0.38 * s, -0.32 * s)) * tile + Vec2::new(0.0, -wall_h);
+            let gable_stroke = Stroke::new((tile * 0.025).clamp(0.7, 1.3), trim);
+            painter.add(Shape::convex_polygon(vec![t_w, t_s, roof_peak], roof_base, gable_stroke));
+            painter.add(Shape::convex_polygon(vec![t_s, t_e, roof_peak], roof_base.gamma_multiply(0.84), gable_stroke));
+            let win_col = if theme == VisualTheme::SciFi { Color32::from_rgb(125, 211, 252) } else { Color32::from_rgb(253, 224, 128) };
+            for wx_off in [-0.14, 0.14] {
+                painter.rect_filled(Rect::from_center_size(center + Vec2::new(wx_off * tile * s, -tile * 0.12 * s), Vec2::splat(tile * 0.075 * s)), 1.0, win_col);
+            }
+        }
+        ArchKind::Skyscraper => {
+            let h1 = tile * (1.28 + if flip { 0.35 } else { 0.0 }) * s;
+            draw_iso_prism(painter, center, tile, 0.42 * s, 0.42 * s, h1, roof_base, base_l, base_r, trim);
+            draw_iso_prism(painter, center - Vec2::new(0.0, h1), tile, 0.26 * s, 0.26 * s, tile * 0.34 * s, roof_base, base_l, base_r, trim);
+            let spire_top = center - Vec2::new(0.0, h1 + tile * 0.62 * s);
+            painter.line_segment([center - Vec2::new(0.0, h1 + tile * 0.32 * s), spire_top], Stroke::new(1.5_f32, trim));
+            painter.circle_filled(spire_top, (tile * 0.036 * s).max(1.2), trim);
+            let strip_col = if theme == VisualTheme::SciFi {
+                Color32::from_rgba_unmultiplied(56, 206, 255, 195)
+            } else {
+                Color32::from_rgba_unmultiplied(253, 224, 148, 175)
+            };
+            for row in 1..=5 {
+                let wy_row = center.y - h1 * (row as f32 * 0.165);
+                painter.line_segment(
+                    [Pos2::new(center.x - tile * 0.26 * s, wy_row - tile * 0.03 * s), Pos2::new(center.x - tile * 0.04 * s, wy_row + tile * 0.08 * s)],
+                    Stroke::new((tile * 0.038).max(1.2), strip_col),
+                );
+                painter.line_segment(
+                    [Pos2::new(center.x + tile * 0.04 * s, wy_row + tile * 0.08 * s), Pos2::new(center.x + tile * 0.26 * s, wy_row - tile * 0.03 * s)],
+                    Stroke::new((tile * 0.035).max(1.1), strip_col.gamma_multiply(0.8)),
+                );
+            }
+        }
+        ArchKind::Factory => {
+            draw_iso_prism(painter, center, tile, 0.48 * s, 0.38 * s, tile * 0.46 * s, roof_base, base_l, base_r, trim);
+            draw_iso_prism(painter, center + Vec2::new(0.0, -tile * 0.46 * s), tile, 0.36 * s, 0.16 * s, tile * 0.14 * s, roof_base.gamma_multiply(0.9), base_l, base_r, trim);
+            let stack_c = center - Vec2::new(tile * 0.18 * s, tile * 0.42 * s);
+            draw_iso_prism(painter, stack_c, tile, 0.10 * s, 0.10 * s, tile * 0.58 * s, Color32::from_rgb(76, 78, 82), Color32::from_rgb(94, 96, 100), Color32::from_rgb(62, 64, 68), trim);
+            let stack_b = center + Vec2::new(tile * 0.14 * s, -tile * 0.44 * s);
+            draw_iso_prism(painter, stack_b, tile, 0.08 * s, 0.08 * s, tile * 0.42 * s, Color32::from_rgb(72, 74, 78), Color32::from_rgb(90, 92, 96), Color32::from_rgb(58, 60, 64), trim);
+            let puff = (elapsed * 1.4 + wx) % 1.0;
+            painter.circle_filled(
+                stack_c - Vec2::new(-puff * tile * 0.22, tile * (0.64 + puff * 0.45) * s),
+                tile * (0.08 + puff * 0.08) * s,
+                Color32::from_rgba_unmultiplied(203, 213, 225, ((1.0 - puff) * 110.0) as u8),
+            );
+        }
+        ArchKind::Warehouse => {
+            draw_iso_prism(painter, center, tile, 0.52 * s, 0.34 * s, tile * 0.34 * s, roof_base, base_l, base_r, trim);
+            painter.line_segment(
+                [center - Vec2::new(tile * 0.16 * s, tile * 0.28 * s), center + Vec2::new(tile * 0.18 * s, -tile * 0.12 * s)],
+                Stroke::new((tile * 0.04).max(1.2), trim),
+            );
+        }
+        ArchKind::Watchtower => {
+            let h = tile * 0.92 * s;
+            draw_iso_prism(painter, center, tile, 0.22 * s, 0.22 * s, h, roof_base, base_l, base_r, trim);
+            draw_iso_prism(painter, center - Vec2::new(0.0, h), tile, 0.30 * s, 0.30 * s, tile * 0.20 * s, roof_base, base_l, base_r, trim);
+            let beacon_pos = center - Vec2::new(0.0, h + tile * 0.24 * s);
+            let b_pulse = 0.65 + 0.35 * (elapsed * 4.5 + wy).sin();
+            let beacon_col = if theme == VisualTheme::SciFi { Color32::from_rgb(56, 206, 255) } else { Color32::from_rgb(251, 146, 60) };
+            painter.circle_filled(beacon_pos, tile * 0.07 * b_pulse * s, beacon_col);
+        }
+        ArchKind::Ruins => {
+            let col_a = Color32::from_rgb(122, 118, 114);
+            let col_b = Color32::from_rgb(86, 82, 78);
+            draw_iso_prism(painter, center - Vec2::new(tile * 0.18 * s, 0.0), tile, 0.16 * s, 0.16 * s, tile * 0.64 * s, col_a, col_a, col_b, trim);
+            draw_iso_prism(painter, center + Vec2::new(tile * 0.20 * s, tile * 0.05 * s), tile, 0.22 * s, 0.18 * s, tile * 0.26 * s, col_a, col_a, col_b, trim);
+            // Jagged broken masonry silhouette slab
+            let j0 = center + Vec2::new(-tile * 0.28 * s, -tile * 0.12 * s);
+            let j1 = center + Vec2::new(-tile * 0.04 * s, -tile * 0.56 * s);
+            let j2 = center + Vec2::new(tile * 0.08 * s, -tile * 0.22 * s);
+            painter.add(Shape::convex_polygon(vec![j0, j1, j2], col_b, Stroke::new(1.0_f32, trim)));
+        }
+        ArchKind::Bridge => {
+            let deck_col = if theme == VisualTheme::Fantasy {
+                Color32::from_rgb(142, 102, 66)
+            } else if theme == VisualTheme::SciFi {
+                Color32::from_rgb(48, 72, 104)
+            } else {
+                Color32::from_rgb(108, 112, 106)
+            };
+            let rail_col = if theme == VisualTheme::SciFi { Color32::from_rgb(56, 206, 255) } else { Color32::from_rgb(192, 178, 148) };
+            let (bw_u, bh_u) = if flip { (0.36 * s, 0.95 * s) } else { (0.95 * s, 0.36 * s) };
+            // Support piers underneath deck
+            for side in [-0.45_f32, 0.45_f32] {
+                let off = if flip { Vec2::new(0.0, side * tile * 0.48 * s) } else { Vec2::new(side * tile * 0.48 * s, 0.0) };
+                draw_iso_prism(painter, center + off + Vec2::new(0.0, tile * 0.22 * s), tile, 0.12 * s, 0.12 * s, tile * 0.24 * s, deck_col, base_r, base_l, trim);
+            }
+            draw_iso_prism(painter, center, tile, bw_u, bh_u, tile * 0.16 * s, deck_col, base_r, base_l, rail_col);
+        }
+    }
+}
+
 fn draw_spawn_portal(
     painter: &Painter,
     center: Pos2,
@@ -1819,15 +3323,20 @@ fn draw_spawn_portal(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_citadel(
     painter: &Painter,
     center: Pos2,
     tile: f32,
     accent: Color32,
     is_enemy_tint: bool,
+    theme: VisualTheme,
+    skin: SkinId,
     tex: &TextureHandle,
     elapsed: f32,
 ) {
+    let style = skin_visual_style(theme, skin);
+    let ring_col = style.map(|s| s.metal_rim).unwrap_or(accent);
     // Ground contact shadow + pulsing defensive energy perimeter ring
     painter.add(Shape::convex_polygon(
         ArenaTransform::ground_disk(center + Vec2::new(tile * 0.12, tile * 0.16), tile * 1.06),
@@ -1837,9 +3346,16 @@ fn draw_citadel(
     let pulse = 0.68 + 0.32 * (elapsed * 3.0).sin();
     painter.add(Shape::convex_polygon(
         ArenaTransform::ground_disk(center, tile * 1.14),
-        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), (42.0 * pulse) as u8),
-        Stroke::new((tile * 0.048).clamp(1.2, 2.4), accent),
+        Color32::from_rgba_unmultiplied(ring_col.r(), ring_col.g(), ring_col.b(), (46.0 * pulse) as u8),
+        Stroke::new((tile * 0.048).clamp(1.2, 2.4), ring_col),
     ));
+    if let Some(ss) = style {
+        painter.add(Shape::convex_polygon(
+            ArenaTransform::ground_disk(center, tile * 1.24),
+            Color32::TRANSPARENT,
+            Stroke::new((tile * 0.032).clamp(1.0, 1.8), ss.sparkle.gamma_multiply(0.55)),
+        ));
+    }
 
     // Monumental AAA 3D Blender Citadel anchored precisely on ground center
     let w = tile * CITADEL_SHEET_SCALE;
@@ -1850,7 +3366,7 @@ fn draw_citadel(
     let tint = if is_enemy_tint {
         Color32::from_rgb(255, 175, 175)
     } else {
-        Color32::WHITE
+        style.map(|s| s.sprite_tint).unwrap_or(Color32::WHITE)
     };
     painter.image(
         tex.id(),
@@ -1865,7 +3381,7 @@ fn draw_citadel(
     let beam_col = if is_enemy_tint {
         Color32::from_rgb(248, 113, 113)
     } else {
-        accent
+        style.map(|s| s.core_glow).unwrap_or(accent)
     };
     for (half_w_bot, half_w_top, a_bot) in [
         (tile * 0.24, tile * 0.12, 46_u8),
@@ -1899,6 +3415,16 @@ fn draw_citadel(
             Color32::TRANSPARENT,
             Stroke::new(1.3_f32, Color32::from_rgba_unmultiplied(beam_col.r(), beam_col.g(), beam_col.b(), ra)),
         ));
+        if let Some(ss) = style {
+            for k in 0..3 {
+                let ang = elapsed * 1.45 + k as f32 * (std::f32::consts::TAU / 3.0);
+                let sp = Pos2::new(
+                    beam_base.x + ang.cos() * tile * 0.42,
+                    beam_base.y + ang.sin() * tile * 0.16 - tile * 0.12,
+                );
+                draw_skin_sparkle(painter, sp, (tile * 0.10).max(2.5), ss.sparkle);
+            }
+        }
     }
 }
 
@@ -1936,12 +3462,126 @@ fn draw_citadel_hp_bar(
     );
 }
 
+fn draw_farm_overlays(
+    painter: &Painter,
+    xf: ArenaTransform,
+    sim: &SimSnapshot,
+    selected_farm_id: Option<u32>,
+    out: &mut CanvasOutput,
+) {
+    for farm in &sim.farms {
+        if xf.arena_slot(farm.owner).is_none() {
+            continue;
+        }
+        let tile = xf.arena_tile(farm.owner);
+        let center = xf.world_to_screen(farm.owner, farm.x, farm.y);
+        if selected_farm_id == Some(farm.id) && farm.owner == xf.local_player {
+            out.selected_farm_screen = Some((center, tile));
+        }
+        if tile < 13.0 {
+            continue;
+        }
+        let w = tile * FARM_SHEET_SCALE;
+        let top_y = center.y - w * 0.56 - 2.0;
+        let inc_now = sim
+            .players
+            .get(farm.owner.index())
+            .map_or(Farm::base_income(farm.level), |p| p.effective_farm_income(farm.level));
+        let frac = (1.0 - (farm.harvest_timer / FARM_INCOME_INTERVAL)).clamp(0.0, 1.0);
+        let bw = (tile * 1.15).clamp(24.0, 44.0);
+        let bh = (tile * 0.11).clamp(3.0, 4.5);
+        let bar_r = Rect::from_center_size(Pos2::new(center.x, top_y), Vec2::new(bw, bh));
+        painter.rect_filled(bar_r, 1.5, Color32::from_rgb(10, 16, 26));
+        painter.rect_filled(
+            Rect::from_min_size(bar_r.min + Vec2::splat(0.5), Vec2::new((bw - 1.0) * frac, (bh - 1.0).max(1.2))),
+            1.0,
+            ACCENT_GOLD,
+        );
+        painter.text(
+            Pos2::new(center.x, top_y - 9.0),
+            Align2::CENTER_CENTER,
+            format!("{} · +{}", Farm::roman_level(farm.level), inc_now),
+            FontId::proportional((tile * 0.25).clamp(8.5, 11.5)),
+            ACCENT_GOLD,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_farm(
+    painter: &Painter,
+    xf: ArenaTransform,
+    farm: &Farm,
+    theme: VisualTheme,
+    skin: SkinId,
+    assets: &GameAssets,
+    is_selected: bool,
+    elapsed: f32,
+) {
+    let tile = xf.arena_tile(farm.owner);
+    let center = xf.world_to_screen(farm.owner, farm.x, farm.y);
+    let style = skin_visual_style(theme, skin);
+    let owner_col = match xf.mode {
+        GameMode::TugOfWar => {
+            if farm.owner.tug_side() == xf.local_player.tug_side() {
+                ALLY_GREEN
+            } else {
+                ENEMY_RED
+            }
+        }
+        GameMode::CoopVsAi => ALLY_GREEN,
+        _ => farm.owner.color(),
+    };
+
+    painter.add(Shape::convex_polygon(
+        ArenaTransform::ground_disk(center + Vec2::new(tile * 0.06, tile * 0.09), tile * 0.50),
+        Color32::from_rgba_unmultiplied(0, 0, 0, 95),
+        Stroke::NONE,
+    ));
+    let rim_col = if let Some(ss) = style {
+        ss.metal_rim
+    } else if farm.level >= 5 {
+        let pulse = 0.8 + 0.2 * (elapsed * 3.5).sin();
+        Color32::from_rgba_unmultiplied(251, 191, 36, (220.0 * pulse) as u8)
+    } else if farm.level >= 3 {
+        Color32::from_rgba_unmultiplied(250, 204, 21, 165)
+    } else {
+        Color32::from_rgba_unmultiplied(owner_col.r(), owner_col.g(), owner_col.b(), 155)
+    };
+    painter.add(Shape::convex_polygon(
+        ArenaTransform::ground_disk(center, tile * 0.48),
+        if style.is_some() || farm.level >= 4 {
+            Color32::from_rgba_unmultiplied(rim_col.r(), rim_col.g(), rim_col.b(), 26)
+        } else {
+            Color32::TRANSPARENT
+        },
+        Stroke::new(1.5_f32, rim_col),
+    ));
+
+    let w = tile * FARM_SHEET_SCALE;
+    let rect = Rect::from_min_size(
+        Pos2::new(center.x - w * 0.5, center.y - w * FARM_ANCHOR_Y),
+        Vec2::splat(w),
+    );
+    let sheet = assets.farm_sheet(theme);
+    let uv = GameAssets::farm_uv(farm.level);
+    let tint = style
+        .map(|s| s.sprite_tint)
+        .unwrap_or_else(|| if is_selected { Color32::from_rgb(255, 250, 232) } else { Color32::WHITE });
+    painter.image(sheet.id(), rect, uv, tint);
+    if let Some(ss) = style {
+        let pulse_x = (elapsed * 1.9 + farm.x).sin() * tile * 0.16;
+        draw_skin_sparkle(painter, center + Vec2::new(pulse_x, -tile * 0.36), (tile * 0.08).max(2.0), ss.sparkle);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_tower(
     painter: &Painter,
     xf: ArenaTransform,
     tower: &Tower,
     theme: VisualTheme,
+    skin: SkinId,
     pal: &ThemePalette,
     assets: &GameAssets,
     is_selected: bool,
@@ -1950,7 +3590,18 @@ fn draw_tower(
 ) {
     let tile = xf.arena_tile(tower.owner);
     let center = xf.world_to_screen(tower.owner, tower.x, tower.y);
-    let owner_col = tower.owner.color();
+    let style = skin_visual_style(theme, skin);
+    let owner_col = match xf.mode {
+        GameMode::TugOfWar => {
+            if tower.owner.tug_side() == xf.local_player.tug_side() {
+                ALLY_GREEN
+            } else {
+                ENEMY_RED
+            }
+        }
+        GameMode::CoopVsAi => ALLY_GREEN,
+        _ => tower.owner.color(),
+    };
 
     // Elliptical ground shadow
     painter.add(Shape::convex_polygon(
@@ -1959,7 +3610,14 @@ fn draw_tower(
         Stroke::NONE,
     ));
 
-    // Owner ring & high-tier aura
+    // Owner ring, metallic Silver/Gold cosmetic collar & high-tier aura
+    if let Some(ss) = style {
+        painter.add(Shape::convex_polygon(
+            ArenaTransform::ground_disk(center, tile * 0.51),
+            Color32::from_rgba_unmultiplied(ss.core_glow.r(), ss.core_glow.g(), ss.core_glow.b(), 26),
+            Stroke::new(1.5_f32, ss.metal_rim),
+        ));
+    }
     if tower.level >= 2 {
         let ring_col = match tower.level {
             2 => Color32::from_rgba_unmultiplied(186, 230, 253, 150),
@@ -1982,8 +3640,13 @@ fn draw_tower(
         ArenaTransform::ground_disk(center, tile * 0.44),
         Color32::TRANSPARENT,
         Stroke::new(
-            1.1_f32,
-            Color32::from_rgba_unmultiplied(owner_col.r(), owner_col.g(), owner_col.b(), 135),
+            if xf.mode == GameMode::TugOfWar { 1.6_f32 } else { 1.1_f32 },
+            Color32::from_rgba_unmultiplied(
+                owner_col.r(),
+                owner_col.g(),
+                owner_col.b(),
+                if xf.mode == GameMode::TugOfWar { 185 } else { 135 },
+            ),
         ),
     ));
 
@@ -1995,11 +3658,9 @@ fn draw_tower(
         _ => 1.10,
     };
     let recoil_bob = if tower.muzzle_flash > 0.0 { 1.8 } else { 0.0 };
-    let tint = if is_selected {
-        Color32::from_rgb(245, 250, 255)
-    } else {
-        Color32::WHITE
-    };
+    let tint = style
+        .map(|s| s.sprite_tint)
+        .unwrap_or_else(|| if is_selected { Color32::from_rgb(245, 250, 255) } else { Color32::WHITE });
 
     // All 18 towers render from 32-angle Blender PBR rotating turret sheets (8x4 grid).
     // Radial / radar Slow towers gently sweep continuously; weapons track tower.angle directly.
@@ -2023,6 +3684,15 @@ fn draw_tower(
     );
     let sheet = assets.iso_tower_sheet(theme, tower.kind);
     painter.image(sheet.id(), rect, uv, tint);
+    if let Some(ss) = style {
+        if tile >= 16.0 {
+            let ph = elapsed * 2.4 + tower.x * 0.7 + tower.y * 0.5;
+            if ph.sin() > 0.25 {
+                let sp = Pos2::new(center.x + ph.cos() * tile * 0.22, center.y - tile * 0.34);
+                draw_skin_sparkle(painter, sp, (tile * 0.07).max(2.0), ss.sparkle);
+            }
+        }
+    }
 
     if tower.muzzle_flash > 0.0 {
         let proj_dir = ArenaTransform::project(Vec2::angled(tower.angle));
@@ -2112,6 +3782,7 @@ fn draw_unit(
 
     let pts = match xf.mode {
         GameMode::TugOfWar => tug_waypoints(unit.lane, unit.target_player),
+        GameMode::CoopVsAi => coop_waypoints(xf.player_count, unit.lane as usize),
         _ => dual_waypoints(xf.layout, unit.target_player),
     };
     let (nx, ny, at_end) = sample_path(&pts, unit.path_dist + 0.08);
@@ -2166,16 +3837,14 @@ fn draw_unit(
             Stroke::new(1.3_f32, Color32::from_rgba_unmultiplied(56, 189, 248, 170)),
         ));
     }
-    if xf.mode == GameMode::TugOfWar {
-        let team_col = if unit.target_player.tug_side() == 1 {
-            pal.p1_accent
-        } else {
-            pal.p2_accent
-        };
+    if matches!(xf.mode, GameMode::TugOfWar | GameMode::CoopVsAi) {
+        let is_enemy_unit = xf.mode == GameMode::CoopVsAi
+            || unit.target_player.tug_side() == xf.local_player.tug_side();
+        let team_col = if is_enemy_unit { ENEMY_RED } else { ALLY_GREEN };
         painter.add(Shape::convex_polygon(
-            ArenaTransform::ground_disk(pos, r * 1.25),
-            Color32::TRANSPARENT,
-            Stroke::new(1.6_f32, team_col),
+            ArenaTransform::ground_disk(pos, r * 1.28),
+            Color32::from_rgba_unmultiplied(team_col.r(), team_col.g(), team_col.b(), 32),
+            Stroke::new(1.8_f32, team_col),
         ));
     }
 
@@ -2207,6 +3876,7 @@ fn draw_projectile(
     xf: ArenaTransform,
     proj: &crate::model::Projectile,
     theme: VisualTheme,
+    skin: SkinId,
     pal: &ThemePalette,
     elapsed: f32,
 ) {
@@ -2220,7 +3890,16 @@ fn draw_projectile(
         Vec2::X
     };
     let perp = Vec2::new(-dir.y, dir.x);
-    let col = pal.tower_colors[proj.kind.index()];
+    let skin_style = skin_visual_style(theme, skin);
+    let col = skin_style
+        .map(|ss| ss.core_glow)
+        .unwrap_or(pal.tower_colors[proj.kind.index()]);
+    if let Some(ss) = skin_style {
+        painter.line_segment(
+            [pos - dir * (tile * 0.44), pos + dir * (tile * 0.14)],
+            Stroke::new((tile * 0.14).clamp(2.2, 5.5), ss.metal_rim.gamma_multiply(0.42)),
+        );
+    }
 
     match (theme, proj.kind) {
         // ---- RAPID: Twin Sci-Fi Plasma Lasers / Emerald War-Bolt / Twin Military Tracers ----
@@ -2436,7 +4115,8 @@ fn draw_effect(
         | EffectKind::Explosion { arena, .. }
         | EffectKind::AcidPool { arena, .. }
         | EffectKind::FrostRing { arena, .. }
-        | EffectKind::HealPulse { arena, .. } => Some(*arena),
+        | EffectKind::HealPulse { arena, .. }
+        | EffectKind::SuperweaponImpact { arena, .. } => Some(*arena),
         EffectKind::ClashSpark { .. } => Some(PlayerId::P1),
     };
     let clipped = effect_arena
@@ -2712,6 +4392,62 @@ fn draw_effect(
                 [center - Vec2::new(0.0, r), center + Vec2::new(0.0, r)],
                 Stroke::new(1.8_f32, c),
             );
+        }
+        &EffectKind::SuperweaponImpact {
+            x,
+            y,
+            radius,
+            arena,
+            theme: sw_theme,
+        } => {
+            if xf.arena_slot(arena).is_none() {
+                return;
+            }
+            let tile = xf.arena_tile(arena);
+            let center = xf.world_to_screen(arena, x, y);
+            let prog = 1.0 - alpha_f;
+            let blast_r = radius * tile * (0.28 + 0.85 * prog.sqrt());
+            let (col_core, col_ring, col_outer) = match sw_theme {
+                VisualTheme::Fantasy => (
+                    Color32::from_rgba_unmultiplied(254, 249, 195, alpha),
+                    Color32::from_rgba_unmultiplied(251, 191, 36, (alpha as f32 * 0.85) as u8),
+                    Color32::from_rgba_unmultiplied(234, 88, 12, (alpha as f32 * 0.65) as u8),
+                ),
+                VisualTheme::Military => (
+                    Color32::from_rgba_unmultiplied(255, 244, 214, alpha),
+                    Color32::from_rgba_unmultiplied(249, 115, 22, (alpha as f32 * 0.90) as u8),
+                    Color32::from_rgba_unmultiplied(220, 38, 38, (alpha as f32 * 0.72) as u8),
+                ),
+                VisualTheme::SciFi => (
+                    Color32::from_rgba_unmultiplied(224, 249, 255, alpha),
+                    Color32::from_rgba_unmultiplied(56, 206, 255, (alpha as f32 * 0.92) as u8),
+                    Color32::from_rgba_unmultiplied(167, 139, 250, (alpha as f32 * 0.75) as u8),
+                ),
+            };
+
+            // Triple expanding shockwave disks
+            painter.add(Shape::convex_polygon(
+                ArenaTransform::ground_disk(center, blast_r),
+                Color32::from_rgba_unmultiplied(col_outer.r(), col_outer.g(), col_outer.b(), (alpha as f32 * 0.22) as u8),
+                Stroke::new((tile * 0.14 * alpha_f).max(2.0), col_outer),
+            ));
+            painter.add(Shape::convex_polygon(
+                ArenaTransform::ground_disk(center, blast_r * 0.68),
+                Color32::from_rgba_unmultiplied(col_ring.r(), col_ring.g(), col_ring.b(), (alpha as f32 * 0.28) as u8),
+                Stroke::new((tile * 0.10 * alpha_f).max(1.5), col_ring),
+            ));
+            painter.add(Shape::convex_polygon(
+                ArenaTransform::ground_disk(center, blast_r * 0.34),
+                Color32::from_rgba_unmultiplied(col_core.r(), col_core.g(), col_core.b(), (alpha as f32 * 0.65) as u8),
+                Stroke::NONE,
+            ));
+
+            // Vertical celestial/nuclear/orbital energy column descending from sky
+            let sky_top = Pos2::new(center.x, (center.y - 420.0).max(0.0));
+            let col_w = (tile * (1.15 - 0.55 * prog)).max(6.0);
+            painter.line_segment([sky_top, center], Stroke::new(col_w * 2.1, Color32::from_rgba_unmultiplied(col_outer.r(), col_outer.g(), col_outer.b(), (alpha as f32 * 0.30) as u8)));
+            painter.line_segment([sky_top, center], Stroke::new(col_w, Color32::from_rgba_unmultiplied(col_ring.r(), col_ring.g(), col_ring.b(), (alpha as f32 * 0.72) as u8)));
+            painter.line_segment([sky_top, center], Stroke::new((col_w * 0.38).max(3.0), col_core));
         }
     }
 }

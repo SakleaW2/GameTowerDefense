@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::model::SkinId;
 use crate::theme::VisualTheme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -103,6 +104,8 @@ pub struct PlayerProfile {
     pub notifications: Vec<ProfileNotice>,
     pub next_notice_id: u64,
     pub settings: UserSettings,
+    pub owned_skins: Vec<SkinId>,
+    pub equipped_scifi_skin: SkinId,
 }
 
 impl Default for PlayerProfile {
@@ -140,6 +143,8 @@ impl Default for PlayerProfile {
             ],
             next_notice_id: 3,
             settings: UserSettings::default(),
+            owned_skins: vec![SkinId::Standard2077],
+            equipped_scifi_skin: SkinId::Standard2077,
         }
     }
 }
@@ -288,6 +293,45 @@ impl PlayerProfile {
         (gained_xp, gained_gold, gained_crystals, leveled_up)
     }
 
+    pub fn owns_skin(&self, skin: SkinId) -> bool {
+        skin == SkinId::Standard2077 || self.owned_skins.contains(&skin)
+    }
+
+    pub fn equip_skin(&mut self, skin: SkinId) -> bool {
+        if !self.owns_skin(skin) {
+            return false;
+        }
+        self.equipped_scifi_skin = skin;
+        true
+    }
+
+    pub fn purchase_skin(&mut self, skin: SkinId) -> Result<(), String> {
+        if self.owns_skin(skin) {
+            self.equipped_scifi_skin = skin;
+            return Ok(());
+        }
+        let (gold_cost, crystal_cost) = skin.cost();
+        if self.gold < gold_cost {
+            return Err(format!("Недостаточно золота (нужно {})", gold_cost));
+        }
+        if self.crystals < crystal_cost {
+            return Err(format!("Недостаточно кристаллов (нужно {})", crystal_cost));
+        }
+        self.gold -= gold_cost;
+        self.crystals -= crystal_cost;
+        self.owned_skins.push(skin);
+        self.equipped_scifi_skin = skin;
+        self.push_notice(
+            format!("Разблокирован скин: {}", skin.display_name()),
+            format!(
+                "{} для эпохи 2077 успешно приобретена и активирована (чистая косметика).",
+                skin.collection_label()
+            ),
+            true,
+        );
+        Ok(())
+    }
+
     pub fn sanitize(&mut self) {
         if self.name.trim().is_empty() {
             self.name = "BogdanPlay".to_string();
@@ -298,6 +342,19 @@ impl PlayerProfile {
         self.level = self.level.max(1);
         self.gold = self.gold.max(0);
         self.crystals = self.crystals.max(0);
+        if !self.owned_skins.contains(&SkinId::Standard2077) {
+            self.owned_skins.insert(0, SkinId::Standard2077);
+        }
+        let mut deduped = Vec::with_capacity(self.owned_skins.len());
+        for s in self.owned_skins.iter().copied() {
+            if !deduped.contains(&s) {
+                deduped.push(s);
+            }
+        }
+        self.owned_skins = deduped;
+        if !self.owns_skin(self.equipped_scifi_skin) {
+            self.equipped_scifi_skin = SkinId::Standard2077;
+        }
         self.settings.sanitize();
     }
 
@@ -434,5 +491,38 @@ mod tests {
         assert!(p.exchange_crystals_to_gold(10, 100));
         assert_eq!(p.crystals, c_before - 10);
         assert_eq!(p.gold, g_before + 100);
+    }
+
+    #[test]
+    fn skin_shop_purchase_equip_and_persistence() {
+        let path = temp_profile_file("skins");
+        let _ = fs::remove_file(&path);
+
+        let mut p = PlayerProfile::default();
+        assert!(p.owns_skin(SkinId::Standard2077));
+        assert!(!p.owns_skin(SkinId::SilverChrome));
+        assert!(p.purchase_skin(SkinId::SilverChrome).is_err());
+
+        p.gold = 350;
+        p.crystals = 50;
+        p.purchase_skin(SkinId::SilverChrome).expect("buy silver chrome");
+        assert_eq!(p.gold, 50);
+        assert_eq!(p.equipped_scifi_skin, SkinId::SilverChrome);
+        assert!(p.owns_skin(SkinId::SilverChrome));
+
+        p.purchase_skin(SkinId::GoldSolaris).expect("buy gold solaris");
+        assert_eq!(p.crystals, 5);
+        assert_eq!(p.equipped_scifi_skin, SkinId::GoldSolaris);
+        assert!(p.equip_skin(SkinId::SilverChrome));
+        assert_eq!(p.equipped_scifi_skin, SkinId::SilverChrome);
+        assert!(!p.equip_skin(SkinId::GoldImperial));
+
+        p.save_to_path(&path).expect("save skins");
+        let loaded = PlayerProfile::load_from_path(&path);
+        assert!(loaded.owns_skin(SkinId::SilverChrome));
+        assert!(loaded.owns_skin(SkinId::GoldSolaris));
+        assert_eq!(loaded.equipped_scifi_skin, SkinId::SilverChrome);
+
+        let _ = fs::remove_file(&path);
     }
 }

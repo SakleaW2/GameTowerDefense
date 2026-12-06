@@ -8,13 +8,14 @@ pub struct GameAssets {
     iso_portals: [TextureHandle; 3],
     iso_towers: [[TextureHandle; 6]; 3],
     iso_tower_sheets: [[TextureHandle; 6]; 3],
+    iso_farm_sheets: [TextureHandle; 3],
     iso_units: [[TextureHandle; 8]; 3],
     pub props: [[TextureHandle; 3]; 3],
     pub tex_terrain: [TextureHandle; 3],
     pub tex_road: [TextureHandle; 3],
     pub tex_cliff: [TextureHandle; 3],
     pub bg_menu_space: TextureHandle,
-    pub art_modes: [TextureHandle; 4],
+    pub art_modes: [TextureHandle; 6],
     pub art_themes: [TextureHandle; 3],
     #[allow(dead_code)]
     pub art_map: TextureHandle,
@@ -91,6 +92,13 @@ impl GameAssets {
                 load_png(ctx, "iso_tw_ml_4_sh", include_bytes!("../assets/iso/tower_military_sniper_sheet.png")),
                 load_png(ctx, "iso_tw_ml_5_sh", include_bytes!("../assets/iso/tower_military_venom_sheet.png")),
             ],
+        ];
+
+        // 5-tier Blender PBR Farm sheets (5x1 horizontal strip: Lv I..V)
+        let iso_farm_sheets = [
+            load_png(ctx, "iso_farm_sf", include_bytes!("../assets/iso/farm_scifi_sheet.png")),
+            load_png(ctx, "iso_farm_fn", include_bytes!("../assets/iso/farm_fantasy_sheet.png")),
+            load_png(ctx, "iso_farm_ml", include_bytes!("../assets/iso/farm_military_sheet.png")),
         ];
 
         // Order matches UnitKind::index(): [Scout, Soldier, Swarm, Runner, Tank, Healer, Specter, Boss]
@@ -172,6 +180,8 @@ impl GameAssets {
             load_png(ctx, "art_mode_1", include_bytes!("../assets/iso/art_mode_1.png")),
             load_png(ctx, "art_mode_2", include_bytes!("../assets/iso/art_mode_2.png")),
             load_png(ctx, "art_mode_3", include_bytes!("../assets/iso/art_mode_3.png")),
+            load_png(ctx, "art_mode_4", include_bytes!("../assets/iso/art_mode_4.png")),
+            load_png(ctx, "art_mode_5", include_bytes!("../assets/iso/art_mode_5.png")),
         ];
         let art_themes = [
             load_png(ctx, "art_theme_0", include_bytes!("../assets/iso/art_theme_0.png")),
@@ -196,6 +206,7 @@ impl GameAssets {
             iso_portals,
             iso_towers,
             iso_tower_sheets,
+            iso_farm_sheets,
             iso_units,
             props,
             tex_terrain,
@@ -241,6 +252,18 @@ impl GameAssets {
 
     pub fn tower_icon(&self, theme: VisualTheme, kind: TowerKind) -> &TextureHandle {
         &self.iso_towers[theme_idx(theme)][kind.index()]
+    }
+
+    pub fn farm_sheet(&self, theme: VisualTheme) -> &TextureHandle {
+        &self.iso_farm_sheets[theme_idx(theme)]
+    }
+
+    pub fn farm_uv(level: u8) -> egui::Rect {
+        let idx = (level.clamp(1, 5) - 1) as f32;
+        egui::Rect::from_min_max(
+            egui::Pos2::new(idx / 5.0, 0.0),
+            egui::Pos2::new((idx + 1.0) / 5.0, 1.0),
+        )
     }
 
     pub fn unit_sprite(&self, theme: VisualTheme, kind: UnitKind) -> &TextureHandle {

@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{BotDifficulty, GameMode, MapLayout, PlayerAction, SimSnapshot, MAX_PLAYERS};
+use crate::model::{
+    BiomeKind, BotDifficulty, GameMode, MapLayout, PlayerAction, SimSnapshot, SkinId, MAX_PLAYERS,
+};
 use crate::theme::VisualTheme;
 
 pub const DISCOVERY_PORT_START: u16 = 41234;
@@ -24,6 +26,8 @@ pub struct LobbyPlayerInfo {
     pub is_bot: bool,
     pub bot_difficulty: BotDifficulty,
     pub ready: bool,
+    #[serde(default)]
+    pub skin: SkinId,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -35,6 +39,8 @@ pub struct LobbyStateView {
     pub theme: VisualTheme,
     #[serde(default)]
     pub layout: MapLayout,
+    #[serde(default)]
+    pub biome: BiomeKind,
     pub starting_gold: i32,
     pub starting_hp: i32,
     pub in_match: bool,
@@ -50,6 +56,8 @@ pub struct DiscoveredLobby {
     pub theme: VisualTheme,
     #[serde(default)]
     pub layout: MapLayout,
+    #[serde(default)]
+    pub biome: BiomeKind,
     pub player_count: u8,
     pub max_players: u8,
     pub in_match: bool,
@@ -65,11 +73,17 @@ pub struct DiscoveredLobbyEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum NetPacket {
-    JoinRequest { player_name: String },
+    JoinRequest {
+        player_name: String,
+        #[serde(default)]
+        skin: SkinId,
+    },
     SetReady { ready: bool },
+    SetSkin { skin: SkinId },
     Chat { text: String },
     Action(PlayerAction),
     TogglePause,
+    SetPause { paused: bool },
     Ping { nonce: u64 },
     Pong { nonce: u64 },
     Leave,
@@ -85,7 +99,7 @@ pub enum NetPacket {
 }
 
 pub enum HostNetEvent {
-    GuestJoined { client_id: u32, name: String },
+    GuestJoined { client_id: u32, name: String, skin: SkinId },
     GuestLeft { client_id: u32 },
     Packet { client_id: u32, packet: NetPacket },
 }
@@ -361,11 +375,12 @@ impl HostNet {
                         }
                         if let Ok(pkt) = serde_json::from_str::<NetPacket>(trimmed) {
                             match &pkt {
-                                NetPacket::JoinRequest { player_name } if !joined => {
+                                NetPacket::JoinRequest { player_name, skin } if !joined => {
                                     joined = true;
                                     let _ = ev_tx.send(HostNetEvent::GuestJoined {
                                         client_id,
                                         name: player_name.clone(),
+                                        skin: *skin,
                                     });
                                 }
                                 NetPacket::Leave => break,
@@ -459,7 +474,7 @@ pub struct ClientNet {
 }
 
 impl ClientNet {
-    pub fn connect(addr_str: String, player_name: String) -> Self {
+    pub fn connect(addr_str: String, player_name: String, skin: SkinId) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let (out_tx, out_rx) = mpsc::channel::<NetPacket>();
         let (ev_tx, ev_rx) = mpsc::channel::<ClientNetEvent>();
@@ -494,7 +509,7 @@ impl ClientNet {
 
             // Send initial JoinRequest
             if let Ok(mut init_line) =
-                serde_json::to_string(&NetPacket::JoinRequest { player_name })
+                serde_json::to_string(&NetPacket::JoinRequest { player_name, skin })
             {
                 init_line.push('\n');
                 if write_stream.write_all(init_line.as_bytes()).is_err() {
@@ -620,6 +635,7 @@ mod tests {
             mode: GameMode::TugOfWar,
             theme: VisualTheme::Fantasy,
             layout: MapLayout::Snake,
+            biome: BiomeKind::Forest,
             player_count: 1,
             max_players: MAX_PLAYERS as u8,
             in_match: false,
@@ -644,10 +660,12 @@ mod tests {
         let client1 = ClientNet::connect(
             format!("127.0.0.1:{}", host.tcp_port),
             "GuestPC_1".to_string(),
+            SkinId::SilverChrome,
         );
         let client2 = ClientNet::connect(
             format!("127.0.0.1:{}", host.tcp_port),
             "GuestPC_2".to_string(),
+            SkinId::GoldImperial,
         );
 
         let mut joined_names: Vec<String> = Vec::new();
@@ -655,7 +673,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline && joined_names.len() < 2 {
             for ev in host.poll_events() {
-                if let HostNetEvent::GuestJoined { client_id, name } = ev {
+                if let HostNetEvent::GuestJoined { client_id, name, .. } = ev {
                     joined_names.push(name);
                     joined_ids.push(client_id);
                 }
