@@ -814,11 +814,15 @@ impl TechBranch {
     }
 }
 
-pub const SUPERWEAPON_UNLOCK_GOLD: i32 = 1_000_000;
-pub const SUPERWEAPON_LAUNCH_COST: i32 = 800_000;
+pub const SUPERWEAPON_UNLOCK_GOLD: i32 = 150_000;
+pub const SUPERWEAPON_LAUNCH_COST: i32 = 100_000;
 pub const SUPERWEAPON_COOLDOWN: f32 = 90.0;
 pub const SUPERWEAPON_WINDUP_SEC: f32 = 4.0;
 pub const SUPERWEAPON_PENALTY_SEC: f32 = 35.0;
+
+pub const MAX_ACTIVE_SENT_BOSS: usize = 1;
+pub const MAX_ACTIVE_SENT_MINIBOSS: usize = 5;
+pub const MAX_ACTIVE_SENT_TOTAL: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActiveSuperweapon {
@@ -1562,7 +1566,7 @@ impl UnitKind {
                 max_hp: 75.0,
                 speed: 1.85,
                 armor: 0.0,
-                kill_reward: 9,
+                kill_reward: 10,
                 base_damage: 1,
                 citadel_damage: 45,
                 melee_dps: 16.0,
@@ -1572,7 +1576,7 @@ impl UnitKind {
                 max_hp: 175.0,
                 speed: 1.28,
                 armor: 3.0,
-                kill_reward: 13,
+                kill_reward: 15,
                 base_damage: 1,
                 citadel_damage: 85,
                 melee_dps: 28.0,
@@ -1582,7 +1586,7 @@ impl UnitKind {
                 max_hp: 68.0,
                 speed: 1.70,
                 armor: 0.0,
-                kill_reward: 6,
+                kill_reward: 7,
                 base_damage: 1,
                 citadel_damage: 36,
                 melee_dps: 16.0,
@@ -1592,7 +1596,7 @@ impl UnitKind {
                 max_hp: 126.0,
                 speed: 2.48,
                 armor: 1.5,
-                kill_reward: 16,
+                kill_reward: 18,
                 base_damage: 1,
                 citadel_damage: 70,
                 melee_dps: 24.0,
@@ -1602,7 +1606,7 @@ impl UnitKind {
                 max_hp: 400.0,
                 speed: 0.88,
                 armor: 10.0,
-                kill_reward: 22,
+                kill_reward: 26,
                 base_damage: 2,
                 citadel_damage: 155,
                 melee_dps: 44.0,
@@ -1612,7 +1616,7 @@ impl UnitKind {
                 max_hp: 255.0,
                 speed: 1.18,
                 armor: 4.5,
-                kill_reward: 26,
+                kill_reward: 30,
                 base_damage: 2,
                 citadel_damage: 115,
                 melee_dps: 22.0,
@@ -1622,7 +1626,7 @@ impl UnitKind {
                 max_hp: 320.0,
                 speed: 1.50,
                 armor: 12.0,
-                kill_reward: 32,
+                kill_reward: 38,
                 base_damage: 2,
                 citadel_damage: 165,
                 melee_dps: 36.0,
@@ -1632,7 +1636,7 @@ impl UnitKind {
                 max_hp: 1180.0,
                 speed: 0.68,
                 armor: 17.0,
-                kill_reward: 65,
+                kill_reward: 75,
                 base_damage: 5,
                 citadel_damage: 340,
                 melee_dps: 85.0,
@@ -1642,7 +1646,7 @@ impl UnitKind {
                 max_hp: 10_000.0,
                 speed: 0.54,
                 armor: 26.0,
-                kill_reward: 210,
+                kill_reward: 240,
                 base_damage: 10,
                 citadel_damage: 850,
                 melee_dps: 150.0,
@@ -2398,5 +2402,43 @@ pub struct SimSnapshot {
     pub paused_by: Option<String>,
     #[serde(default)]
     pub paused_players: Vec<PlayerId>,
+    #[serde(default)]
+    pub pending_sent_counts: [[u16; 3]; MAX_PLAYERS],
     pub tick: u64,
+}
+
+impl SimSnapshot {
+    /// Returns `(total_sent, miniboss_sent, boss_sent)` currently alive on battlefield or queued to spawn.
+    pub fn active_sent_counts(&self, player: PlayerId) -> (usize, usize, usize) {
+        let mut total = 0usize;
+        let mut mini = 0usize;
+        let mut boss = 0usize;
+        for u in &self.units {
+            if u.sent_by == Some(player) && u.hp > 0.0 {
+                total += 1;
+                if u.kind == UnitKind::Boss {
+                    mini += 1;
+                } else if u.kind == UnitKind::Overlord {
+                    boss += 1;
+                }
+            }
+        }
+        let p = self.pending_sent_counts.get(player.index()).copied().unwrap_or([0; 3]);
+        (total + p[0] as usize, mini + p[1] as usize, boss + p[2] as usize)
+    }
+
+    /// Checks whether `player` can queue `kind` without exceeding simultaneous active send limits.
+    pub fn can_send_within_limit(&self, player: PlayerId, kind: UnitKind) -> bool {
+        let (total, mini, boss) = self.active_sent_counts(player);
+        if total + kind.spawn_count() > MAX_ACTIVE_SENT_TOTAL {
+            return false;
+        }
+        if kind == UnitKind::Boss && mini >= MAX_ACTIVE_SENT_MINIBOSS {
+            return false;
+        }
+        if kind == UnitKind::Overlord && boss >= MAX_ACTIVE_SENT_BOSS {
+            return false;
+        }
+        true
+    }
 }

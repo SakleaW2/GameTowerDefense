@@ -12,7 +12,8 @@ use crate::model::{
     EnemyUnit, Farm, FloatingKind, FloatingText, GameMode, MapLayout, MatchConfig, PlayerAction,
     PlayerId, PlayerState, Projectile, SandboxCmd, SandboxObstacle, SandboxState, SandboxTileProp,
     SimSnapshot, SkinId, SupplyDrop, TargetPriority, TechBranch, Tower, TowerKind, UnitKind,
-    VisualEffect, ECON_UPGRADE_GAIN, FARM_INCOME_INTERVAL, MAX_FARMS_PER_PLAYER, MAX_PLAYERS,
+    VisualEffect, ECON_UPGRADE_GAIN, FARM_INCOME_INTERVAL, MAX_ACTIVE_SENT_BOSS,
+    MAX_ACTIVE_SENT_MINIBOSS, MAX_ACTIVE_SENT_TOTAL, MAX_FARMS_PER_PLAYER, MAX_PLAYERS,
     MAX_TOWERS_PER_PLAYER, RESEARCH_TREE, SUPERWEAPON_COOLDOWN, SUPERWEAPON_LAUNCH_COST,
     SUPERWEAPON_PENALTY_SEC, SUPERWEAPON_WINDUP_SEC,
 };
@@ -215,6 +216,20 @@ impl GameSim {
     }
 
     pub fn snapshot(&self) -> SimSnapshot {
+        let mut pending_sent_counts = [[0u16; 3]; MAX_PLAYERS];
+        for sp in &self.pending_spawns {
+            if let Some(sender) = sp.sent_by {
+                let idx = sender.index();
+                if idx < MAX_PLAYERS {
+                    pending_sent_counts[idx][0] = pending_sent_counts[idx][0].saturating_add(1);
+                    if sp.kind == UnitKind::Boss {
+                        pending_sent_counts[idx][1] = pending_sent_counts[idx][1].saturating_add(1);
+                    } else if sp.kind == UnitKind::Overlord {
+                        pending_sent_counts[idx][2] = pending_sent_counts[idx][2].saturating_add(1);
+                    }
+                }
+            }
+        }
         SimSnapshot {
             mode: self.config.mode,
             theme: self.config.theme,
@@ -238,7 +253,147 @@ impl GameSim {
             winner: self.winner,
             paused_by: self.paused_by.clone(),
             paused_players: self.paused_players.clone(),
+            pending_sent_counts,
             tick: self.tick,
+        }
+    }
+
+    /// Returns `(total_sent, miniboss_sent, boss_sent)` currently alive on battlefield or queued in spawns.
+    pub fn active_sent_counts(&self, actor: PlayerId) -> (usize, usize, usize) {
+        let mut total = 0usize;
+        let mut mini = 0usize;
+        let mut boss = 0usize;
+        for u in &self.units {
+            if u.sent_by == Some(actor) && u.hp > 0.0 {
+                total += 1;
+                if u.kind == UnitKind::Boss {
+                    mini += 1;
+                } else if u.kind == UnitKind::Overlord {
+                    boss += 1;
+                }
+            }
+        }
+        for sp in &self.pending_spawns {
+            if sp.sent_by == Some(actor) {
+                total += 1;
+                if sp.kind == UnitKind::Boss {
+                    mini += 1;
+                } else if sp.kind == UnitKind::Overlord {
+                    boss += 1;
+                }
+            }
+        }
+        (total, mini, boss)
+    }
+
+    /// Checks whether `actor` can queue `kind` within simultaneous sent-unit caps (1 Boss, 5 Mini-Bosses, 10 Total).
+    pub fn can_send_unit_limit(&self, actor: PlayerId, kind: UnitKind) -> bool {
+        let (total, mini, boss) = self.active_sent_counts(actor);
+        if total + kind.spawn_count() > MAX_ACTIVE_SENT_TOTAL {
+            return false;
+        }
+        if kind == UnitKind::Boss && mini >= MAX_ACTIVE_SENT_MINIBOSS {
+            return false;
+        }
+        if kind == UnitKind::Overlord && boss >= MAX_ACTIVE_SENT_BOSS {
+            return false;
+        }
+        true
+    }
+
+    /// Smooth client-side visual prediction step (units, projectiles, particles, timers) run at 50-60 FPS between host snapshots.
+    pub fn advance_snapshot_visuals(snap: &mut SimSnapshot, dt: f32) {
+        if dt <= 0.0 || snap.winner.is_some() || snap.paused_by.is_some() || !snap.paused_players.is_empty() {
+            return;
+        }
+        snap.elapsed += dt;
+        snap.wave_timer = (snap.wave_timer - dt).max(0.0);
+        snap.income_timer = (snap.income_timer - dt).max(0.0);
+
+        for p in &mut snap.players {
+            for cd in &mut p.ability_cd {
+                *cd = (*cd - dt).max(0.0);
+            }
+            p.overdrive_timer = (p.overdrive_timer - dt).max(0.0);
+            p.repair_cd = (p.repair_cd - dt).max(0.0);
+            p.superweapon_cd = (p.superweapon_cd - dt).max(0.0);
+            p.econ_penalty_timer = (p.econ_penalty_timer - dt).max(0.0);
+            if let Some(tech) = &mut p.active_tech {
+                tech.remaining_sec = (tech.remaining_sec - dt).max(0.0);
+            }
+        }
+        for sw in &mut snap.active_superweapons {
+            sw.windup_remaining = (sw.windup_remaining - dt).max(0.0);
+        }
+        for f in &mut snap.farms {
+            if !snap.players.get(f.owner.index()).map_or(false, |p| p.eliminated) {
+                f.harvest_timer = (f.harvest_timer - dt).max(0.05);
+            }
+        }
+        for t in &mut snap.towers {
+            t.muzzle_flash = (t.muzzle_flash - dt).max(0.0);
+        }
+
+        let mode = snap.mode;
+        let layout = snap.layout;
+        let players_len = snap.players.len();
+        for u in &mut snap.units {
+            u.hit_flash = (u.hit_flash - dt).max(0.0);
+            if u.slow_timer > 0.0 {
+                u.slow_timer = (u.slow_timer - dt).max(0.0);
+                if u.slow_timer <= 0.0 {
+                    u.slow_factor = 0.0;
+                }
+            }
+            if u.in_combat || u.hp <= 0.0 {
+                continue;
+            }
+            let pts = Self::resolve_waypoints(mode, layout, players_len, snap.sandbox.as_ref(), u.target_player, u.lane);
+            let total_len = path_total_length(&pts);
+            let raw_slow = if u.kind == UnitKind::Specter {
+                let recon_reveal = snap.players.get(u.target_player.index()).map_or(false, |p| p.branch_level(TechBranch::Recon) >= 1);
+                u.slow_factor * if recon_reveal { 0.85 } else { 0.60 }
+            } else {
+                u.slow_factor
+            };
+            let slow_mult = (1.0 - raw_slow).clamp(0.25, 1.0);
+            u.path_dist = (u.path_dist + u.speed * slow_mult * dt).min(total_len);
+            let (nx, ny, _) = sample_path(&pts, u.path_dist);
+            u.x = nx;
+            u.y = ny;
+        }
+
+        for proj in &mut snap.projectiles {
+            if let Some(u) = snap.units.iter().find(|u| u.id == proj.target_id && u.hp > 0.0) {
+                proj.last_tx = u.x;
+                proj.last_ty = u.y;
+            }
+            let dx = proj.last_tx - proj.x;
+            let dy = proj.last_ty - proj.y;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let step_dist = proj.speed * dt;
+            if dist > step_dist && dist > f32::EPSILON {
+                proj.x += (dx / dist) * step_dist;
+                proj.y += (dy / dist) * step_dist;
+            } else {
+                proj.x = proj.last_tx;
+                proj.y = proj.last_ty;
+            }
+        }
+
+        for e in &mut snap.effects {
+            e.ttl -= dt;
+        }
+        snap.effects.retain(|e| e.ttl > 0.0);
+
+        for ft in &mut snap.floating_texts {
+            ft.ttl -= dt;
+            ft.y -= 0.55 * dt;
+        }
+        snap.floating_texts.retain(|ft| ft.ttl > 0.0);
+
+        for d in &mut snap.supply_drops {
+            d.ttl = (d.ttl - dt).max(0.1);
         }
     }
 
@@ -1128,7 +1283,7 @@ impl GameSim {
     ) -> Result<(), &'static str> {
         let p = &self.players[actor.index()];
         if !p.superweapon_unlocked() {
-            return Err("Требуется баланс минимум 1 000 000 золота!");
+            return Err("Требуется баланс минимум 150 000 золота!");
         }
         if p.superweapon_cd > 0.0 {
             return Err("Супероружие перезаряжается");
@@ -1251,7 +1406,7 @@ impl GameSim {
                     };
                     if hit {
                         cleared_kills += 1;
-                        cleared_gold += (u.kill_reward / 2).max(2);
+                        cleared_gold += u.kill_reward.max(2);
                     } else {
                         surviving.push(u);
                     }
@@ -1331,7 +1486,7 @@ impl GameSim {
                             }
                         }
                         cleared_kills += 1;
-                        cleared_gold += (u.kill_reward / 2).max(2);
+                        cleared_gold += u.kill_reward.max(2);
                     } else {
                         surviving.push(u);
                     }
@@ -1399,6 +1554,18 @@ impl GameSim {
                 .or_else(|| self.next_alive_opponent(actor))
                 .ok_or("Нет активных соперников")?
         };
+
+        let (cur_total, cur_mini, cur_boss) = self.active_sent_counts(actor);
+        let add_n = kind.spawn_count();
+        if kind == UnitKind::Overlord && cur_boss >= MAX_ACTIVE_SENT_BOSS {
+            return Err("Лимит боссов: макс. 1 Босс одновременно на карте!");
+        }
+        if kind == UnitKind::Boss && cur_mini >= MAX_ACTIVE_SENT_MINIBOSS {
+            return Err("Лимит мини-боссов: макс. 5 одновременно на карте!");
+        }
+        if cur_total + add_n > MAX_ACTIVE_SENT_TOTAL {
+            return Err("Лимит отправки: макс. 10 врагов одновременно на карте!");
+        }
 
         let w = self.wave.max(1);
         let cost = kind.dynamic_send_cost(w);
@@ -2863,12 +3030,8 @@ impl GameSim {
             let st = sp.kind.base_stats();
             let max_hp = (st.max_hp * sp.hp_scale).round();
             let raw_reward = (st.kill_reward as f32) * sp.reward_scale;
-            // Anti-feed: units spawned by an opponent grant reduced tactical bounty (~35%)
-            let reward = if sp.sent_by.is_some() {
-                (raw_reward * 0.35).round() as i32
-            } else {
-                raw_reward.round() as i32
-            };
+            // Every killed enemy yields 100% coin bounty immediately (never inflating passive income).
+            let reward = raw_reward.round() as i32;
             let id = self.alloc_id();
             self.units.push(EnemyUnit {
                 id,
@@ -4763,10 +4926,12 @@ mod tests {
     }
 
     #[test]
-    fn test_superweapon_requires_1m_gold_penalty_and_impact() {
-        use crate::model::SUPERWEAPON_UNLOCK_GOLD;
+    fn test_superweapon_requires_gold_penalty_and_impact() {
+        use crate::model::{SUPERWEAPON_LAUNCH_COST, SUPERWEAPON_UNLOCK_GOLD};
+        assert_eq!(SUPERWEAPON_UNLOCK_GOLD, 150_000);
+        assert_eq!(SUPERWEAPON_LAUNCH_COST, 100_000);
         let mut sim = GameSim::new(mk_cfg(GameMode::PvpSend));
-        // Strictly blocked below 1,000,000 gold!
+        // Strictly blocked below 150,000 gold!
         sim.players[0].gold = SUPERWEAPON_UNLOCK_GOLD - 1;
         assert!(!sim.players[0].superweapon_unlocked());
         assert!(sim
@@ -4961,5 +5126,167 @@ mod tests {
                 assert!(d >= 1.65, "Showcase towers too close: {d}");
             }
         }
+    }
+
+    #[test]
+    fn test_send_unit_limits_1_boss_5_miniboss_10_total() {
+        let mut sim = GameSim::new(mk_cfg(GameMode::PvpSend));
+        sim.players[0].gold = 100_000;
+
+        // 1 Boss (Overlord) allowed; 2nd Overlord blocked immediately
+        sim.apply_action(
+            PlayerId::P1,
+            PlayerAction::SendUnit {
+                kind: UnitKind::Overlord,
+                target: Some(PlayerId::P2),
+                lane: 0,
+            },
+        )
+        .unwrap();
+        assert!(sim
+            .apply_action(
+                PlayerId::P1,
+                PlayerAction::SendUnit {
+                    kind: UnitKind::Overlord,
+                    target: Some(PlayerId::P2),
+                    lane: 0,
+                }
+            )
+            .is_err());
+
+        // 5 Mini-Bosses (UnitKind::Boss) allowed; 6th blocked (even while total < 10)
+        for _ in 0..5 {
+            sim.apply_action(
+                PlayerId::P1,
+                PlayerAction::SendUnit {
+                    kind: UnitKind::Boss,
+                    target: Some(PlayerId::P2),
+                    lane: 0,
+                },
+            )
+            .unwrap();
+        }
+        assert!(sim
+            .apply_action(
+                PlayerId::P1,
+                PlayerAction::SendUnit {
+                    kind: UnitKind::Boss,
+                    target: Some(PlayerId::P2),
+                    lane: 0,
+                }
+            )
+            .is_err());
+
+        // 4 more Scouts bring active total to 1 + 5 + 4 = 10; 11th blocked (and Swarm[3] blocked too)
+        for _ in 0..4 {
+            sim.apply_action(
+                PlayerId::P1,
+                PlayerAction::SendUnit {
+                    kind: UnitKind::Scout,
+                    target: Some(PlayerId::P2),
+                    lane: 0,
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(sim.active_sent_counts(PlayerId::P1), (10, 5, 1));
+        assert_eq!(sim.snapshot().active_sent_counts(PlayerId::P1), (10, 5, 1));
+        assert!(sim
+            .apply_action(
+                PlayerId::P1,
+                PlayerAction::SendUnit {
+                    kind: UnitKind::Scout,
+                    target: Some(PlayerId::P2),
+                    lane: 0,
+                }
+            )
+            .is_err());
+
+        // Once sent units spawn and one dies, slots free up automatically
+        sim.step(0.1);
+        let dead_id = sim
+            .units
+            .iter()
+            .find(|u| u.sent_by == Some(PlayerId::P1) && u.kind == UnitKind::Overlord)
+            .unwrap()
+            .id;
+        sim.apply_damage_to_unit(PlayerId::P2, None, dead_id, 999_999.0, true, 0.0, 0.0, 0.0, 0.0);
+        assert_eq!(sim.active_sent_counts(PlayerId::P1), (9, 5, 0));
+        assert!(sim
+            .apply_action(
+                PlayerId::P1,
+                PlayerAction::SendUnit {
+                    kind: UnitKind::Overlord,
+                    target: Some(PlayerId::P2),
+                    lane: 0,
+                }
+            )
+            .is_ok());
+    }
+
+    #[test]
+    fn test_every_kill_grants_full_gold_without_passive_income() {
+        let mut sim = GameSim::new(mk_cfg(GameMode::PvpSend));
+        sim.players[0].gold = 5000;
+        let p1_inc_before = sim.players[0].income;
+        let p2_inc_before = sim.players[1].income;
+
+        sim.apply_action(
+            PlayerId::P1,
+            PlayerAction::SendUnit {
+                kind: UnitKind::Tank,
+                target: Some(PlayerId::P2),
+                lane: 0,
+            },
+        )
+        .unwrap();
+        sim.step(0.05);
+        let unit = sim.units.iter().find(|u| u.sent_by == Some(PlayerId::P1)).unwrap().clone();
+        assert_eq!(
+            unit.kill_reward,
+            UnitKind::Tank.base_stats().kill_reward,
+            "Killed sent unit must award 100% coin bounty (no 35% cut)"
+        );
+
+        let p2_gold_before = sim.players[1].gold;
+        sim.apply_damage_to_unit(PlayerId::P2, None, unit.id, 9999.0, true, 0.0, 0.0, 0.0, 0.0);
+        assert_eq!(sim.players[1].gold, p2_gold_before + UnitKind::Tank.base_stats().kill_reward);
+        assert_eq!(sim.players[0].income, p1_inc_before);
+        assert_eq!(sim.players[1].income, p2_inc_before);
+    }
+
+    #[test]
+    fn test_client_visual_prediction_advances_smoothly() {
+        let mut sim = GameSim::new(mk_cfg(GameMode::PvpSend));
+        sim.apply_action(
+            PlayerId::P1,
+            PlayerAction::SendUnit {
+                kind: UnitKind::Scout,
+                target: Some(PlayerId::P2),
+                lane: 0,
+            },
+        )
+        .unwrap();
+        sim.step(0.05);
+
+        let mut snap = sim.snapshot();
+        let x0 = snap.units[0].x;
+        let y0 = snap.units[0].y;
+        let d0 = snap.units[0].path_dist;
+        let t0 = snap.elapsed;
+
+        // 4 client frames at 60 FPS (total ~67ms between host snapshots)
+        for _ in 0..4 {
+            GameSim::advance_snapshot_visuals(&mut snap, 1.0 / 60.0);
+        }
+        assert!(snap.elapsed > t0 + 0.05);
+        assert!(snap.units[0].path_dist > d0);
+        assert!((snap.units[0].x - x0).hypot(snap.units[0].y - y0) > 0.05);
+
+        // Must stay frozen when paused
+        snap.paused_players.push(PlayerId::P1);
+        let d_paused = snap.units[0].path_dist;
+        GameSim::advance_snapshot_visuals(&mut snap, 1.0 / 60.0);
+        assert_eq!(snap.units[0].path_dist, d_paused);
     }
 }

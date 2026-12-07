@@ -505,50 +505,38 @@ impl BotController {
         if self.difficulty == BotDifficulty::Easy && self.rng.gen_bool(0.55) {
             return None;
         }
+        let can = |kind: UnitKind| -> bool {
+            budget >= kind.dynamic_send_cost(wave) && sim.can_send_unit_limit(self.player, kind)
+        };
         if self.difficulty != BotDifficulty::Easy
             && wave >= 9
-            && budget >= UnitKind::Overlord.dynamic_send_cost(wave)
+            && can(UnitKind::Overlord)
             && self.rng.gen_bool(0.32)
         {
             return Some(UnitKind::Overlord);
         }
-        if wave >= 5
-            && budget >= UnitKind::Boss.dynamic_send_cost(wave)
-            && self.rng.gen_bool(0.45)
-        {
+        if wave >= 5 && can(UnitKind::Boss) && self.rng.gen_bool(0.45) {
             return Some(UnitKind::Boss);
         }
-        if wave >= 6
-            && budget >= UnitKind::Specter.dynamic_send_cost(wave)
-            && self.rng.gen_bool(0.35)
-        {
+        if wave >= 6 && can(UnitKind::Specter) && self.rng.gen_bool(0.35) {
             return Some(UnitKind::Specter);
         }
-        if wave >= 4
-            && budget >= UnitKind::Healer.dynamic_send_cost(wave)
-            && self.rng.gen_bool(0.30)
-        {
+        if wave >= 4 && can(UnitKind::Healer) && self.rng.gen_bool(0.30) {
             return Some(UnitKind::Healer);
         }
-        if wave >= 3
-            && budget >= UnitKind::Runner.dynamic_send_cost(wave)
-            && self.rng.gen_bool(0.35)
-        {
+        if wave >= 3 && can(UnitKind::Runner) && self.rng.gen_bool(0.35) {
             return Some(UnitKind::Runner);
         }
-        if wave >= 3
-            && budget >= UnitKind::Tank.dynamic_send_cost(wave)
-            && self.rng.gen_bool(0.45)
-        {
+        if wave >= 3 && can(UnitKind::Tank) && self.rng.gen_bool(0.45) {
             return Some(UnitKind::Tank);
         }
-        if budget >= UnitKind::Swarm.dynamic_send_cost(wave) && self.rng.gen_bool(0.35) {
+        if can(UnitKind::Swarm) && self.rng.gen_bool(0.35) {
             return Some(UnitKind::Swarm);
         }
-        if budget >= UnitKind::Soldier.dynamic_send_cost(wave) && self.rng.gen_bool(0.5) {
+        if can(UnitKind::Soldier) && self.rng.gen_bool(0.5) {
             return Some(UnitKind::Soldier);
         }
-        if budget >= UnitKind::Scout.dynamic_send_cost(wave) {
+        if can(UnitKind::Scout) {
             return Some(UnitKind::Scout);
         }
         None

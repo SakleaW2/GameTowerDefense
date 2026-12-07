@@ -16,6 +16,11 @@ mod ui_research;
 mod ui_sandbox;
 mod ui_shop;
 
+#[no_mangle]
+pub static NvOptimusEnablement: u32 = 1;
+#[no_mangle]
+pub static AmdPowerXpressRequestHighPerformance: i32 = 1;
+
 use app::BastionApp;
 use eframe::egui::Vec2;
 
@@ -42,6 +47,7 @@ fn main() -> eframe::Result<()> {
     }
     let options = eframe::NativeOptions {
         viewport,
+        vsync: false,
         ..Default::default()
     };
 

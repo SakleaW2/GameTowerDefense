@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -12,6 +12,54 @@ use crate::model::{
     BiomeKind, BotDifficulty, GameMode, MapLayout, PlayerAction, SimSnapshot, SkinId, MAX_PLAYERS,
 };
 use crate::theme::VisualTheme;
+
+/// Collapses stale queued `Snapshot` packets into only the newest snapshot while keeping control packets ordered.
+fn coalesce_outgoing_batch(first: NetPacket, rx: &mpsc::Receiver<NetPacket>) -> Vec<NetPacket> {
+    let mut before: Vec<NetPacket> = Vec::new();
+    let mut latest_snap: Option<NetPacket> = None;
+    let mut after: Vec<NetPacket> = Vec::new();
+
+    let mut push_pkt = |pkt: NetPacket| match pkt {
+        snap @ NetPacket::Snapshot(_) => {
+            if !after.is_empty() {
+                before.append(&mut after);
+            }
+            latest_snap = Some(snap);
+        }
+        other => {
+            if matches!(
+                other,
+                NetPacket::MatchStarted { .. }
+                    | NetPacket::HostClosed
+                    | NetPacket::ReturnToLobby(_)
+            ) {
+                latest_snap = None;
+            }
+            if latest_snap.is_some() {
+                after.push(other);
+            } else {
+                before.push(other);
+            }
+        }
+    };
+
+    push_pkt(first);
+    while let Ok(next) = rx.try_recv() {
+        push_pkt(next);
+    }
+    if let Some(s) = latest_snap {
+        before.push(s);
+    }
+    before.extend(after);
+    before
+}
+
+fn write_packet_line(w: &mut BufWriter<TcpStream>, pkt: &NetPacket) -> std::io::Result<()> {
+    let mut line = serde_json::to_string(pkt)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    line.push('\n');
+    w.write_all(line.as_bytes())
+}
 
 pub const DISCOVERY_PORT_START: u16 = 41234;
 pub const DISCOVERY_PORT_END: u16 = 41238;
@@ -339,17 +387,22 @@ impl HostNet {
         let conn_alive = Arc::new(AtomicBool::new(true));
         let conn_alive_w = Arc::clone(&conn_alive);
 
-        // Writer thread
+        // Writer thread (BufWriter + snapshot coalescing for 50-60 FPS zero-backlog streaming)
         thread::spawn(move || {
-            let mut w = writer_stream;
+            let mut w = BufWriter::with_capacity(64 * 1024, writer_stream);
             while !stop_write.load(Ordering::Relaxed) && conn_alive_w.load(Ordering::Relaxed) {
                 match out_rx.recv_timeout(Duration::from_millis(80)) {
-                    Ok(pkt) => {
-                        if let Ok(mut line) = serde_json::to_string(&pkt) {
-                            line.push('\n');
-                            if w.write_all(line.as_bytes()).is_err() {
+                    Ok(first) => {
+                        let batch = coalesce_outgoing_batch(first, &out_rx);
+                        let mut failed = false;
+                        for pkt in &batch {
+                            if write_packet_line(&mut w, pkt).is_err() {
+                                failed = true;
                                 break;
                             }
+                        }
+                        if failed || w.flush().is_err() {
+                            break;
                         }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -527,14 +580,20 @@ impl ClientNet {
             let stop_w = Arc::clone(&stop_bg);
 
             thread::spawn(move || {
+                let mut w = BufWriter::new(write_stream);
                 while !stop_w.load(Ordering::Relaxed) && alive_w.load(Ordering::Relaxed) {
                     match out_rx.recv_timeout(Duration::from_millis(80)) {
-                        Ok(pkt) => {
-                            if let Ok(mut line) = serde_json::to_string(&pkt) {
-                                line.push('\n');
-                                if write_stream.write_all(line.as_bytes()).is_err() {
+                        Ok(first) => {
+                            let batch = coalesce_outgoing_batch(first, &out_rx);
+                            let mut failed = false;
+                            for pkt in &batch {
+                                if write_packet_line(&mut w, pkt).is_err() {
+                                    failed = true;
                                     break;
                                 }
+                            }
+                            if failed || w.flush().is_err() {
+                                break;
                             }
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -721,5 +780,32 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(got_actions, 2, "Host should receive BuildTower actions from both clients");
+    }
+
+    #[test]
+    fn snapshot_coalescing_keeps_only_newest_snapshot_and_preserves_controls() {
+        let (tx, rx) = mpsc::channel();
+        let sim = crate::sim::GameSim::new(crate::model::MatchConfig::default());
+        let make_snap = |tick: u64| {
+            let mut s = sim.snapshot();
+            s.tick = tick;
+            NetPacket::Snapshot(s)
+        };
+        let first = make_snap(1);
+        tx.send(make_snap(2)).unwrap();
+        tx.send(NetPacket::ActionRejected {
+            reason: "limit".to_string(),
+        })
+        .unwrap();
+        tx.send(make_snap(3)).unwrap();
+        tx.send(make_snap(4)).unwrap();
+
+        let batch = coalesce_outgoing_batch(first, &rx);
+        assert_eq!(batch.len(), 2);
+        assert!(matches!(batch[0], NetPacket::ActionRejected { .. }));
+        match &batch[1] {
+            NetPacket::Snapshot(s) => assert_eq!(s.tick, 4),
+            other => panic!("expected newest snapshot, got {:?}", other),
+        }
     }
 }

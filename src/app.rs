@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -13,7 +13,8 @@ use crate::model::{
     base_repair_cost, econ_upgrade_cost, AbilityKind, ActiveTechResearch, BiomeKind, BotDifficulty,
     ChaosEvent, Farm, GameMode, MapLayout, MatchConfig, PlayerAction, PlayerId, SandboxCmd,
     SimSnapshot, SkinId, TechBranch, TowerKind, UnitKind, FARM_INCOME_INTERVAL,
-    MAX_FARMS_PER_PLAYER, MAX_PLAYERS, MAX_TOWERS_PER_PLAYER, RESEARCH_TREE,
+    MAX_ACTIVE_SENT_BOSS, MAX_ACTIVE_SENT_MINIBOSS, MAX_ACTIVE_SENT_TOTAL, MAX_FARMS_PER_PLAYER,
+    MAX_PLAYERS, MAX_TOWERS_PER_PLAYER, RESEARCH_TREE,
 };
 use crate::ui_sandbox::{
     format_speed, show_sandbox_workbench, tool_to_tile_prop, SandboxTool, SandboxUiState,
@@ -70,7 +71,8 @@ enum MatchDriver {
     LanGuest {
         net: ClientNet,
         local_player: PlayerId,
-        snapshot: SimSnapshot,
+        snapshot: Arc<SimSnapshot>,
+        last_snap_age: f32,
         lobby: LobbyStateView,
     },
 }
@@ -150,6 +152,8 @@ pub struct BastionApp {
     camera_zoom: f32,
     camera_pan: Vec2,
     toast_msg: Option<(String, f32)>,
+    fps_ewma: f32,
+    last_frame_start: Instant,
     shot_path: Option<String>,
     shot_delay: f32,
     shot_requested: bool,
@@ -239,6 +243,8 @@ impl BastionApp {
             camera_zoom: 1.02,
             camera_pan: Vec2::ZERO,
             toast_msg: None,
+            fps_ewma: 60.0,
+            last_frame_start: Instant::now(),
             shot_path: std::env::var("BASTION_SHOT_PATH").ok().filter(|s| !s.is_empty()),
             shot_delay: std::env::var("BASTION_SHOT_DELAY").ok().and_then(|s| s.parse().ok()).unwrap_or(3.0),
             shot_requested: false,
@@ -997,7 +1003,8 @@ impl BastionApp {
                 self.match_driver = Some(MatchDriver::LanGuest {
                     net,
                     local_player: local_p,
-                    snapshot: snap,
+                    snapshot: Arc::new(snap),
+                    last_snap_age: 0.0,
                     lobby,
                 });
                 self.match_reward_recorded = false;
@@ -1154,13 +1161,18 @@ impl BastionApp {
                                             force_snap = true;
                                         }
                                         NetPacket::Action(act) => {
-                                            if let Err(reason) = sim.apply_action(pid, act) {
-                                                net.send_to_guest(
-                                                    client_id,
-                                                    NetPacket::ActionRejected {
-                                                        reason: reason.to_string(),
-                                                    },
-                                                );
+                                            match sim.apply_action(pid, act) {
+                                                Ok(()) => {
+                                                    force_snap = true;
+                                                }
+                                                Err(reason) => {
+                                                    net.send_to_guest(
+                                                        client_id,
+                                                        NetPacket::ActionRejected {
+                                                            reason: reason.to_string(),
+                                                        },
+                                                    );
+                                                }
                                             }
                                         }
                                         _ => {}
@@ -1173,17 +1185,19 @@ impl BastionApp {
                     if !sim.is_paused() {
                         let clamped = frame_dt.min(0.1);
                         self.sim_accum += clamped;
-                        while self.sim_accum >= FIXED_DT {
+                        let mut substeps = 0usize;
+                        while self.sim_accum >= FIXED_DT && substeps < 8 {
                             self.sim_accum -= FIXED_DT;
                             for b in bots.iter_mut() {
                                 b.update(sim, FIXED_DT);
                             }
                             sim.step(FIXED_DT);
                             *snap_accum_ticks += 1;
-                            if *snap_accum_ticks >= 4 {
+                            if *snap_accum_ticks >= 2 {
                                 *snap_accum_ticks = 0;
                                 force_snap = true;
                             }
+                            substeps += 1;
                         }
                     }
                     if force_snap || (sim.winner.is_some() && *snap_accum_ticks > 0) {
@@ -1195,8 +1209,10 @@ impl BastionApp {
                     net,
                     local_player,
                     snapshot,
+                    last_snap_age,
                     lobby,
                 } => {
+                    let mut latest_snap: Option<SimSnapshot> = None;
                     for ev in net.poll_events() {
                         match ev {
                             ClientNetEvent::Disconnected(reason) => {
@@ -1215,11 +1231,11 @@ impl BastionApp {
                                     snapshot: s,
                                 } => {
                                     *local_player = PlayerId(your_slot);
-                                    *snapshot = s;
+                                    latest_snap = Some(s);
                                     self.match_reward_recorded = false;
                                 }
                                 NetPacket::Snapshot(s) => {
-                                    *snapshot = s;
+                                    latest_snap = Some(s);
                                 }
                                 NetPacket::ActionRejected { reason } => {
                                     toast_to_set = Some(reason);
@@ -1235,6 +1251,14 @@ impl BastionApp {
                             },
                             _ => {}
                         }
+                    }
+                    if let Some(fresh) = latest_snap {
+                        *snapshot = Arc::new(fresh);
+                        *last_snap_age = 0.0;
+                    } else if *last_snap_age < 0.35 {
+                        let pred_dt = frame_dt.clamp(0.0, 0.04);
+                        GameSim::advance_snapshot_visuals(Arc::make_mut(snapshot), pred_dt);
+                        *last_snap_age += frame_dt;
                     }
                 }
             }
@@ -1480,7 +1504,12 @@ impl BastionApp {
 
 impl eframe::App for BastionApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let dt = ctx.input(|i| i.unstable_dt).clamp(0.001, 0.05);
+        let raw_dt = ctx.input(|i| i.unstable_dt).max(0.0005);
+        let inst_fps = (1.0 / raw_dt).clamp(1.0, 240.0);
+        if self.ui_time > 0.25 && raw_dt < 0.25 {
+            self.fps_ewma = self.fps_ewma * 0.88 + inst_fps * 0.12;
+        }
+        let dt = raw_dt.clamp(0.001, 0.05);
         self.ui_time += dt;
         self.poll_network_and_step(ctx, dt);
 
@@ -1873,8 +1902,21 @@ impl eframe::App for BastionApp {
                 self.shot_requested = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
             }
-            ctx.request_repaint();
-        } else if matches!(self.screen, AppScreen::InGame) {
+        }
+
+        if matches!(self.screen, AppScreen::InGame) || self.shot_path.is_some() {
+            // Precise ~60 FPS frame pacing (prevents driver VSync locking guests to 10-20 FPS and caps runaway 240 FPS)
+            let target = Duration::from_micros(16_500);
+            let spent = self.last_frame_start.elapsed();
+            if spent < target {
+                let remain = target - spent;
+                if remain > Duration::from_millis(2) {
+                    std::thread::sleep(remain - Duration::from_millis(2));
+                }
+                while self.last_frame_start.elapsed() < target {
+                    std::hint::spin_loop();
+                }
+            }
             ctx.request_repaint();
         } else if matches!(self.screen, AppScreen::MainMenu) {
             let ms = match self.profile.settings.graphics {
@@ -1886,6 +1928,7 @@ impl eframe::App for BastionApp {
         } else {
             ctx.request_repaint_after(Duration::from_millis(60));
         }
+        self.last_frame_start = Instant::now();
     }
 }
 
@@ -3185,13 +3228,13 @@ impl BastionApp {
         };
 
         let (snap, local_player, is_solo, solo_speed) = match driver {
-            MatchDriver::Solo { sim, speed, .. } => (sim.snapshot(), PlayerId::P1, true, *speed),
-            MatchDriver::LanHost { sim, .. } => (sim.snapshot(), PlayerId::P1, false, 1.0),
+            MatchDriver::Solo { sim, speed, .. } => (Arc::new(sim.snapshot()), PlayerId::P1, true, *speed),
+            MatchDriver::LanHost { sim, .. } => (Arc::new(sim.snapshot()), PlayerId::P1, false, 1.0),
             MatchDriver::LanGuest {
                 local_player,
                 snapshot,
                 ..
-            } => (snapshot.clone(), *local_player, false, 1.0),
+            } => (Arc::clone(snapshot), *local_player, false, 1.0),
         };
         let is_paused = snap.paused_by.is_some() || !snap.paused_players.is_empty();
         let mut set_pause_req: Option<bool> = None;
@@ -3523,20 +3566,31 @@ impl BastionApp {
                 hud.text(ui, [1052.0, 36.0, 204.0, 34.0], &format!("+{} · через {} с", me.income, snap.income_timer.max(0.0).ceil() as u32), 20.0, ACCENT_GOLD, false);
 
                 // Right System Controls cluster (unified height & baseline inside top HUD)
+                let fps_val = self.fps_ewma.round() as i32;
+                let fps_col = if fps_val >= 48 {
+                    GREEN
+                } else if fps_val >= 30 {
+                    ACCENT_GOLD
+                } else {
+                    ACCENT_RED
+                };
+                let fps_txt = format!("{fps_val} FPS");
                 if snap.chaos_event != ChaosEvent::None {
                     hud.panel(ui, [1276.0, 7.0, 128.0, 76.0], ACCENT_GOLD);
                     hud.text(ui, [1282.0, 12.0, 116.0, 66.0], snap.chaos_event.display_name(), 14.5, ACCENT_GOLD, true);
                     if is_solo {
-                        if hud.button(ui, [1412.0, 15.0, 56.0, 60.0], &format!("{solo_speed:.0}×"), None, false, true)
+                        if hud.button(ui, [1412.0, 15.0, 56.0, 42.0], &format!("{solo_speed:.0}×"), None, false, true)
                             .on_hover_text("Скорость игры").clicked()
                         {
                             toggle_speed = true;
                         }
+                        hud.text(ui, [1412.0, 58.0, 56.0, 17.0], &fps_txt, 11.0, fps_col, true);
                     } else {
                         hud.panel(ui, [1412.0, 15.0, 56.0, 60.0], BORDER_SUBTLE);
-                        let lan_dot = hud.rect([1420.0, 39.0, 10.0, 10.0]).center();
-                        ui.painter().circle_filled(lan_dot, 3.8 * hud.scale, GREEN);
-                        hud.text(ui, [1428.0, 20.0, 38.0, 50.0], "LAN", 14.5, CYAN, true);
+                        let lan_dot = hud.rect([1418.0, 26.0, 10.0, 10.0]).center();
+                        ui.painter().circle_filled(lan_dot, 3.6 * hud.scale, GREEN);
+                        hud.text(ui, [1428.0, 19.0, 36.0, 22.0], "LAN", 13.5, CYAN, true);
+                        hud.text(ui, [1414.0, 45.0, 52.0, 20.0], &fps_txt, 11.5, fps_col, true);
                     }
                     if hud.button(ui, [1474.0, 15.0, 58.0, 60.0], "", Some(UiIcon::Help), false, true)
                         .on_hover_text("Руководство и клавиши").clicked()
@@ -3556,16 +3610,18 @@ impl BastionApp {
                 } else {
                     hud.panel(ui, [1280.0, 7.0, 380.0, 76.0], BORDER_STRONG);
                     if is_solo {
-                        if hud.button(ui, [1292.0, 16.0, 82.0, 58.0], &format_speed(solo_speed), None, false, true)
+                        if hud.button(ui, [1292.0, 16.0, 82.0, 41.0], &format_speed(solo_speed), None, false, true)
                             .on_hover_text("Скорость игры").clicked()
                         {
                             toggle_speed = true;
                         }
+                        hud.text(ui, [1292.0, 58.0, 82.0, 18.0], &fps_txt, 11.5, fps_col, true);
                     } else {
                         hud.panel(ui, [1292.0, 16.0, 82.0, 58.0], BORDER_SUBTLE);
-                        let lan_dot = hud.rect([1306.0, 39.0, 12.0, 12.0]).center();
-                        ui.painter().circle_filled(lan_dot, 4.5 * hud.scale, GREEN);
-                        hud.text(ui, [1320.0, 20.0, 48.0, 50.0], "LAN", 18.0, CYAN, true);
+                        let lan_dot = hud.rect([1304.0, 27.0, 10.0, 10.0]).center();
+                        ui.painter().circle_filled(lan_dot, 4.0 * hud.scale, GREEN);
+                        hud.text(ui, [1316.0, 20.0, 48.0, 24.0], "LAN", 16.5, CYAN, true);
+                        hud.text(ui, [1296.0, 46.0, 74.0, 20.0], &fps_txt, 12.5, fps_col, true);
                     }
                     if hud.button(ui, [1384.0, 16.0, 82.0, 58.0], "", Some(UiIcon::Help), false, true)
                         .on_hover_text("Руководство и клавиши").clicked()
@@ -3873,20 +3929,21 @@ impl BastionApp {
                 let is_sb = snap.mode == GameMode::Sandbox;
                 let sending = snap.mode.allows_sending() || is_sb;
                 let target = self.target_opponent.and_then(|id| snap.players.get(id.index())).filter(|player| !player.eliminated);
+                let (sent_total, sent_mini, sent_boss) = snap.active_sent_counts(local_player);
                 let label = if is_sb {
                     "Быстрый спавн врагов на карту [Q..V]".to_string()
                 } else if snap.mode == GameMode::TugOfWar {
                     let lane = if self.selected_lane == 0 { "Верхняя" } else { "Нижняя" };
-                    format!("Отправка врагов · {lane} линия [Tab]")
+                    format!("Отправка ({sent_total}/{MAX_ACTIVE_SENT_TOTAL}) · {lane} [Tab]")
                 } else if snap.mode == GameMode::Triumvirate {
                     let t_name = target.map(|t| t.name.as_str()).unwrap_or("—");
-                    format!("Цель: {t_name} [Tab]")
+                    format!("Цель: {t_name} ({sent_total}/{MAX_ACTIVE_SENT_TOTAL}) [Tab]")
                 } else if let Some(target) = target.filter(|_| snap.mode.allows_sending()) {
-                    format!("Отправка · {} [Tab]", target.name)
+                    format!("Отправка · {} ({sent_total}/{MAX_ACTIVE_SENT_TOTAL}) [Tab]", target.name)
                 } else {
                     "Отправка врагов".to_string()
                 };
-                hud.text(ui, [1104.0, 14.0, 358.0, 26.0], &label, 17.5, PALE, false);
+                hud.text(ui, [1104.0, 14.0, 358.0, 26.0], &label, 17.0, if sent_total >= MAX_ACTIVE_SENT_TOTAL && !is_sb { ACCENT_RED } else { PALE }, false);
                 if snap.mode == GameMode::TugOfWar && hud.button(ui, [1545.0, 15.0, 108.0, 26.0], "Линия", None, false, can_act).clicked() {
                     self.selected_lane = 1 - self.selected_lane;
                 } else if snap.mode == GameMode::Triumvirate {
@@ -3915,19 +3972,30 @@ impl BastionApp {
                 for (index, kind) in UnitKind::ALL.into_iter().enumerate() {
                     let x = 1102.0 + index as f32 * 62.0;
                     let cost = if is_sb { 0 } else { kind.dynamic_send_cost(wave) };
-                    let enabled = sending && can_act && (is_sb || (me.gold >= cost && (target.is_some() || snap.mode == GameMode::TugOfWar)));
+                    let under_limit = is_sb || snap.can_send_within_limit(local_player, kind);
+                    let enabled = sending && can_act && under_limit && (is_sb || (me.gold >= cost && (target.is_some() || snap.mode == GameMode::TugOfWar)));
                     let card = [x, 49.0, 58.0, 108.0];
                     let response = ui.interact(hud.rect(card), ui.make_persistent_id(("send", kind)),
                         if enabled { egui::Sense::click() } else { egui::Sense::hover() });
                     let card_border = if response.hovered() && enabled {
                         CYAN
+                    } else if !under_limit {
+                        Color32::from_rgb(138, 52, 62)
                     } else if kind == UnitKind::Overlord {
                         Color32::from_rgb(244, 63, 94)
                     } else {
                         BORDER_STRONG
                     };
                     hud.panel(ui, card, card_border);
-                    hud.text(ui, [x + 2.0, 52.0, 54.0, 19.0], kind.hotkey(), 15.5, if kind == UnitKind::Overlord { Color32::from_rgb(254, 202, 202) } else { MUTED }, true);
+                    if !is_sb && kind == UnitKind::Overlord {
+                        hud.text(ui, [x + 5.0, 52.0, 18.0, 18.0], kind.hotkey(), 14.0, Color32::from_rgb(254, 202, 202), false);
+                        hud.text(ui, [x + 28.0, 52.0, 26.0, 18.0], &format!("{sent_boss}/{MAX_ACTIVE_SENT_BOSS}"), 12.0, if sent_boss >= MAX_ACTIVE_SENT_BOSS { ACCENT_RED } else { ACCENT_GOLD }, false);
+                    } else if !is_sb && kind == UnitKind::Boss {
+                        hud.text(ui, [x + 5.0, 52.0, 18.0, 18.0], kind.hotkey(), 14.0, MUTED, false);
+                        hud.text(ui, [x + 28.0, 52.0, 26.0, 18.0], &format!("{sent_mini}/{MAX_ACTIVE_SENT_MINIBOSS}"), 12.0, if sent_mini >= MAX_ACTIVE_SENT_MINIBOSS { ACCENT_RED } else { ACCENT_GOLD }, false);
+                    } else {
+                        hud.text(ui, [x + 2.0, 52.0, 54.0, 19.0], kind.hotkey(), 15.5, if kind == UnitKind::Overlord { Color32::from_rgb(254, 202, 202) } else { MUTED }, true);
+                    }
                     hud.sprite_uv(
                         ui,
                         self.assets.unit_sprite(snap.theme, kind),
@@ -3947,15 +4015,25 @@ impl BastionApp {
                     if !is_sb {
                         hud.text(ui, [x + 2.0, 127.0, 54.0, 25.0], &cost.to_string(), 19.5, if enabled { ACCENT_GOLD } else { MUTED }, true);
                     }
+                    let limit_line = format!(
+                        "\nЛимит: Босс {sent_boss}/{MAX_ACTIVE_SENT_BOSS} · Мини {sent_mini}/{MAX_ACTIVE_SENT_MINIBOSS} · Всего {sent_total}/{MAX_ACTIVE_SENT_TOTAL}"
+                    );
                     let tooltip = if is_sb {
                         format!("{} [{}] · Спавн на вход карты", snap.theme.unit_name(kind), kind.hotkey())
+                    } else if !under_limit {
+                        format!(
+                            "{} [{}] — ЛИМИТ ИСЧЕРПАН{limit_line}\nДождитесь гибели отправленных врагов.",
+                            snap.theme.unit_name(kind),
+                            kind.hotkey()
+                        )
                     } else if snap.mode.allows_sending() {
                         format!(
-                            "{} [{}] · {} зол.\nHP {:.0} · Прорыв +{} зол.",
+                            "{} [{}] · {} зол.\nHP {:.0} · Награда +{} · Прорыв +{}{limit_line}",
                             snap.theme.unit_name(kind),
                             kind.hotkey(),
                             cost,
                             kind.base_stats().max_hp,
+                            kind.base_stats().kill_reward,
                             kind.breach_bounty(wave)
                         )
                     } else {
@@ -4180,7 +4258,7 @@ impl BastionApp {
                             });
                     }
 
-                    // Floating Epoch Superweapon Tactical Silo Card (Unlocked strictly at 1,000,000 gold)
+                    // Floating Epoch Superweapon Tactical Silo Card (Unlocked strictly at 150,000 gold, launch cost 100,000)
                     if self.selected_tower_id.is_none() && self.selected_farm_id.is_none() {
                         let me_sw = &snap.players[local_player.index()];
                         let sw_unlocked = me_sw.superweapon_unlocked();
@@ -4227,7 +4305,7 @@ impl BastionApp {
                                         } else {
                                             let prog = (me_sw.gold.max(0) as f32 / crate::model::SUPERWEAPON_UNLOCK_GOLD as f32).clamp(0.0, 1.0);
                                             ui.label(
-                                                RichText::new(format!("{} / 1 000 000 зол.", me_sw.gold))
+                                                RichText::new(format!("{} / 150 000 зол.", me_sw.gold))
                                                     .size(10.4 * z_s)
                                                     .color(if sw_unlocked { ACCENT_GREEN } else { TEXT_SECONDARY }),
                                             );
@@ -4244,9 +4322,9 @@ impl BastionApp {
                                         let btn_lbl = if me_sw.superweapon_cd > 0.0 {
                                             format!("Откат: {:.0} с", me_sw.superweapon_cd)
                                         } else if !sw_unlocked {
-                                            "Нужно 1 000 000 зол.".to_string()
+                                            "Нужно 150 000 зол.".to_string()
                                         } else {
-                                            "Активировать (-800k)".to_string()
+                                            "Активировать (-100k)".to_string()
                                         };
                                         if tactical_button(
                                             ui,
@@ -4257,7 +4335,7 @@ impl BastionApp {
                                             Some(UiIcon::Bolt),
                                             None,
                                         )
-                                        .on_hover_text(format!("{}\nОткрывается строго при 1 000 000 золота на счету!\nСписывает 800 000 зол. и снижает доход на 60% на 35 с.", snap.theme.superweapon_desc()))
+                                        .on_hover_text(format!("{}\nОткрывается при 150 000 золота на счету!\nСписывает 100 000 зол. и снижает доход на 60% на 35 с.", snap.theme.superweapon_desc()))
                                         .clicked()
                                         {
                                             pending_actions.push(PlayerAction::LaunchSuperweapon {
@@ -7066,13 +7144,13 @@ impl BastionApp {
                                         ACCENT_CYAN,
                                     ),
                                     (
-                                        "2. Экономика, Ферма [7] и доход",
-                                        "Ферма (Ур. I–V: 200 / 500 / 750 / 1250 / 2000 зол.) даёт +100..+2400 зол./12 с. Отправка врагов не даёт пассивный доход, но приносит +35% наград за убийства/прорыв.",
+                                        "2. Экономика, Ферма [7] и лимиты",
+                                        "Ферма (Ур. I–V: 200 / 500 / 750 / 1250 / 2000 зол.) даёт +100..+2400 зол./12 с. Отправка врагов не даёт пассивный доход, ограничена 1 Боссом, 5 Мини-боссами и 10 всего одновременно; каждый убитый враг даёт 100% монет.",
                                         ACCENT_GOLD,
                                     ),
                                     (
-                                        "3. Супероружие [K] (от 1 000 000 зол.)",
-                                        "При накоплении 1 000 000 зол. открывается удар эпохи (стоимость 800 000, КД 90 с): за 4 с до удара звенит общая тревога, после удара доход снижается на 60% на 35 с.",
+                                        "3. Супероружие [K] (от 150 000 зол.)",
+                                        "При накоплении 150 000 зол. открывается удар эпохи (запуск 100 000 зол., КД 90 с): за 4 с до удара звенит общая тревога, после удара доход снижается на 60% на 35 с.",
                                         ACCENT_RED,
                                     ),
                                     (
