@@ -1,5 +1,6 @@
 /target/
 /dist/
+/BastionClash_v2.2.3_USB/
 **/__pycache__/
 *.pyc
 **/*.rs.bk

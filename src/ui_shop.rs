@@ -2,7 +2,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Shape, S
 
 use crate::app::{draw_crystal_gem_icon, draw_gold_hex_coin_icon, show_scifi_modal};
 use crate::assets::GameAssets;
-use crate::model::{SkinCollection, SkinId, TowerKind};
+use crate::model::{format_gold_i64, SkinCollection, SkinId, TowerKind};
 use crate::profile::PlayerProfile;
 use crate::render::skin_visual_style;
 use crate::theme::VisualTheme;
@@ -29,9 +29,9 @@ fn collection_accent(col: SkinCollection) -> Color32 {
 
 fn format_price(gold: i32, crystals: i32) -> String {
     match (gold > 0, crystals > 0) {
-        (true, true) => format!("{} зол. + {} крист.", gold, crystals),
-        (true, false) => format!("{} золота", gold),
-        (false, true) => format!("{} крист.", crystals),
+        (true, true) => format!("{} зол. + {} крист.", format_gold_i64(gold as i64), format_gold_i64(crystals as i64)),
+        (true, false) => format!("{} золота", format_gold_i64(gold as i64)),
+        (false, true) => format!("{} крист.", format_gold_i64(crystals as i64)),
         (false, false) => "Базовый (бесплатно)".to_string(),
     }
 }
@@ -135,7 +135,7 @@ fn draw_skin_card(
     let owned = profile.owns_skin(skin);
     let equipped = profile.equipped_scifi_skin == skin;
     let (gold_cost, crystal_cost) = skin.cost();
-    let affordable = profile.gold >= gold_cost && profile.crystals >= crystal_cost;
+    let affordable = profile.gold >= gold_cost as i64 && profile.crystals >= crystal_cost as i64;
     let accent = collection_accent(skin.collection());
     let bg = if equipped {
         Color32::from_rgb(16, 30, 48)
@@ -315,12 +315,12 @@ pub fn show_skin_shop_modal(
             let crys_r = Rect::from_min_size(Pos2::new(exch_r.left() - 126.0 * ui_s, exch_r.top()), Vec2::new(116.0 * ui_s, 32.0 * ui_s));
             ui.painter().rect_filled(crys_r, 6.0 * ui_s, BG_INSET);
             draw_crystal_gem_icon(ui.painter(), Pos2::new(crys_r.left() + 18.0 * ui_s, crys_r.center().y), 13.0 * ui_s);
-            ui.painter().text(Pos2::new(crys_r.right() - 12.0 * ui_s, crys_r.center().y), Align2::RIGHT_CENTER, format!("{}", profile.crystals), font_bold(15.0 * ui_s), ACCENT_CYAN);
+            ui.painter().text(Pos2::new(crys_r.right() - 12.0 * ui_s, crys_r.center().y), Align2::RIGHT_CENTER, format_gold_i64(profile.crystals), font_bold(15.0 * ui_s), ACCENT_CYAN);
 
             let gold_r = Rect::from_min_size(Pos2::new(crys_r.left() - 140.0 * ui_s, exch_r.top()), Vec2::new(130.0 * ui_s, 32.0 * ui_s));
             ui.painter().rect_filled(gold_r, 6.0 * ui_s, BG_INSET);
             draw_gold_hex_coin_icon(ui.painter(), Pos2::new(gold_r.left() + 18.0 * ui_s, gold_r.center().y), 13.0 * ui_s);
-            ui.painter().text(Pos2::new(gold_r.right() - 12.0 * ui_s, gold_r.center().y), Align2::RIGHT_CENTER, format!("{}", profile.gold), font_bold(15.0 * ui_s), ACCENT_GOLD);
+            ui.painter().text(Pos2::new(gold_r.right() - 12.0 * ui_s, gold_r.center().y), Align2::RIGHT_CENTER, format_gold_i64(profile.gold), font_bold(15.0 * ui_s), ACCENT_GOLD);
 
             // Showcase Grid (Row 1: Standard + Silver[2]; Row 2: Gold[2])
             let body_r = Rect::from_min_max(

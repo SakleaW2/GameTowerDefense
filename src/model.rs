@@ -1,7 +1,117 @@
 use eframe::egui::Color32;
 use serde::{Deserialize, Serialize};
 
+use crate::skill_tree::{
+    compute_skill_summary, skill_graph, SkillSummary, NUM_SKILL_NODES,
+};
 use crate::theme::VisualTheme;
+
+pub const COMPACT_SUFFIXES: &[&str] = &[
+    "", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc",
+];
+
+pub fn format_spaced_i64(v: i64) -> String {
+    let neg = v < 0;
+    let abs = v.unsigned_abs().to_string();
+    let mut out = String::with_capacity(abs.len() + 6);
+    for (idx, ch) in abs.chars().rev().enumerate() {
+        if idx > 0 && idx % 3 == 0 {
+            out.push(' ');
+        }
+        out.push(ch);
+    }
+    if neg {
+        out.push('-');
+    }
+    out.chars().rev().collect()
+}
+
+fn format_compact_units(whole: u64, frac_hundredths: u64, suffix: &str, neg: bool) -> String {
+    let num_str = if whole >= 100 {
+        format!("{}", whole)
+    } else if whole >= 10 {
+        let dec = frac_hundredths / 10;
+        if dec == 0 {
+            format!("{}", whole)
+        } else {
+            format!("{}.{}", whole, dec)
+        }
+    } else if frac_hundredths == 0 {
+        format!("{}", whole)
+    } else if frac_hundredths % 10 == 0 {
+        format!("{}.{}", whole, frac_hundredths / 10)
+    } else {
+        format!("{}.{:02}", whole, frac_hundredths)
+    };
+    let sign = if neg { "-" } else { "" };
+    format!("{sign}{num_str}{suffix}")
+}
+
+/// Exact integer compact formatting (`K`, `M`, `B`, `T`, `Qa`, `Qi`, ...) with zero floating-point drift.
+pub fn format_compact_i64_with_threshold(v: i64, compact_from: i64) -> String {
+    let neg = v < 0;
+    let abs = v.unsigned_abs() as u128;
+    if abs < compact_from.max(0) as u128 {
+        return format_spaced_i64(v);
+    }
+    let mut exp = 0usize;
+    let mut divisor: u128 = 1;
+    while exp + 1 < COMPACT_SUFFIXES.len() && abs / divisor >= 1000 {
+        divisor *= 1000;
+        exp += 1;
+    }
+    let whole = (abs / divisor) as u64;
+    let rem = abs % divisor;
+    let hundredths = ((rem * 100) / divisor) as u64;
+    format_compact_units(whole, hundredths, COMPACT_SUFFIXES[exp], neg)
+}
+
+/// Formats floating numbers with compact scale suffixes (`K`, `M`, `B`, `T`, `Qa`, `Qi`, ...)
+/// once magnitude reaches `compact_from`. Floors fractional digits so buyable thresholds never over-report.
+pub fn format_compact_f64(value: f64, compact_from: f64) -> String {
+    if !value.is_finite() {
+        return "0".to_string();
+    }
+    let neg = value < 0.0;
+    let abs = value.abs();
+    if abs < 0.5 {
+        return "0".to_string();
+    }
+    if abs < compact_from {
+        return format_spaced_i64(value.trunc() as i64);
+    }
+    if abs < 1e18 {
+        let int_v = value.trunc() as i64;
+        return format_compact_i64_with_threshold(int_v, compact_from as i64);
+    }
+
+    let mut exp = 0usize;
+    while exp + 1 < COMPACT_SUFFIXES.len() && abs >= 1000_f64.powi((exp + 1) as i32) {
+        exp += 1;
+    }
+    let scaled = abs / 1000_f64.powi(exp as i32);
+    let whole = scaled.floor() as u64;
+    let hundredths = (((scaled - whole as f64) * 100.0).floor().clamp(0.0, 99.0)) as u64;
+    format_compact_units(whole, hundredths, COMPACT_SUFFIXES[exp], neg)
+}
+
+/// Gold / resource formatting: exact spaced integer under 10 000, compact (`10K`, `150K`, `19B`, `19.9T`, ...) from 10 000+.
+pub fn format_gold_i64(v: i64) -> String {
+    format_compact_i64_with_threshold(v, 10_000)
+}
+
+pub fn format_compact_i64(v: i64) -> String {
+    format_compact_i64_with_threshold(v, 10_000)
+}
+
+/// Tight compact formatting starting at 1 000 (`1.25K`, `150K`, `19B`, `19.9T`) for tight HP bars & floating numbers.
+pub fn format_compact_tight(v: f64) -> String {
+    format_compact_f64(v, 1_000.0)
+}
+
+pub fn format_compact_hp(v: f32) -> String {
+    format_compact_f64((v.max(0.0).ceil()) as f64, 1_000.0)
+}
 
 pub const MAX_PLAYERS: usize = 10;
 pub const MAX_TOWERS_PER_PLAYER: usize = 20;
@@ -107,7 +217,7 @@ impl GameMode {
                 "Одинаковые нарастающие волны для всех игроков — победит лучшая защита!"
             }
             GameMode::TugOfWar => {
-                "Общая карта с 2 линиями: башни защищают базу, а отряды бьются в центре и атакуют цитадель!"
+                "Тактическая битва 10–20 мин: эскалация волн, урезанное лечение в поздней игре и штурм цитаделей!"
             }
             GameMode::ChaosRandom => {
                 "Случайные башни со скидкой (шанс сразу Ур.2–3!), безумные мутации волн и PvP-атаки до 10 игроков!"
@@ -666,7 +776,7 @@ impl TechBranch {
             TechBranch::Energy => Some("Ур.1: башня [3] · Ур.2: башня [4] и Ур.3"),
             TechBranch::Artillery => Some("Ур.1: башня [5] + апгрейд Ур.4"),
             TechBranch::Robotics => Some("Ур.1: башня [6] + макс. Ур.5"),
-            TechBranch::Special => Some("Ур.1: доступ к Супероружию (1M)"),
+            TechBranch::Special => Some("Ур.1: открывает Супероружие (150K)"),
             _ => None,
         }
     }
@@ -814,8 +924,8 @@ impl TechBranch {
     }
 }
 
-pub const SUPERWEAPON_UNLOCK_GOLD: i32 = 150_000;
-pub const SUPERWEAPON_LAUNCH_COST: i32 = 100_000;
+pub const SUPERWEAPON_UNLOCK_GOLD: i64 = 300_000;
+pub const SUPERWEAPON_LAUNCH_COST: i64 = 300_000;
 pub const SUPERWEAPON_COOLDOWN: f32 = 90.0;
 pub const SUPERWEAPON_WINDUP_SEC: f32 = 4.0;
 pub const SUPERWEAPON_PENALTY_SEC: f32 = 35.0;
@@ -999,13 +1109,29 @@ impl TowerKind {
         (((raw / 5.0).round() as i32) * 5).max(45)
     }
 
+    #[allow(dead_code)]
+    pub fn is_splash(self) -> bool {
+        matches!(self, TowerKind::Splash | TowerKind::Slow | TowerKind::Venom)
+    }
+
+    pub fn attack_type_summary(self, level: u8, splash_mult: f32, extra_chains: usize) -> (bool, String) {
+        let st = self.stats(level);
+        if st.splash_radius > 0.0 {
+            (true, format!("Да · R {:.1}", st.splash_radius * splash_mult))
+        } else if st.chain_targets > 0 {
+            (false, format!("Нет (цепь {} ц.)", st.chain_targets as usize + extra_chains))
+        } else {
+            (false, "Нет (1 цель)".to_string())
+        }
+    }
+
     pub fn stats(self, level: u8) -> TowerStats {
         let lvl = level.clamp(1, Self::MAX_LEVEL);
         match (self, lvl) {
             (TowerKind::Rapid, 1) => TowerStats {
                 range: 2.75,
                 fire_interval: 0.38,
-                damage: 16.0,
+                damage: 20.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1017,7 +1143,7 @@ impl TowerKind {
             (TowerKind::Rapid, 2) => TowerStats {
                 range: 2.75,
                 fire_interval: 0.36,
-                damage: 24.0,
+                damage: 30.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1029,7 +1155,7 @@ impl TowerKind {
             (TowerKind::Rapid, 3) => TowerStats {
                 range: 3.00,
                 fire_interval: 0.30,
-                damage: 42.0,
+                damage: 54.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1041,7 +1167,7 @@ impl TowerKind {
             (TowerKind::Rapid, 4) => TowerStats {
                 range: 3.25,
                 fire_interval: 0.24,
-                damage: 74.0,
+                damage: 95.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1053,7 +1179,7 @@ impl TowerKind {
             (TowerKind::Rapid, _) => TowerStats {
                 range: 3.55,
                 fire_interval: 0.19,
-                damage: 132.0,
+                damage: 170.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1066,7 +1192,7 @@ impl TowerKind {
             (TowerKind::Splash, 1) => TowerStats {
                 range: 2.70,
                 fire_interval: 1.30,
-                damage: 32.0,
+                damage: 42.0,
                 splash_radius: 1.00,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1078,7 +1204,7 @@ impl TowerKind {
             (TowerKind::Splash, 2) => TowerStats {
                 range: 2.90,
                 fire_interval: 1.15,
-                damage: 55.0,
+                damage: 72.0,
                 splash_radius: 1.15,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1090,7 +1216,7 @@ impl TowerKind {
             (TowerKind::Splash, 3) => TowerStats {
                 range: 3.15,
                 fire_interval: 1.02,
-                damage: 98.0,
+                damage: 128.0,
                 splash_radius: 1.35,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1102,7 +1228,7 @@ impl TowerKind {
             (TowerKind::Splash, 4) => TowerStats {
                 range: 3.40,
                 fire_interval: 0.88,
-                damage: 175.0,
+                damage: 230.0,
                 splash_radius: 1.55,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1114,7 +1240,7 @@ impl TowerKind {
             (TowerKind::Splash, _) => TowerStats {
                 range: 3.70,
                 fire_interval: 0.76,
-                damage: 320.0,
+                damage: 420.0,
                 splash_radius: 1.78,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1127,7 +1253,7 @@ impl TowerKind {
             (TowerKind::Slow, 1) => TowerStats {
                 range: 2.45,
                 fire_interval: 0.92,
-                damage: 12.0,
+                damage: 16.0,
                 splash_radius: 0.90,
                 slow_factor: 0.35,
                 slow_duration: 2.3,
@@ -1139,7 +1265,7 @@ impl TowerKind {
             (TowerKind::Slow, 2) => TowerStats {
                 range: 2.70,
                 fire_interval: 0.82,
-                damage: 22.0,
+                damage: 28.0,
                 splash_radius: 1.05,
                 slow_factor: 0.45,
                 slow_duration: 2.7,
@@ -1151,7 +1277,7 @@ impl TowerKind {
             (TowerKind::Slow, 3) => TowerStats {
                 range: 2.95,
                 fire_interval: 0.72,
-                damage: 40.0,
+                damage: 52.0,
                 splash_radius: 1.25,
                 slow_factor: 0.54,
                 slow_duration: 3.2,
@@ -1163,7 +1289,7 @@ impl TowerKind {
             (TowerKind::Slow, 4) => TowerStats {
                 range: 3.20,
                 fire_interval: 0.64,
-                damage: 72.0,
+                damage: 94.0,
                 splash_radius: 1.45,
                 slow_factor: 0.62,
                 slow_duration: 3.6,
@@ -1175,7 +1301,7 @@ impl TowerKind {
             (TowerKind::Slow, _) => TowerStats {
                 range: 3.50,
                 fire_interval: 0.56,
-                damage: 135.0,
+                damage: 175.0,
                 splash_radius: 1.65,
                 slow_factor: 0.68,
                 slow_duration: 4.0,
@@ -1188,7 +1314,7 @@ impl TowerKind {
             (TowerKind::Tesla, 1) => TowerStats {
                 range: 2.85,
                 fire_interval: 0.90,
-                damage: 28.0,
+                damage: 36.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1200,7 +1326,7 @@ impl TowerKind {
             (TowerKind::Tesla, 2) => TowerStats {
                 range: 3.10,
                 fire_interval: 0.80,
-                damage: 48.0,
+                damage: 62.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1212,7 +1338,7 @@ impl TowerKind {
             (TowerKind::Tesla, 3) => TowerStats {
                 range: 3.35,
                 fire_interval: 0.70,
-                damage: 86.0,
+                damage: 112.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1224,7 +1350,7 @@ impl TowerKind {
             (TowerKind::Tesla, 4) => TowerStats {
                 range: 3.60,
                 fire_interval: 0.62,
-                damage: 152.0,
+                damage: 198.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1236,7 +1362,7 @@ impl TowerKind {
             (TowerKind::Tesla, _) => TowerStats {
                 range: 3.90,
                 fire_interval: 0.54,
-                damage: 270.0,
+                damage: 350.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1249,7 +1375,7 @@ impl TowerKind {
             (TowerKind::Sniper, 1) => TowerStats {
                 range: 4.35,
                 fire_interval: 1.75,
-                damage: 68.0,
+                damage: 88.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1261,7 +1387,7 @@ impl TowerKind {
             (TowerKind::Sniper, 2) => TowerStats {
                 range: 4.75,
                 fire_interval: 1.50,
-                damage: 122.0,
+                damage: 158.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1273,7 +1399,7 @@ impl TowerKind {
             (TowerKind::Sniper, 3) => TowerStats {
                 range: 5.20,
                 fire_interval: 1.28,
-                damage: 225.0,
+                damage: 290.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1285,7 +1411,7 @@ impl TowerKind {
             (TowerKind::Sniper, 4) => TowerStats {
                 range: 5.65,
                 fire_interval: 1.06,
-                damage: 420.0,
+                damage: 540.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1297,7 +1423,7 @@ impl TowerKind {
             (TowerKind::Sniper, _) => TowerStats {
                 range: 6.20,
                 fire_interval: 0.86,
-                damage: 780.0,
+                damage: 990.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1310,61 +1436,61 @@ impl TowerKind {
             (TowerKind::Venom, 1) => TowerStats {
                 range: 3.00,
                 fire_interval: 1.10,
-                damage: 24.0,
+                damage: 32.0,
                 splash_radius: 1.05,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: true,
                 chain_targets: 0,
-                poison_dps: 16.0,
+                poison_dps: 22.0,
                 armor_shred: 0.25,
             },
             (TowerKind::Venom, 2) => TowerStats {
                 range: 3.20,
                 fire_interval: 1.00,
-                damage: 42.0,
+                damage: 55.0,
                 splash_radius: 1.15,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: true,
                 chain_targets: 0,
-                poison_dps: 28.0,
+                poison_dps: 38.0,
                 armor_shred: 0.30,
             },
             (TowerKind::Venom, 3) => TowerStats {
                 range: 3.45,
                 fire_interval: 0.90,
-                damage: 76.0,
+                damage: 98.0,
                 splash_radius: 1.28,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: true,
                 chain_targets: 0,
-                poison_dps: 52.0,
+                poison_dps: 68.0,
                 armor_shred: 0.36,
             },
             (TowerKind::Venom, 4) => TowerStats {
                 range: 3.65,
                 fire_interval: 0.82,
-                damage: 136.0,
+                damage: 176.0,
                 splash_radius: 1.40,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: true,
                 chain_targets: 0,
-                poison_dps: 95.0,
+                poison_dps: 125.0,
                 armor_shred: 0.43,
             },
             (TowerKind::Venom, _) => TowerStats {
                 range: 3.90,
                 fire_interval: 0.74,
-                damage: 245.0,
+                damage: 320.0,
                 splash_radius: 1.55,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: true,
                 chain_targets: 0,
-                poison_dps: 170.0,
+                poison_dps: 220.0,
                 armor_shred: 0.50,
             },
         }
@@ -1422,7 +1548,7 @@ pub fn overlord_hp_for_wave(wave: u32) -> f32 {
 }
 
 pub fn wave_armor_bonus(wave: u32) -> f32 {
-    ((wave.saturating_sub(2) as f32) * 1.35).min(110.0)
+    ((wave.saturating_sub(2) as f32) * 0.75).min(55.0)
 }
 
 pub fn wave_speed_multiplier(wave: u32) -> f32 {
@@ -1563,7 +1689,7 @@ impl UnitKind {
     pub fn base_stats(self) -> UnitStats {
         match self {
             UnitKind::Scout => UnitStats {
-                max_hp: 75.0,
+                max_hp: 60.0,
                 speed: 1.85,
                 armor: 0.0,
                 kill_reward: 10,
@@ -1573,9 +1699,9 @@ impl UnitKind {
                 radius: 0.22,
             },
             UnitKind::Soldier => UnitStats {
-                max_hp: 175.0,
+                max_hp: 130.0,
                 speed: 1.28,
-                armor: 3.0,
+                armor: 2.0,
                 kill_reward: 15,
                 base_damage: 1,
                 citadel_damage: 85,
@@ -1583,7 +1709,7 @@ impl UnitKind {
                 radius: 0.26,
             },
             UnitKind::Swarm => UnitStats {
-                max_hp: 68.0,
+                max_hp: 52.0,
                 speed: 1.70,
                 armor: 0.0,
                 kill_reward: 7,
@@ -1593,9 +1719,9 @@ impl UnitKind {
                 radius: 0.18,
             },
             UnitKind::Runner => UnitStats {
-                max_hp: 126.0,
+                max_hp: 98.0,
                 speed: 2.48,
-                armor: 1.5,
+                armor: 1.0,
                 kill_reward: 18,
                 base_damage: 1,
                 citadel_damage: 70,
@@ -1603,9 +1729,9 @@ impl UnitKind {
                 radius: 0.22,
             },
             UnitKind::Tank => UnitStats {
-                max_hp: 400.0,
+                max_hp: 310.0,
                 speed: 0.88,
-                armor: 10.0,
+                armor: 7.0,
                 kill_reward: 26,
                 base_damage: 2,
                 citadel_damage: 155,
@@ -1613,9 +1739,9 @@ impl UnitKind {
                 radius: 0.33,
             },
             UnitKind::Healer => UnitStats {
-                max_hp: 255.0,
+                max_hp: 200.0,
                 speed: 1.18,
-                armor: 4.5,
+                armor: 3.0,
                 kill_reward: 30,
                 base_damage: 2,
                 citadel_damage: 115,
@@ -1623,9 +1749,9 @@ impl UnitKind {
                 radius: 0.27,
             },
             UnitKind::Specter => UnitStats {
-                max_hp: 320.0,
+                max_hp: 250.0,
                 speed: 1.50,
-                armor: 12.0,
+                armor: 8.0,
                 kill_reward: 38,
                 base_damage: 2,
                 citadel_damage: 165,
@@ -1633,9 +1759,9 @@ impl UnitKind {
                 radius: 0.27,
             },
             UnitKind::Boss => UnitStats {
-                max_hp: 1180.0,
+                max_hp: 920.0,
                 speed: 0.68,
-                armor: 17.0,
+                armor: 12.0,
                 kill_reward: 75,
                 base_damage: 5,
                 citadel_damage: 340,
@@ -1645,7 +1771,7 @@ impl UnitKind {
             UnitKind::Overlord => UnitStats {
                 max_hp: 10_000.0,
                 speed: 0.54,
-                armor: 26.0,
+                armor: 18.0,
                 kill_reward: 240,
                 base_damage: 10,
                 citadel_damage: 850,
@@ -1941,8 +2067,8 @@ impl AbilityKind {
 pub struct PlayerState {
     pub id: PlayerId,
     pub name: String,
-    pub gold: i32,
-    pub income: i32,
+    pub gold: i64,
+    pub income: i64,
     pub hp: i32,
     pub max_hp: i32,
     pub eliminated: bool,
@@ -1963,9 +2089,15 @@ pub struct PlayerState {
     /// Individual damage bonus tier (0..=3 => +0%, +10%, +20%, +30%) per research branch.
     #[serde(default)]
     pub tech_damage_bonus: [u8; 6],
+    /// Infinite stacking damage research level (+12% multiplicative tower damage per level).
+    #[serde(default)]
+    pub infinite_damage_level: u32,
     /// Levels (0..=3) across the 10-branch Epoch Tech Tree.
     #[serde(default)]
     pub branch_levels: [u8; 10],
+    /// 127-node Constellation Research Web unlocked flags (node 0 Core always unlocked).
+    #[serde(default)]
+    pub constellation_unlocked: Vec<bool>,
     /// Currently researching branch with active countdown timer.
     #[serde(default)]
     pub active_tech: Option<ActiveTechResearch>,
@@ -1991,6 +2123,65 @@ pub struct PlayerState {
 }
 
 impl PlayerState {
+    pub fn has_skill_node(&self, id: usize) -> bool {
+        id == 0
+            || self
+                .constellation_unlocked
+                .get(id)
+                .copied()
+                .unwrap_or(false)
+    }
+
+    pub fn unlocked_skill_count(&self) -> usize {
+        (0..NUM_SKILL_NODES)
+            .filter(|&i| self.has_skill_node(i))
+            .count()
+    }
+
+    pub fn skill_summary(&self) -> SkillSummary {
+        compute_skill_summary(&self.constellation_unlocked)
+    }
+
+    pub fn can_unlock_skill_node(&self, id: usize) -> bool {
+        let graph = skill_graph();
+        if id == 0 || id >= graph.nodes.len() || self.has_skill_node(id) {
+            return false;
+        }
+        graph.adj[id]
+            .iter()
+            .any(|&nb| self.has_skill_node(nb as usize))
+    }
+
+    pub fn skill_node_cost(&self, id: usize, mode: GameMode) -> Option<i64> {
+        let node = skill_graph().nodes.get(id)?;
+        if id == 0 {
+            return None;
+        }
+        let base = node.cost;
+        let scaled = if mode == GameMode::ChaosRandom {
+            (((base as f32 * 0.82) / 5.0).round() as i32 * 5).max(30)
+        } else {
+            base
+        };
+        Some(scaled as i64)
+    }
+
+    pub fn max_towers_limit(&self, mode: GameMode) -> usize {
+        if mode == GameMode::Sandbox {
+            64
+        } else {
+            MAX_TOWERS_PER_PLAYER + self.skill_summary().extra_tower_limit
+        }
+    }
+
+    pub fn max_farms_limit(&self, mode: GameMode) -> usize {
+        if mode == GameMode::Sandbox {
+            20
+        } else {
+            MAX_FARMS_PER_PLAYER + self.skill_summary().extra_farm_limit
+        }
+    }
+
     pub fn branch_level(&self, branch: TechBranch) -> u8 {
         self.branch_levels[branch.index()].min(TechBranch::MAX_LEVEL)
     }
@@ -2008,14 +2199,19 @@ impl PlayerState {
 
     pub fn research_speed_mult(&self) -> f32 {
         1.0 + [0.0, 0.15, 0.30, 0.45][self.branch_level(TechBranch::Robotics) as usize]
+            + self.skill_summary().research_speed_pct / 100.0
     }
 
     pub fn tower_cost_mult(&self) -> f32 {
-        1.0 - [0.0, 0.07, 0.14, 0.20][self.branch_level(TechBranch::Engineering) as usize]
+        let disc = [0.0, 0.07, 0.14, 0.20][self.branch_level(TechBranch::Engineering) as usize]
+            + self.skill_summary().tower_discount_pct / 100.0;
+        (1.0 - disc).clamp(0.45, 1.0)
     }
 
     pub fn econ_cost_mult(&self) -> f32 {
-        1.0 - [0.0, 0.05, 0.10, 0.15][self.branch_level(TechBranch::Economy) as usize]
+        let disc = [0.0, 0.05, 0.10, 0.15][self.branch_level(TechBranch::Economy) as usize]
+            + self.skill_summary().farm_discount_pct / 100.0;
+        (1.0 - disc).clamp(0.45, 1.0)
     }
 
     pub fn effective_tower_cost(&self, base_cost: i32) -> i32 {
@@ -2027,40 +2223,72 @@ impl PlayerState {
     }
 
     pub fn sell_refund_pct(&self) -> i32 {
-        [70, 76, 82, 88][self.branch_level(TechBranch::Engineering) as usize]
+        ([70, 76, 82, 88][self.branch_level(TechBranch::Engineering) as usize]
+            + self.skill_summary().sell_refund_bonus_pct)
+            .min(95)
     }
 
     pub fn crit_chance(&self) -> f32 {
-        [0.0, 0.10, 0.20, 0.30][self.branch_level(TechBranch::Artillery) as usize]
+        ([0.0, 0.10, 0.20, 0.30][self.branch_level(TechBranch::Artillery) as usize]
+            + self.skill_summary().crit_chance_pct / 100.0)
+            .min(0.85)
+    }
+
+    pub fn crit_damage_mult(&self) -> f32 {
+        1.75 + self.skill_summary().crit_mult_bonus
+    }
+
+    pub fn boss_damage_mult(&self) -> f32 {
+        1.0 + self.skill_summary().boss_damage_pct / 100.0
     }
 
     pub fn splash_radius_mult(&self) -> f32 {
         [1.0, 1.18, 1.35, 1.55][self.branch_level(TechBranch::Artillery) as usize]
+            + self.skill_summary().splash_radius_pct / 100.0
     }
 
     pub fn bounty_mult(&self) -> f32 {
         [1.0, 1.12, 1.24, 1.38][self.branch_level(TechBranch::Recon) as usize]
+            + self.skill_summary().kill_bounty_pct / 100.0
+    }
+
+    pub fn double_gold_chance(&self) -> f32 {
+        (self.skill_summary().double_gold_chance_pct / 100.0).min(0.60)
     }
 
     pub fn armor_pierce_pct(&self) -> f32 {
-        [0.0, 0.15, 0.30, 0.45][self.branch_level(TechBranch::Recon) as usize]
+        ([0.0, 0.15, 0.30, 0.45][self.branch_level(TechBranch::Recon) as usize]
+            + self.skill_summary().armor_pierce_pct / 100.0)
+            .min(0.95)
     }
 
     pub fn drop_bonus_mult(&self) -> f32 {
         [1.0, 1.25, 1.50, 1.80][self.branch_level(TechBranch::Recon) as usize]
+            + self.skill_summary().drop_value_pct / 100.0
     }
 
     pub fn citadel_armor_reduction(&self) -> f32 {
-        [0.0, 0.12, 0.22, 0.32][self.branch_level(TechBranch::Defense) as usize]
+        ([0.0, 0.12, 0.22, 0.32][self.branch_level(TechBranch::Defense) as usize]
+            + self.skill_summary().breach_armor_pct / 100.0)
+            .min(0.75)
     }
 
     pub fn passive_income_mult(&self) -> f32 {
-        let base = [1.0, 1.12, 1.24, 1.38][self.branch_level(TechBranch::Economy) as usize];
+        let base = [1.0, 1.12, 1.24, 1.38][self.branch_level(TechBranch::Economy) as usize]
+            + self.skill_summary().income_pct / 100.0;
         if self.econ_penalty_timer > 0.0 {
             base * 0.40
         } else {
             base
         }
+    }
+
+    pub fn effective_base_income(&self) -> i64 {
+        self.income + self.skill_summary().flat_income as i64
+    }
+
+    pub fn effective_income_rate(&self) -> i64 {
+        ((self.effective_base_income() as f64) * (self.passive_income_mult() as f64)).round() as i64
     }
 
     pub fn repair_bonus_mult(&self) -> f32 {
@@ -2070,18 +2298,65 @@ impl PlayerState {
     pub fn cryo_duration_mult(&self) -> f32 {
         1.0 + (self.bonus_level(1) as f32) * 0.10
             + [0.0, 0.15, 0.30, 0.45][self.branch_level(TechBranch::Defense) as usize]
+            + self.skill_summary().slow_power_pct / 100.0
     }
 
     pub fn sent_hp_mult(&self) -> f32 {
         [1.0, 1.12, 1.25, 1.40][self.branch_level(TechBranch::Military) as usize]
+            + self.skill_summary().sent_hp_pct / 100.0
+    }
+
+    pub fn sent_speed_mult(&self) -> f32 {
+        1.0 + self.skill_summary().sent_speed_pct / 100.0
     }
 
     pub fn extra_tesla_bounces(&self) -> usize {
         [0, 1, 1, 2][self.branch_level(TechBranch::Energy) as usize]
+            + self.skill_summary().extra_tesla_bounces as usize
     }
 
     pub fn aviation_strike_mult(&self) -> f32 {
         [1.0, 1.25, 1.50, 1.80][self.branch_level(TechBranch::Aviation) as usize]
+            + self.skill_summary().drone_power_pct / 100.0
+            + self.skill_summary().ability_power_pct / 100.0
+    }
+
+    pub fn drone_damage_mult(&self) -> f32 {
+        1.0 + self.skill_summary().drone_power_pct / 100.0
+    }
+
+    pub fn extra_drone_salvo(&self) -> u8 {
+        self.skill_summary().extra_drone_salvo
+    }
+
+    pub fn ability_power_mult(&self) -> f32 {
+        1.0 + self.skill_summary().ability_power_pct / 100.0
+    }
+
+    pub fn wave_hp_regen(&self) -> i32 {
+        self.skill_summary().wave_hp_regen
+    }
+
+    pub fn superweapon_launch_cost(&self) -> i64 {
+        let disc = (self.skill_summary().superweapon_discount_pct / 100.0).clamp(0.0, 0.60);
+        ((SUPERWEAPON_LAUNCH_COST as f64 * (1.0 - disc as f64)).round() as i64).max(120_000)
+    }
+
+    pub fn infinite_damage_cost(level: u32, mode: GameMode) -> i64 {
+        let base = 220.0_f64;
+        let mode_mult = if mode == GameMode::ChaosRandom { 0.85 } else { 1.0 };
+        let exp = 1.38_f64.powi(level.min(90) as i32);
+        let extra = if level > 90 {
+            1.38_f64.powi((level - 90).min(40) as i32)
+        } else {
+            1.0
+        };
+        let raw = (base * mode_mult * exp * extra).min(1.0e15);
+        (((raw / 10.0).round() as i64) * 10).max(200)
+    }
+
+    pub fn infinite_damage_mult(&self) -> f32 {
+        1.12_f32.powi(self.infinite_damage_level.min(200) as i32)
     }
 
     pub fn superweapon_unlocked(&self) -> bool {
@@ -2149,7 +2424,7 @@ impl PlayerState {
     }
 
     /// Combines core Plasma/Overlord multipliers, orange branch bonuses (+10%..+30%),
-    /// plus Military (+12/24/40%) and Special (+15/30/50%) branch bonuses.
+    /// Military (+12/24/40%), Special (+15/30/50%), and Constellation passive bonuses.
     pub fn effective_tower_damage_mult(&self, kind: TowerKind) -> f32 {
         let mut mult = 1.0;
         if self.has_tech(2) {
@@ -2169,26 +2444,33 @@ impl PlayerState {
             TowerKind::Venom => self.bonus_level(5),
         };
         let doctrine_lv = self.bonus_level(6);
-        mult + (branch_lv as f32) * 0.10 + (doctrine_lv as f32) * 0.10
+        let base_mult = mult
+            + (branch_lv as f32) * 0.10
+            + (doctrine_lv as f32) * 0.10
+            + self.skill_summary().tower_damage_pct / 100.0;
+        base_mult * self.infinite_damage_mult()
     }
 
-    /// Effective gold per harvest cycle for a Farm of `farm_level` (Citadel [G] + Economy branch synergy).
-    pub fn effective_farm_income(&self, farm_level: u8) -> i32 {
-        let base = Farm::base_income(farm_level) as f32;
-        let econ_mult = 1.0 + (self.econ_level.min(7) as f32) * 0.05;
-        (base * econ_mult * self.passive_income_mult()).round() as i32
+    /// Effective gold per harvest cycle for a Farm of `farm_level` (Citadel [G] + Economy + Constellation synergy).
+    pub fn effective_farm_income(&self, farm_level: u8) -> i64 {
+        let base = Farm::base_income(farm_level) as f64;
+        let econ_mult = 1.0 + (self.econ_level.min(7) as f64) * 0.05;
+        let farm_skill = 1.0 + self.skill_summary().farm_income_pct as f64 / 100.0;
+        (base * econ_mult * (self.passive_income_mult() as f64) * farm_skill).round() as i64
     }
 
     pub fn effective_speed_mult(&self) -> f32 {
         1.0 + (if self.has_tech(3) { 0.08 } else { 0.0 })
             + (if self.has_tech(6) { 0.18 } else { 0.0 })
             + [0.0, 0.08, 0.16, 0.25][self.branch_level(TechBranch::Military) as usize]
+            + self.skill_summary().tower_speed_pct / 100.0
     }
 
     pub fn effective_range_mult(&self) -> f32 {
         1.0 + (if self.has_tech(4) { 0.10 } else { 0.0 })
             + (if self.has_tech(6) { 0.06 } else { 0.0 })
             + [0.0, 0.06, 0.12, 0.18][self.branch_level(TechBranch::Engineering) as usize]
+            + self.skill_summary().tower_range_pct / 100.0
     }
 
     pub fn effective_cd_mult(&self, mode: GameMode) -> f32 {
@@ -2196,7 +2478,145 @@ impl PlayerState {
         if self.has_tech(6) {
             base *= 0.80;
         }
-        base * [1.0, 0.88, 0.78, 0.68][self.branch_level(TechBranch::Energy) as usize]
+        let skill_cd = (1.0 - self.skill_summary().ability_cd_pct / 100.0).clamp(0.45, 1.0);
+        base * [1.0, 0.88, 0.78, 0.68][self.branch_level(TechBranch::Energy) as usize] * skill_cd
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum MatchTimeLimit {
+    #[default]
+    None,
+    Minutes10,
+    Minutes15,
+    Minutes20,
+}
+
+impl MatchTimeLimit {
+    pub const ALL: [MatchTimeLimit; 4] = [
+        MatchTimeLimit::None,
+        MatchTimeLimit::Minutes10,
+        MatchTimeLimit::Minutes15,
+        MatchTimeLimit::Minutes20,
+    ];
+
+    pub fn default_for_mode(mode: GameMode) -> Self {
+        match mode {
+            GameMode::TugOfWar => MatchTimeLimit::Minutes15,
+            _ => MatchTimeLimit::None,
+        }
+    }
+
+    pub fn seconds(self) -> Option<f32> {
+        match self {
+            MatchTimeLimit::None => None,
+            MatchTimeLimit::Minutes10 => Some(600.0),
+            MatchTimeLimit::Minutes15 => Some(900.0),
+            MatchTimeLimit::Minutes20 => Some(1200.0),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MatchTimeLimit::None => "Без лимита",
+            MatchTimeLimit::Minutes10 => "10 минут",
+            MatchTimeLimit::Minutes15 => "15 минут",
+            MatchTimeLimit::Minutes20 => "20 минут",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            MatchTimeLimit::None => "Нет",
+            MatchTimeLimit::Minutes10 => "10 мин",
+            MatchTimeLimit::Minutes15 => "15 мин",
+            MatchTimeLimit::Minutes20 => "20 мин",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let idx = Self::ALL.iter().position(|&v| v == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+
+    pub fn prev(self) -> Self {
+        let idx = Self::ALL.iter().position(|&v| v == self).unwrap_or(0);
+        Self::ALL[(idx + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TugSiegeStatus {
+    pub phase: u8,
+    pub label: &'static str,
+    pub wave_interval: f32,
+    pub wave_hp_mult: f32,
+    pub wave_speed_mult: f32,
+    pub breach_mult: f32,
+    pub heal_mult: f32,
+}
+
+pub fn tug_siege_status(elapsed: f32, time_limit: MatchTimeLimit) -> TugSiegeStatus {
+    let ref_secs = time_limit.seconds().unwrap_or(900.0);
+    let scale = (ref_secs / 900.0).clamp(0.65, 1.35);
+    let t1 = 270.0 * scale;
+    let t2 = 480.0 * scale;
+    let t3 = 720.0 * scale;
+    let t4 = match time_limit.seconds() {
+        Some(lim) => (lim - 60.0).max(t3 + 30.0),
+        None => 960.0,
+    };
+
+    if elapsed < t1 {
+        TugSiegeStatus {
+            phase: 0,
+            label: "Развёртывание",
+            wave_interval: 16.0,
+            wave_hp_mult: 1.0,
+            wave_speed_mult: 1.0,
+            breach_mult: 1.0,
+            heal_mult: 1.0,
+        }
+    } else if elapsed < t2 {
+        TugSiegeStatus {
+            phase: 1,
+            label: "Натиск",
+            wave_interval: 14.5,
+            wave_hp_mult: 1.10,
+            wave_speed_mult: 1.04,
+            breach_mult: 1.25,
+            heal_mult: 0.85,
+        }
+    } else if elapsed < t3 {
+        TugSiegeStatus {
+            phase: 2,
+            label: "Изматывание",
+            wave_interval: 13.0,
+            wave_hp_mult: 1.22,
+            wave_speed_mult: 1.09,
+            breach_mult: 1.60,
+            heal_mult: 0.50,
+        }
+    } else if elapsed < t4 {
+        TugSiegeStatus {
+            phase: 3,
+            label: "Осада цитаделей",
+            wave_interval: 11.5,
+            wave_hp_mult: 1.38,
+            wave_speed_mult: 1.15,
+            breach_mult: 2.10,
+            heal_mult: 0.20,
+        }
+    } else {
+        TugSiegeStatus {
+            phase: 4,
+            label: "Решающий штурм",
+            wave_interval: 10.0,
+            wave_hp_mult: 1.60,
+            wave_speed_mult: 1.22,
+            breach_mult: 2.75,
+            heal_mult: 0.0,
+        }
     }
 }
 
@@ -2212,6 +2632,8 @@ pub struct MatchConfig {
     pub starting_gold: i32,
     pub starting_hp: i32,
     #[serde(default)]
+    pub time_limit: MatchTimeLimit,
+    #[serde(default)]
     pub player_skins: Vec<SkinId>,
 }
 
@@ -2225,6 +2647,7 @@ impl Default for MatchConfig {
             player_names: vec!["Игрок 1".to_string(), "Игрок 2".to_string()],
             starting_gold: 260,
             starting_hp: 20,
+            time_limit: MatchTimeLimit::None,
             player_skins: Vec::new(),
         }
     }
@@ -2262,7 +2685,9 @@ pub enum PlayerAction {
     UnlockResearch,
     UnlockTech(u8),
     UpgradeTechBonus(u8),
+    UpgradeInfiniteDamage,
     StartTechBranch(TechBranch),
+    UnlockSkillNode(u16),
     BuildFarm {
         x: f32,
         y: f32,
@@ -2275,7 +2700,7 @@ pub enum PlayerAction {
     },
     TransferGold {
         target: PlayerId,
-        amount: i32,
+        amount: i64,
     },
     LaunchSuperweapon {
         target: Option<PlayerId>,
@@ -2379,6 +2804,8 @@ pub struct SimSnapshot {
     pub layout: MapLayout,
     #[serde(default)]
     pub biome: BiomeKind,
+    #[serde(default)]
+    pub time_limit: MatchTimeLimit,
     pub elapsed: f32,
     pub wave: u32,
     pub wave_timer: f32,
@@ -2440,5 +2867,70 @@ impl SimSnapshot {
             return false;
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::skill_tree::{
+        compute_skill_summary, initial_constellation_vec, shortest_path_to_node, skill_graph,
+        NUM_SKILL_NODES,
+    };
+
+    #[test]
+    fn test_compact_number_formatting_scales() {
+        assert_eq!(format_gold_i64(0), "0");
+        assert_eq!(format_gold_i64(260), "260");
+        assert_eq!(format_gold_i64(1_450), "1 450");
+        assert_eq!(format_gold_i64(10_000), "10K");
+        assert_eq!(format_gold_i64(100_000), "100K");
+        assert_eq!(format_gold_i64(149_950), "149K");
+        assert_eq!(format_gold_i64(150_000), "150K");
+        assert_eq!(format_gold_i64(1_250_000), "1.25M");
+        assert_eq!(format_gold_i64(9_999_999), "9.99M");
+        assert_eq!(format_gold_i64(19_000_000_000), "19B");
+        assert_eq!(format_gold_i64(19_450_000_000), "19.4B");
+        assert_eq!(format_gold_i64(19_999_999_999_999), "19.9T");
+        assert_eq!(format_gold_i64(1_500_000_000_000_000), "1.5Qa");
+        assert_eq!(format_compact_tight(1_450.0), "1.45K");
+        assert_eq!(format_compact_tight(19_000_000_000.0), "19B");
+    }
+
+    #[test]
+    fn test_constellation_graph_connectivity_and_spacing() {
+        let g = skill_graph();
+        assert_eq!(g.nodes.len(), NUM_SKILL_NODES);
+        assert_eq!(g.nodes.len(), 127);
+
+        let mut min_dist = f32::MAX;
+        for i in 0..g.nodes.len() {
+            assert_eq!(g.nodes[i].id as usize, i);
+            for j in (i + 1)..g.nodes.len() {
+                let dx = g.nodes[i].x - g.nodes[j].x;
+                let dy = g.nodes[i].y - g.nodes[j].y;
+                let d = (dx * dx + dy * dy).sqrt();
+                if d < min_dist {
+                    min_dist = d;
+                }
+            }
+        }
+        assert!(min_dist > 34.0, "Nodes too close together: {min_dist}");
+
+        // Check every non-core node is reachable via BFS from core 0
+        let start = initial_constellation_vec();
+        for target in 1..g.nodes.len() {
+            let path = shortest_path_to_node(&start, target);
+            assert!(
+                path.len() >= 2 && *path.last().unwrap() as usize == target,
+                "Node {target} is unreachable from core 0"
+            );
+        }
+
+        let all_on = vec![true; NUM_SKILL_NODES];
+        let summary = compute_skill_summary(&all_on);
+        assert_eq!(summary.unlocked_count, 127);
+        assert!(summary.extra_tower_limit >= 6);
+        assert!(summary.extra_farm_limit >= 4);
     }
 }

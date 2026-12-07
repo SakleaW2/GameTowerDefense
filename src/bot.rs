@@ -7,9 +7,10 @@ use crate::map::{
 };
 use crate::model::{
     econ_upgrade_cost, research_node_cost, tech_bonus_cost, BotDifficulty, Farm, GameMode,
-    PlayerAction, PlayerId, PlayerState, TowerKind, UnitKind, MAX_FARMS_PER_PLAYER,
+    PlayerAction, PlayerId, PlayerState, TowerKind, UnitKind,
 };
 use crate::sim::GameSim;
+use crate::skill_tree::skill_graph;
 
 pub struct BotController {
     pub player: PlayerId,
@@ -45,10 +46,10 @@ impl BotController {
         }
 
         self.timer = match self.difficulty {
-            BotDifficulty::Easy => self.rng.gen_range(1.4..2.2),
-            BotDifficulty::Medium => self.rng.gen_range(0.75..1.25),
-            BotDifficulty::Hard => self.rng.gen_range(0.38..0.68),
-            BotDifficulty::Expert => self.rng.gen_range(0.22..0.38),
+            BotDifficulty::Easy => self.rng.gen_range(1.9..2.9),
+            BotDifficulty::Medium => self.rng.gen_range(1.10..1.70),
+            BotDifficulty::Hard => self.rng.gen_range(0.52..0.86),
+            BotDifficulty::Expert => self.rng.gen_range(0.28..0.46),
         };
 
         let me = &sim.players[self.player.index()];
@@ -74,9 +75,10 @@ impl BotController {
             .find(|d| d.arena == self.player || sim.config.mode == GameMode::CoopVsAi)
         {
             let pick_chance = match self.difficulty {
-                BotDifficulty::Easy => 0.35,
-                BotDifficulty::Medium => 0.65,
-                BotDifficulty::Hard | BotDifficulty::Expert => 0.90,
+                BotDifficulty::Easy => 0.20,
+                BotDifficulty::Medium => 0.45,
+                BotDifficulty::Hard => 0.72,
+                BotDifficulty::Expert => 0.90,
             };
             if self.rng.gen_bool(pick_chance) {
                 let _ = sim.apply_action(
@@ -91,7 +93,7 @@ impl BotController {
         if matches!(self.difficulty, BotDifficulty::Medium | BotDifficulty::Hard | BotDifficulty::Expert)
             && me.hp <= me.max_hp / 2
             && me.repair_cd <= 0.0
-            && gold >= crate::model::base_repair_cost(sim.wave)
+            && gold >= crate::model::base_repair_cost(sim.wave) as i64
         {
             let _ = sim.apply_action(self.player, PlayerAction::RepairBase);
             return;
@@ -100,7 +102,7 @@ impl BotController {
             && threats <= 3
             && my_tower_count >= 2
             && me.econ_level < 6
-            && gold >= econ_upgrade_cost(me.econ_level) + 50
+            && gold >= (econ_upgrade_cost(me.econ_level) + 50) as i64
             && self.rng.gen_bool(if matches!(self.difficulty, BotDifficulty::Hard | BotDifficulty::Expert) { 0.38 } else { 0.22 })
         {
             let _ = sim.apply_action(self.player, PlayerAction::UpgradeEconomy);
@@ -112,15 +114,15 @@ impl BotController {
         let desired_farms = match self.difficulty {
             BotDifficulty::Easy => 1,
             BotDifficulty::Medium => 2 + (sim.wave as usize / 6).min(2),
-            BotDifficulty::Hard | BotDifficulty::Expert => 3 + (sim.wave as usize / 5).min(3),
+            BotDifficulty::Hard | BotDifficulty::Expert => 3 + (sim.wave as usize / 5).min(4),
         }
-        .min(MAX_FARMS_PER_PLAYER);
+        .min(me.max_farms_limit(sim.config.mode));
         if my_tower_count >= 2 && threats <= 3 {
             // Try upgrading an existing Farm first once we have >=2 Farms
             if let Some(up_farm) = my_farms
                 .iter()
                 .filter_map(|f| Farm::upgrade_cost(f.level).map(|c| (f.id, f.level, c)))
-                .filter(|&(_, _, cost)| gold >= cost + 120)
+                .filter(|&(_, _, cost)| gold >= (cost + 120) as i64)
                 .min_by_key(|&(_, lv, _)| lv)
             {
                 if self.rng.gen_bool(0.45) {
@@ -132,7 +134,10 @@ impl BotController {
                 }
             }
             // Or build a new Farm Lv I (200g)
-            if my_farms.len() < desired_farms && gold >= Farm::build_cost() + 90 && self.rng.gen_bool(0.40) {
+            if my_farms.len() < desired_farms
+                && gold >= (Farm::build_cost() + 90) as i64
+                && self.rng.gen_bool(0.40)
+            {
                 if let Some((fx, fy)) = self.pick_farm_spot(sim) {
                     let _ = sim.apply_action(self.player, PlayerAction::BuildFarm { x: fx, y: fy });
                     return;
@@ -144,7 +149,7 @@ impl BotController {
         if matches!(self.difficulty, BotDifficulty::Hard | BotDifficulty::Expert) && threats >= 4 {
             let cur_w = sim.wave.max(1);
             if me.ability_cd[crate::model::AbilityKind::CryoStorm.index()] <= 0.0
-                && gold >= crate::model::AbilityKind::CryoStorm.cost(cur_w)
+                && gold >= crate::model::AbilityKind::CryoStorm.cost(cur_w) as i64
                 && threats >= 6
             {
                 let _ = sim.apply_action(
@@ -154,7 +159,7 @@ impl BotController {
                 return;
             }
             if me.ability_cd[crate::model::AbilityKind::OrbitalStrike.index()] <= 0.0
-                && gold >= crate::model::AbilityKind::OrbitalStrike.cost(cur_w)
+                && gold >= crate::model::AbilityKind::OrbitalStrike.cost(cur_w) as i64
                 && threats >= 5
             {
                 let _ = sim.apply_action(
@@ -165,7 +170,7 @@ impl BotController {
             }
             if my_tower_count >= 4
                 && me.ability_cd[crate::model::AbilityKind::TowerOverdrive.index()] <= 0.0
-                && gold >= crate::model::AbilityKind::TowerOverdrive.cost(cur_w)
+                && gold >= crate::model::AbilityKind::TowerOverdrive.cost(cur_w) as i64
                 && threats >= 7
             {
                 let _ = sim.apply_action(
@@ -176,7 +181,7 @@ impl BotController {
             }
         }
 
-        // 0c. Start next 10-Branch Tech Tree study or unlock legacy Research branch
+        // 0c. Start next 10-Branch Tech Tree study or Constellation Passive Node
         if me.active_tech.is_none() && threats < 6 && my_tower_count >= 1 {
             let branch_cands: Vec<crate::model::TechBranch> = crate::model::TechBranch::ALL
                 .into_iter()
@@ -186,11 +191,36 @@ impl BotController {
                 let pick = branch_cands[self.rng.gen_range(0..branch_cands.len())];
                 let lv = me.branch_level(pick);
                 if let Some(bcost) = pick.cost_for_level(lv, sim.config.mode) {
-                    if gold >= bcost + 50 && self.rng.gen_bool(0.55) {
+                    if gold >= (bcost + 50) as i64 && self.rng.gen_bool(0.55) {
                         let _ = sim.apply_action(self.player, PlayerAction::StartTechBranch(pick));
                         return;
                     }
                 }
+            }
+        }
+        if my_tower_count >= 2 && threats < 6 {
+            let mut skill_cands: Vec<(usize, i64)> = skill_graph()
+                .nodes
+                .iter()
+                .enumerate()
+                .filter(|&(idx, _)| me.can_unlock_skill_node(idx))
+                .filter_map(|(idx, _)| {
+                    me.skill_node_cost(idx, sim.config.mode)
+                        .filter(|&c| gold >= c + 70)
+                        .map(|c| (idx, c))
+                })
+                .collect();
+            if !skill_cands.is_empty() && self.rng.gen_bool(match self.difficulty {
+                BotDifficulty::Easy => 0.14,
+                BotDifficulty::Medium => 0.28,
+                BotDifficulty::Hard => 0.48,
+                BotDifficulty::Expert => 0.65,
+            }) {
+                skill_cands.sort_by_key(|&(_, c)| c);
+                let top = skill_cands.len().min(6);
+                let pick = skill_cands[self.rng.gen_range(0..top)].0;
+                let _ = sim.apply_action(self.player, PlayerAction::UnlockSkillNode(pick as u16));
+                return;
             }
         }
         let next_candidates: Vec<u8> = (1..=6).filter(|&t| me.can_unlock_tech(t)).collect();
@@ -199,7 +229,7 @@ impl BotController {
             if let Some(rcost) = research_node_cost(pick, sim.config.mode) {
                 let min_towers_needed = (me.research_tier as usize).max(1);
                 let enough_defense = my_tower_count >= min_towers_needed && threats < 6;
-                if gold >= rcost && (enough_defense || gold >= rcost + 80) {
+                if gold >= rcost as i64 && (enough_defense || gold >= (rcost + 80) as i64) {
                     let chance = match self.difficulty {
                         BotDifficulty::Easy => 0.35,
                         BotDifficulty::Medium => 0.65,
@@ -219,7 +249,7 @@ impl BotController {
             for tier in 1..=6u8 {
                 if me.has_tech(tier) {
                     if let Some(bcost) = tech_bonus_cost(tier, me.bonus_level(tier), sim.config.mode) {
-                        if gold >= bcost + 60 && self.rng.gen_bool(0.32) {
+                        if gold >= (bcost + 60) as i64 && self.rng.gen_bool(0.32) {
                             let _ = sim.apply_action(self.player, PlayerAction::UpgradeTechBonus(tier));
                             return;
                         }
@@ -229,13 +259,14 @@ impl BotController {
         }
 
         // 1. Prioritize upgrading existing towers if we have enough towers for current wave
+        let max_t_lim = me.max_towers_limit(sim.config.mode);
         let desired_towers = match self.difficulty {
             BotDifficulty::Easy => 3 + (sim.wave as usize / 2),
             BotDifficulty::Medium => 4 + (sim.wave as usize),
             BotDifficulty::Hard => 5 + (sim.wave as usize),
             BotDifficulty::Expert => 6 + (sim.wave as usize),
         }
-        .min(crate::model::MAX_TOWERS_PER_PLAYER);
+        .min(max_t_lim);
 
         if my_tower_count >= 2 && (threats > 0 || my_tower_count >= desired_towers || gold >= 180) {
             if let Some(up_id) = self.pick_upgrade_target(sim, gold) {
@@ -245,7 +276,7 @@ impl BotController {
         }
 
         // 2. Build an unlocked tower on a high-coverage free-placement spot
-        if my_tower_count < crate::model::MAX_TOWERS_PER_PLAYER
+        if my_tower_count < max_t_lim
             && (my_tower_count < desired_towers || threats > my_tower_count * 2) {
             let kind = self.choose_tower_kind(me, my_tower_count, sim.wave);
             let req_cost = if sim.config.mode == GameMode::ChaosRandom {
@@ -253,7 +284,7 @@ impl BotController {
             } else {
                 kind.dynamic_build_cost(my_tower_count, sim.wave)
             };
-            if gold >= req_cost {
+            if gold >= req_cost as i64 {
                 if let Some((x, y)) = self.pick_best_spot(sim) {
                     let _ = sim.apply_action(
                         self.player,
@@ -266,15 +297,26 @@ impl BotController {
 
         // 3. In PvP / TugOfWar / Chaos / Triumvirate, launch calculated offensive pressure only when defense & reserves are solid
         if sim.config.mode.allows_sending() {
-            let reserve_gold = if threats > 2 {
-                125
+        let reserve_gold = if threats > 2 {
+                match self.difficulty {
+                    BotDifficulty::Easy | BotDifficulty::Medium => 180,
+                    _ => 140,
+                }
             } else if my_tower_count < 3 {
-                105
+                140
+            } else if matches!(self.difficulty, BotDifficulty::Easy | BotDifficulty::Medium) {
+                120
             } else {
-                65
+                80
             };
-            if gold > reserve_gold && self.rng.gen_bool(0.65) {
-                let unit = self.choose_send_unit(sim, gold - reserve_gold);
+            if gold > reserve_gold as i64
+                && self.rng.gen_bool(match self.difficulty {
+                    BotDifficulty::Easy => 0.32,
+                    BotDifficulty::Medium => 0.48,
+                    BotDifficulty::Hard | BotDifficulty::Expert => 0.65,
+                })
+            {
+                let unit = self.choose_send_unit(sim, gold - reserve_gold as i64);
                 if let Some(kind) = unit {
                     let lane = if sim.config.mode == GameMode::TugOfWar {
                         self.rng.gen_range(0..=1)
@@ -353,7 +395,7 @@ impl BotController {
         unlocked[current_count % unlocked.len()]
     }
 
-    fn pick_upgrade_target(&mut self, sim: &GameSim, gold: i32) -> Option<u32> {
+    fn pick_upgrade_target(&mut self, sim: &GameSim, gold: i64) -> Option<u32> {
         let max_lv = sim.players[self.player.index()].max_tower_level();
         let mut candidates: Vec<(u32, i32, u32)> = sim
             .towers
@@ -362,7 +404,7 @@ impl BotController {
             .filter_map(|t| {
                 t.kind
                     .upgrade_cost(t.level)
-                    .filter(|&c| c <= gold)
+                    .filter(|&c| (c as i64) <= gold)
                     .map(|c| (t.id, c, t.kills))
             })
             .collect();
@@ -500,13 +542,14 @@ impl BotController {
         Some((scored[0].0, scored[0].1))
     }
 
-    fn choose_send_unit(&mut self, sim: &GameSim, budget: i32) -> Option<UnitKind> {
+    fn choose_send_unit(&mut self, sim: &GameSim, budget: i64) -> Option<UnitKind> {
         let wave = sim.wave;
         if self.difficulty == BotDifficulty::Easy && self.rng.gen_bool(0.55) {
             return None;
         }
         let can = |kind: UnitKind| -> bool {
-            budget >= kind.dynamic_send_cost(wave) && sim.can_send_unit_limit(self.player, kind)
+            budget >= kind.dynamic_send_cost(wave) as i64
+                && sim.can_send_unit_limit(self.player, kind)
         };
         if self.difficulty != BotDifficulty::Easy
             && wave >= 9
@@ -560,6 +603,7 @@ mod tests {
                 player_names: vec!["P1".to_string(), "Bot".to_string()],
                 starting_gold: 300,
                 starting_hp: 20,
+                time_limit: crate::model::MatchTimeLimit::None,
                 player_skins: Vec::new(),
             });
             let mut bot = BotController::new(PlayerId::P2, BotDifficulty::Hard);
@@ -590,6 +634,7 @@ mod tests {
             ],
             starting_gold: 320,
             starting_hp: 20,
+            time_limit: crate::model::MatchTimeLimit::None,
             player_skins: Vec::new(),
         });
         let mut bots = vec![

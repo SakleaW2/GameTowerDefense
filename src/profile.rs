@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::SkinId;
+use crate::model::{format_gold_i64, SkinId};
 use crate::theme::VisualTheme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -91,8 +91,8 @@ pub struct PlayerProfile {
     pub name: String,
     pub level: u32,
     pub xp: u32,
-    pub gold: i32,
-    pub crystals: i32,
+    pub gold: i64,
+    pub crystals: i64,
     pub wins: u32,
     pub losses: u32,
     pub matches_played: u32,
@@ -204,7 +204,7 @@ impl PlayerProfile {
         true
     }
 
-    pub fn exchange_crystals_to_gold(&mut self, crystal_cost: i32, gold_gain: i32) -> bool {
+    pub fn exchange_crystals_to_gold(&mut self, crystal_cost: i64, gold_gain: i64) -> bool {
         if crystal_cost <= 0 || gold_gain <= 0 || self.crystals < crystal_cost {
             return false;
         }
@@ -212,13 +212,17 @@ impl PlayerProfile {
         self.gold = self.gold.saturating_add(gold_gain);
         self.push_notice(
             "Обмен кристаллов выполнен",
-            format!("Обменено {} крист. → +{} золота.", crystal_cost, gold_gain),
+            format!(
+                "Обменено {} крист. → +{} золота.",
+                format_gold_i64(crystal_cost),
+                format_gold_i64(gold_gain)
+            ),
             false,
         );
         true
     }
 
-    pub fn exchange_gold_to_crystals(&mut self, gold_cost: i32, crystal_gain: i32) -> bool {
+    pub fn exchange_gold_to_crystals(&mut self, gold_cost: i64, crystal_gain: i64) -> bool {
         if gold_cost <= 0 || crystal_gain <= 0 || self.gold < gold_cost {
             return false;
         }
@@ -226,13 +230,17 @@ impl PlayerProfile {
         self.crystals = self.crystals.saturating_add(crystal_gain);
         self.push_notice(
             "Обмен золота выполнен",
-            format!("Обменено {} зол. → +{} кристаллов.", gold_cost, crystal_gain),
+            format!(
+                "Обменено {} зол. → +{} кристаллов.",
+                format_gold_i64(gold_cost),
+                format_gold_i64(crystal_gain)
+            ),
             false,
         );
         true
     }
 
-    pub fn record_match(&mut self, outcome: MatchOutcomeStats) -> (u32, i32, i32, bool) {
+    pub fn record_match(&mut self, outcome: MatchOutcomeStats) -> (u32, i64, i64, bool) {
         self.matches_played = self.matches_played.saturating_add(1);
         if outcome.won {
             self.wins = self.wins.saturating_add(1);
@@ -250,15 +258,15 @@ impl PlayerProfile {
         } else {
             30 + outcome.wave * 8 + outcome.kills / 3
         };
-        let gained_gold = if outcome.won {
-            110 + (outcome.wave as i32) * 15
+        let gained_gold: i64 = if outcome.won {
+            110 + (outcome.wave as i64) * 15
         } else {
-            45 + (outcome.wave as i32) * 8
+            45 + (outcome.wave as i64) * 8
         };
-        let gained_crystals = if outcome.won {
-            12 + (outcome.research_tier as i32) * 3
+        let gained_crystals: i64 = if outcome.won {
+            12 + (outcome.research_tier as i64) * 3
         } else {
-            4 + (outcome.research_tier as i32)
+            4 + (outcome.research_tier as i64)
         };
 
         self.gold = self.gold.saturating_add(gained_gold);
@@ -311,14 +319,14 @@ impl PlayerProfile {
             return Ok(());
         }
         let (gold_cost, crystal_cost) = skin.cost();
-        if self.gold < gold_cost {
-            return Err(format!("Недостаточно золота (нужно {})", gold_cost));
+        if self.gold < gold_cost as i64 {
+            return Err(format!("Недостаточно золота (нужно {})", format_gold_i64(gold_cost as i64)));
         }
-        if self.crystals < crystal_cost {
-            return Err(format!("Недостаточно кристаллов (нужно {})", crystal_cost));
+        if self.crystals < crystal_cost as i64 {
+            return Err(format!("Недостаточно кристаллов (нужно {})", format_gold_i64(crystal_cost as i64)));
         }
-        self.gold -= gold_cost;
-        self.crystals -= crystal_cost;
+        self.gold -= gold_cost as i64;
+        self.crystals -= crystal_cost as i64;
         self.owned_skins.push(skin);
         self.equipped_scifi_skin = skin;
         self.push_notice(

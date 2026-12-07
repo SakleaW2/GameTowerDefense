@@ -13,9 +13,9 @@ use crate::map::{
     TUG_ROWS,
 };
 use crate::model::{
-    BiomeKind, DropKind, EffectKind, EnemyUnit, Farm, FloatingKind, GameMode, MapLayout, PlayerId,
-    SandboxTileProp, SimSnapshot, SkinId, SupplyDrop, Tower, TowerKind, UnitKind,
-    FARM_INCOME_INTERVAL, MAX_FARMS_PER_PLAYER, MAX_PLAYERS, MAX_TOWERS_PER_PLAYER,
+    format_compact_hp, format_gold_i64, BiomeKind, DropKind, EffectKind, EnemyUnit, Farm,
+    FloatingKind, GameMode, MapLayout, PlayerId, SandboxTileProp, SimSnapshot, SkinId, SupplyDrop,
+    Tower, TowerKind, UnitKind, FARM_INCOME_INTERVAL, MAX_PLAYERS,
 };
 use crate::theme::{ThemePalette, VisualTheme};
 use crate::ui_kit::{
@@ -99,7 +99,7 @@ pub struct CanvasInput {
     pub active_build_farm: bool,
     pub selected_tower_id: Option<u32>,
     pub selected_farm_id: Option<u32>,
-    pub local_gold: i32,
+    pub local_gold: i64,
     pub pointer_pos: Option<Pos2>,
     pub ui_time: f32,
     pub camera_zoom: f32,
@@ -1389,7 +1389,7 @@ pub fn draw_battlefield(
                 ov_painter.text(
                     Pos2::new(bar_rect.center().x, bar_rect.top() - 7.0),
                     Align2::CENTER_CENTER,
-                    format!("{:.0}", unit.hp.ceil()),
+                    format_compact_hp(unit.hp),
                     FontId::proportional((tile * 0.28).clamp(10.0, 13.0)),
                     Color32::from_rgb(254, 202, 202),
                 );
@@ -1813,8 +1813,8 @@ pub fn draw_battlefield(
                 } else {
                     sim.players[xf.local_player.index()].effective_tower_cost(raw_cost)
                 };
-                let affordable = input.local_gold >= req_cost;
-                let max_t = if sb_mode { 64 } else { MAX_TOWERS_PER_PLAYER };
+                let affordable = input.local_gold >= req_cost as i64;
+                let max_t = sim.players[xf.local_player.index()].max_towers_limit(sim.mode);
                 let placement_res = if h_owner != xf.local_player && sim.mode != GameMode::CoopVsAi {
                     Err("Территория соперника!")
                 } else if owned_count >= max_t {
@@ -1884,9 +1884,9 @@ pub fn draw_battlefield(
                 let lbl = if let Err(reason) = placement_res {
                     reason.to_string()
                 } else if !affordable {
-                    format!("Нужно {} зол.", req_cost)
+                    format!("Нужно {} зол.", format_gold_i64(req_cost as i64))
                 } else {
-                    format!("{} зол.", req_cost)
+                    format!("{} зол.", format_gold_i64(req_cost as i64))
                 };
                 main_painter.text(
                     center - Vec2::new(0.0, footprint_r + 14.0),
@@ -1912,8 +1912,8 @@ pub fn draw_battlefield(
                 } else {
                     sim.players[xf.local_player.index()].effective_econ_cost(Farm::build_cost())
                 };
-                let affordable = input.local_gold >= req_cost;
-                let max_f = if sb_mode { 20 } else { MAX_FARMS_PER_PLAYER };
+                let affordable = input.local_gold >= req_cost as i64;
+                let max_f = sim.players[xf.local_player.index()].max_farms_limit(sim.mode);
                 let placement_res = if h_owner != xf.local_player && sim.mode != GameMode::CoopVsAi {
                     Err("Территория соперника!")
                 } else if owned_farms >= max_f {
@@ -1974,9 +1974,9 @@ pub fn draw_battlefield(
                 let lbl = if let Err(reason) = placement_res {
                     reason.to_string()
                 } else if !affordable {
-                    format!("Нужно {} зол.", req_cost)
+                    format!("Нужно {} зол.", format_gold_i64(req_cost as i64))
                 } else {
-                    format!("Ферма I · {} зол.", req_cost)
+                    format!("Ферма I · {} зол.", format_gold_i64(req_cost as i64))
                 };
                 main_painter.text(
                     center - Vec2::new(0.0, footprint_r + 14.0),
@@ -2862,7 +2862,7 @@ fn draw_coop_roster_sidebar(
         side_clip.text(
             Pos2::new(row_r.right() - 8.0, stats_y),
             Align2::RIGHT_CENTER,
-            format!("{}", p.gold),
+            format_gold_i64(p.gold),
             FontId::proportional(10.5),
             Color32::from_rgb(250, 204, 21),
         );
@@ -3064,7 +3064,7 @@ fn draw_triumvirate_roster_sidebar(
         side_clip.text(
             Pos2::new(row_r.right() - 10.0, stats_y),
             Align2::RIGHT_CENTER,
-            format!("{} HP · {}г", p.hp.max(0), p.gold),
+            format!("{} HP · {}г", format_compact_hp(p.hp as f32), format_gold_i64(p.gold)),
             FontId::proportional(10.2),
             ACCENT_GOLD,
         );
@@ -3456,7 +3456,7 @@ fn draw_tug_roster_sidebar(
             side_clip.text(
                 Pos2::new(banner_r.right() - 8.0, banner_r.center().y),
                 Align2::RIGHT_CENTER,
-                format!("База {}/{}", hp.max(0), max_hp),
+                format!("База {}/{}", format_compact_hp(hp as f32), format_compact_hp(max_hp as f32)),
                 FontId::proportional(11.0),
                 Color32::from_rgb(228, 238, 248),
             );
@@ -3572,7 +3572,7 @@ fn draw_tug_roster_sidebar(
             side_clip.text(
                 Pos2::new(row_r.right() - 8.0, stats_y),
                 Align2::RIGHT_CENTER,
-                format!("{} зол.", p.gold),
+                format!("{} зол.", format_gold_i64(p.gold)),
                 FontId::proportional(11.0),
                 ACCENT_GOLD,
             );
@@ -4647,7 +4647,7 @@ fn draw_citadel_hp_bar(
     painter.text(
         bar_rect.center(),
         Align2::CENTER_CENTER,
-        format!("{}", hp),
+        format_compact_hp(hp as f32),
         FontId::proportional((bh * 0.78).clamp(8.0, 11.0)),
         Color32::WHITE,
     );
@@ -4677,7 +4677,7 @@ fn draw_farm_overlays(
         let inc_now = sim
             .players
             .get(farm.owner.index())
-            .map_or(Farm::base_income(farm.level), |p| p.effective_farm_income(farm.level));
+            .map_or(Farm::base_income(farm.level) as i64, |p| p.effective_farm_income(farm.level));
         let frac = (1.0 - (farm.harvest_timer / FARM_INCOME_INTERVAL)).clamp(0.0, 1.0);
         let bw = (tile * 1.15).clamp(24.0, 44.0);
         let bh = (tile * 0.11).clamp(3.0, 4.5);
@@ -4691,7 +4691,7 @@ fn draw_farm_overlays(
         painter.text(
             Pos2::new(center.x, top_y - 9.0),
             Align2::CENTER_CENTER,
-            format!("{} · +{}", Farm::roman_level(farm.level), inc_now),
+            format!("{} · +{}", Farm::roman_level(farm.level), format_gold_i64(inc_now)),
             FontId::proportional((tile * 0.25).clamp(8.5, 11.5)),
             ACCENT_GOLD,
         );

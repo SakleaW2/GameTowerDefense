@@ -10,11 +10,11 @@ use eframe::egui::{
 use crate::assets::GameAssets;
 use crate::bot::BotController;
 use crate::model::{
-    base_repair_cost, econ_upgrade_cost, AbilityKind, ActiveTechResearch, BiomeKind, BotDifficulty,
-    ChaosEvent, Farm, GameMode, MapLayout, MatchConfig, PlayerAction, PlayerId, SandboxCmd,
-    SimSnapshot, SkinId, TechBranch, TowerKind, UnitKind, FARM_INCOME_INTERVAL,
-    MAX_ACTIVE_SENT_BOSS, MAX_ACTIVE_SENT_MINIBOSS, MAX_ACTIVE_SENT_TOTAL, MAX_FARMS_PER_PLAYER,
-    MAX_PLAYERS, MAX_TOWERS_PER_PLAYER, RESEARCH_TREE,
+    base_repair_cost, econ_upgrade_cost, format_compact_hp, format_gold_i64, format_spaced_i64,
+    AbilityKind, ActiveTechResearch, BiomeKind, BotDifficulty, ChaosEvent, Farm, GameMode,
+    MapLayout, MatchConfig, MatchTimeLimit, PlayerAction, PlayerId, SandboxCmd, SimSnapshot, SkinId, TechBranch,
+    TowerKind, UnitKind, FARM_INCOME_INTERVAL, MAX_ACTIVE_SENT_BOSS, MAX_ACTIVE_SENT_MINIBOSS,
+    MAX_ACTIVE_SENT_TOTAL, MAX_PLAYERS, MAX_TOWERS_PER_PLAYER, RESEARCH_TREE,
 };
 use crate::ui_sandbox::{
     format_speed, show_sandbox_workbench, tool_to_tile_prop, SandboxTool, SandboxUiState,
@@ -92,6 +92,11 @@ pub struct BastionApp {
     research_tab_bonus: bool,
     research_tab: u8,
     selected_tech_branch: crate::model::TechBranch,
+    selected_skill_node: usize,
+    research_tree_pan: Vec2,
+    research_tree_zoom: f32,
+    research_search: String,
+    research_quick_buy: bool,
     show_settings: bool,
     settings_tab: SettingsTab,
     settings_draft: UserSettings,
@@ -113,6 +118,7 @@ pub struct BastionApp {
     draft_difficulty: BotDifficulty,
     draft_starting_gold: i32,
     draft_starting_hp: i32,
+    draft_time_limit: MatchTimeLimit,
     draft_player_count: usize,
 
     // LAN Browser
@@ -194,6 +200,11 @@ impl BastionApp {
             research_tab_bonus: false,
             research_tab: 0,
             selected_tech_branch: crate::model::TechBranch::Economy,
+            selected_skill_node: 0,
+            research_tree_pan: Vec2::ZERO,
+            research_tree_zoom: 1.0,
+            research_search: String::new(),
+            research_quick_buy: false,
             show_settings: false,
             settings_tab: SettingsTab::Graphics,
             show_profile_modal: false,
@@ -210,6 +221,7 @@ impl BastionApp {
             draft_difficulty: BotDifficulty::Medium,
             draft_starting_gold: 260,
             draft_starting_hp: 20,
+            draft_time_limit: MatchTimeLimit::None,
             draft_player_count: 2,
             scan_rx: None,
             discovered_lobbies: Vec::new(),
@@ -288,6 +300,7 @@ impl BastionApp {
                 "sandbox" | "sb" => app.draft_mode = GameMode::Sandbox,
                 _ => {}
             }
+            app.draft_time_limit = MatchTimeLimit::default_for_mode(app.draft_mode);
         }
         if let Ok(p_env) = std::env::var("BASTION_PLAYERS") {
             if let Ok(n) = p_env.trim().parse::<usize>() {
@@ -342,6 +355,18 @@ impl BastionApp {
                             } else {
                                 bots.insert(0, BotController::new(PlayerId::P1, BotDifficulty::Hard));
                                 *speed = 2.0;
+                            }
+                        }
+                        if std::env::var("BASTION_OPEN_RESEARCH").as_deref() == Ok("1") {
+                            app.show_research = true;
+                        }
+                        if std::env::var("BASTION_SELECT_TOWER").as_deref() == Ok("1") {
+                            if let Some(MatchDriver::Solo { sim, .. }) = &app.match_driver {
+                                app.selected_tower_id = sim
+                                    .towers
+                                    .iter()
+                                    .find(|t| t.owner == PlayerId::P1)
+                                    .map(|t| t.id);
                             }
                         }
                     }
@@ -494,6 +519,7 @@ impl BastionApp {
             player_names,
             starting_gold: self.draft_starting_gold,
             starting_hp: self.draft_starting_hp,
+            time_limit: self.draft_time_limit,
             player_skins,
         };
         let mut sim = GameSim::new(cfg);
@@ -575,7 +601,8 @@ impl BastionApp {
                     layout: self.draft_layout,
             biome: self.draft_biome,
                     starting_gold: self.draft_starting_gold,
-                    starting_hp: 20,
+                    starting_hp: self.draft_starting_hp,
+                    time_limit: self.draft_time_limit,
                     in_match: false,
                     chat: vec!["Лобби открыто (до 10 игроков). Пригласите друзей по LAN или добавьте ботов!".to_string()],
                 });
@@ -699,6 +726,7 @@ impl BastionApp {
             player_names,
             starting_gold: lobby.starting_gold,
             starting_hp: lobby.starting_hp,
+            time_limit: lobby.time_limit,
             player_skins,
         };
         let mut sim = GameSim::new(cfg);
@@ -990,6 +1018,7 @@ impl BastionApp {
                     biome: snap.biome,
                     starting_gold: 220,
                     starting_hp: 20,
+                    time_limit: snap.time_limit,
                     in_match: true,
                     chat: Vec::new(),
                 });
@@ -1614,7 +1643,10 @@ impl eframe::App for BastionApp {
                             sim.players[0].tech_damage_bonus[0] = 2;
                             sim.players[0].tech_damage_bonus[1] = 1;
                             sim.players[0].research_tier = 2;
-                            sim.players[0].gold = 820;
+                            for nid in [1usize, 5, 6, 7, 8, 9, 67, 68, 69, 82, 83, 84, 86, 89, 90] {
+                                sim.players[0].constellation_unlocked[nid] = true;
+                            }
+                            sim.players[0].gold = 19_450_000_000;
                             sim.players[0].active_tech = Some(ActiveTechResearch {
                                 branch: TechBranch::Robotics,
                                 target_level: 1,
@@ -1624,6 +1656,7 @@ impl eframe::App for BastionApp {
                         }
                         self.selected_tech_branch = TechBranch::Robotics;
                         self.research_tab = 0;
+                        self.selected_skill_node = 30;
                         self.selected_research_node = Some(4);
                         self.research_tab_bonus = false;
                         self.show_research = true;
@@ -2613,6 +2646,9 @@ impl BastionApp {
                 let h = 114.0;
                 let selected = self.draft_mode == mode;
                 if layout.card(ui, [x, y, w, h], name, selected).clicked() {
+                    if self.draft_mode != mode {
+                        self.draft_time_limit = crate::model::MatchTimeLimit::default_for_mode(mode);
+                    }
                     self.draft_mode = mode;
                     match mode {
                         GameMode::Triumvirate => self.draft_player_count = 3,
@@ -2694,8 +2730,10 @@ impl BastionApp {
 
             layout.text(ui, [1238.0, 478.0, 366.0, 26.0], "Стартовое золото", 18.0, MUTED, false);
             starting_gold(&layout, ui, [1238.0, 508.0, 366.0, 42.0], &mut self.draft_starting_gold);
-            layout.text(ui, [1238.0, 568.0, 366.0, 26.0], "Здоровье базы", 18.0, MUTED, false);
-            base_hp(&layout, ui, [1238.0, 598.0, 366.0, 42.0], self.draft_mode, self.draft_player_count, &mut self.draft_starting_hp);
+            layout.text(ui, [1238.0, 568.0, 178.0, 26.0], "Здоровье базы", 18.0, MUTED, false);
+            base_hp(&layout, ui, [1238.0, 598.0, 178.0, 42.0], self.draft_mode, self.draft_player_count, &mut self.draft_starting_hp);
+            layout.text(ui, [1426.0, 568.0, 178.0, 26.0], "Лимит матча", 18.0, MUTED, false);
+            time_limit_step(&layout, ui, [1426.0, 598.0, 178.0, 42.0], &mut self.draft_time_limit);
 
             // Bottom row: description + honest match parameters + direct clean Start Battle CTA
             layout.section_panel(ui, [42.0, 704.0, 1070.0, 190.0], "Описание режима и параметры матча", BORDER_STRONG);
@@ -2716,8 +2754,8 @@ impl BastionApp {
             layout.card(ui, [676.0, 754.0, 416.0, 122.0], "match_sum", false);
             layout.text(ui, [694.0, 766.0, 380.0, 32.0], &summary, 18.0, CYAN, false);
             let hp_shown = effective_starting_hp(self.draft_mode, self.draft_player_count, self.draft_starting_hp);
-            layout.text(ui, [694.0, 804.0, 380.0, 28.0], &format!("База: {} HP  ·  Золото: {}  ·  ИИ: {}", hp_shown, self.draft_starting_gold, self.draft_difficulty.display_name()), 16.5, PALE, false);
-            layout.text(ui, [694.0, 838.0, 380.0, 26.0], &format!("{}  ·  {}", self.draft_theme.epoch_label(), self.draft_biome.display_name()), 15.5, MUTED, false);
+            layout.text(ui, [694.0, 804.0, 380.0, 28.0], &format!("База: {} HP · Золото: {} · Лимит: {}", hp_shown, self.draft_starting_gold, self.draft_time_limit.short_label()), 16.0, PALE, false);
+            layout.text(ui, [694.0, 838.0, 380.0, 26.0], &format!("{} · {} · ИИ: {}", self.draft_theme.epoch_label(), self.draft_biome.display_name(), self.draft_difficulty.display_name()), 15.0, MUTED, false);
 
             if layout.button(ui, [1132.0, 714.0, 498.0, 96.0], "Начать бой", Some(UiIcon::Play), true, true).clicked() {
                 if self.draft_mode == GameMode::Sandbox {
@@ -2941,21 +2979,29 @@ impl BastionApp {
                 layout.text(ui, [ex + 4.0, 330.0, 158.0, 20.0], ep_sub, 12.5, if selected { PALE } else { MUTED }, true);
             }
 
-            // Visual Mode artwork + Map selector column on right inside Room Settings
+            // Visual Mode artwork + Map + Time Limit selector column on right inside Room Settings
             let mode_idx = GameMode::ALL.iter().position(|v| *v == lobby.mode).unwrap_or(0);
-            layout.image(ui, &self.assets.art_modes[mode_idx], [582.0, 198.0, 364.0, 74.0], Some(BORDER_STRONG));
-            let step = layout.step(ui, [582.0, 278.0, 364.0, 38.0], mode_name(lobby.mode), true, true);
-            lobby.mode = rotate(&GameMode::ALL, mode_idx, step);
-            changed |= step != 0;
+            layout.image(ui, &self.assets.art_modes[mode_idx], [582.0, 196.0, 364.0, 54.0], Some(BORDER_STRONG));
+            let step = layout.step(ui, [582.0, 254.0, 364.0, 34.0], mode_name(lobby.mode), true, true);
+            if step != 0 {
+                let next_mode = rotate(&GameMode::ALL, mode_idx, step);
+                if next_mode != lobby.mode {
+                    lobby.mode = next_mode;
+                    lobby.time_limit = crate::model::MatchTimeLimit::default_for_mode(next_mode);
+                    changed = true;
+                }
+            }
             let map_idx = MapLayout::ALL.iter().position(|v| *v == lobby.layout).unwrap_or(0);
             let variable_map = !matches!(lobby.mode, GameMode::TugOfWar | GameMode::CoopVsAi);
-            let step = layout.step(ui, [582.0, 322.0, 178.0, 38.0], &map_name(lobby.mode, lobby.layout, lobby.players.len().max(2)), variable_map, variable_map);
+            let step = layout.step(ui, [582.0, 292.0, 178.0, 34.0], &map_name(lobby.mode, lobby.layout, lobby.players.len().max(2)), variable_map, variable_map);
             lobby.layout = rotate(&MapLayout::ALL, map_idx, step);
             changed |= step != 0;
             let biome_idx = BiomeKind::ALL.iter().position(|b| *b == lobby.biome).unwrap_or(0);
-            let b_step = layout.step(ui, [766.0, 322.0, 180.0, 38.0], lobby.biome.display_name(), true, true);
+            let b_step = layout.step(ui, [766.0, 292.0, 180.0, 34.0], lobby.biome.display_name(), true, true);
             lobby.biome = rotate(&BiomeKind::ALL, biome_idx, b_step);
             changed |= b_step != 0;
+            layout.text(ui, [582.0, 331.0, 160.0, 32.0], "Лимит матча:", 16.5, MUTED, false);
+            changed |= time_limit_step(&layout, ui, [748.0, 330.0, 198.0, 34.0], &mut lobby.time_limit);
 
             // Mid-left: Participants table + real actions
             let max_lobby_p = match lobby.mode {
@@ -3132,9 +3178,9 @@ impl BastionApp {
                 (50.0, 160.0, "Режим:", mode_name(lobby.mode).to_string()),
                 (50.0, 200.0, "Карта:", map_name(lobby.mode, lobby.layout, lobby.players.len().max(2))),
                 (50.0, 240.0, "Эпоха:", theme_name(lobby.theme).to_string()),
-                (510.0, 160.0, "Стартовое золото:", format!("{} зол.", lobby.starting_gold)),
-                (510.0, 200.0, "Здоровье базы:", format!("{}", hp_val)),
-                (510.0, 240.0, "Лимит башен:", format!("{} на игрока", MAX_TOWERS_PER_PLAYER)),
+                (510.0, 160.0, "Старт. золото:", format!("{} зол.", lobby.starting_gold)),
+                (510.0, 200.0, "HP базы:", format!("{}  (башен: {})", hp_val, MAX_TOWERS_PER_PLAYER)),
+                (510.0, 240.0, "Лимит матча:", lobby.time_limit.label().to_string()),
             ] {
                 layout.text(ui, [x, y, 180.0, 32.0], label, 18.5, MUTED, false);
                 layout.text(ui, [x + 185.0, y, 260.0, 32.0], &value, 19.5, PALE, false);
@@ -3323,7 +3369,7 @@ impl BastionApp {
                     } else {
                         toggle_pause = true;
                     }
-                } else if !is_paused {
+                } else if !is_paused && !self.show_research {
                     let key_map = [
                         (Key::Num1, '1', TowerKind::Rapid),
                         (Key::Num2, '2', TowerKind::Slow),
@@ -3527,21 +3573,83 @@ impl BastionApp {
                 hud.panel(ui, [12.0, 7.0, 360.0, 76.0], CYAN);
                 hud.image(ui, &self.assets.avatar, [22.0, 13.0, 64.0, 64.0], Some(CYAN));
                 hud.text(ui, [98.0, 12.0, 262.0, 27.0], &me.name, 22.0, PALE, false);
-                hud.text(ui, [98.0, 39.0, 262.0, 22.0], &format!("Здоровье базы: {pct}% ({}/{})", me.hp.max(0), me.max_hp), 16.5, MUTED, false);
+                hud.text(ui, [98.0, 39.0, 262.0, 22.0], &format!("Здоровье базы: {pct}% ({}/{})", format_compact_hp(me.hp.max(0) as f32), format_compact_hp(me.max_hp as f32)), 16.5, MUTED, false);
                 hud.fill(ui, [98.0, 67.0, 256.0, 8.0], Color32::from_rgb(18, 46, 56));
                 hud.fill(ui, [98.0, 67.0, 256.0 * health, 8.0], if health > 0.35 { GREEN } else { ACCENT_RED });
 
                 hud.panel(ui, [384.0, 7.0, 238.0, 76.0], BORDER_STRONG);
                 draw_icon(ui.painter(), hud.rect([398.0, 21.0, 44.0, 44.0]).center(), 36.0 * hud.scale, UiIcon::Coin, pal.gold_color);
                 hud.text(ui, [454.0, 12.0, 156.0, 38.0], &format_gold(me.gold), 32.0, pal.gold_color, false);
-                hud.text(ui, [454.0, 50.0, 156.0, 24.0], &format!("+{} / 6 с", me.income), 17.5, MUTED, false);
+                let eff_inc = me.effective_income_rate();
+                hud.text(ui, [454.0, 50.0, 156.0, 24.0], &format!("+{} / 6 с", format_gold(eff_inc)), 17.5, MUTED, false);
+                if me.gold >= 10_000 {
+                    ui.interact(hud.rect([384.0, 7.0, 238.0, 76.0]), egui::Id::new("hud_gold_exact_tip"), egui::Sense::hover())
+                        .on_hover_text(format!("Точно в казне: {} зол.", format_spaced_i64(me.gold)));
+                }
 
                 hud.panel(ui, [634.0, 7.0, 356.0, 76.0], CYAN);
                 draw_icon(ui.painter(), hud.rect([648.0, 14.0, 38.0, 38.0]).center(), 28.0 * hud.scale, UiIcon::Skull, PALE);
-                hud.text(ui, [688.0, 11.0, 244.0, 34.0], &format!("Волна {}", snap.wave), 27.0, PALE, true);
+                let has_next_wave_btn = is_solo || matches!(snap.mode, GameMode::RaceSurvival | GameMode::CoopVsAi);
+                let info_w: f32 = if has_next_wave_btn { 242.0 } else { 294.0 };
+                let show_clock = snap.time_limit.seconds().is_some() || snap.mode == GameMode::TugOfWar;
+                if show_clock {
+                    hud.text(ui, [688.0, 11.0, 122.0, 32.0], &format!("Волна {}", snap.wave), 24.5, PALE, false);
+                    let (clock_txt, clock_col) = if let Some(limit_secs) = snap.time_limit.seconds() {
+                        let rem = (limit_secs - snap.elapsed).max(0.0).ceil() as u32;
+                        let col = if rem <= 60 {
+                            ACCENT_RED
+                        } else if rem <= 180 {
+                            ACCENT_GOLD
+                        } else {
+                            CYAN
+                        };
+                        (format!("⏳ {:02}:{:02}", rem / 60, rem % 60), col)
+                    } else {
+                        let el = snap.elapsed.max(0.0) as u32;
+                        (format!("⏱ {:02}:{:02}", el / 60, el % 60), MUTED)
+                    };
+                    hud.text(ui, [804.0, 13.0, (info_w - 116.0).max(96.0), 28.0], &clock_txt, 20.0, clock_col, false);
+                } else {
+                    hud.text(ui, [688.0, 11.0, info_w, 34.0], &format!("Волна {}", snap.wave), 27.0, PALE, true);
+                }
                 let seconds = snap.wave_timer.max(0.0).ceil() as u32;
-                hud.text(ui, [688.0, 45.0, 244.0, 32.0], &format!("{:02}:{:02}", seconds / 60, seconds % 60), 25.0, CYAN, true);
-                if (is_solo || matches!(snap.mode, GameMode::RaceSurvival | GameMode::CoopVsAi))
+                if snap.mode == GameMode::TugOfWar {
+                    let siege = crate::model::tug_siege_status(snap.elapsed, snap.time_limit);
+                    hud.text(ui, [688.0, 45.0, 82.0, 30.0], &format!("{:02}:{:02}", seconds / 60, seconds % 60), 22.0, CYAN, false);
+                    let heal_pct = (siege.heal_mult * 100.0).round() as i32;
+                    let badge_txt = format!("Хил {}% · x{:.1}", heal_pct, siege.breach_mult);
+                    let badge_col = if siege.phase >= 4 {
+                        ACCENT_RED
+                    } else if siege.phase >= 2 {
+                        ACCENT_GOLD
+                    } else {
+                        MUTED
+                    };
+                    hud.text(ui, [770.0, 47.0, (info_w - 82.0).max(120.0), 26.0], &badge_txt, 15.5, badge_col, false);
+                    let tip_rect = hud.rect([634.0, 7.0, 294.0, 76.0]);
+                    if ui.rect_contains_pointer(tip_rect) {
+                        egui::show_tooltip_text(
+                            ui.ctx(),
+                            egui::Id::new("hud_tug_siege_tip"),
+                            format!(
+                                "Встречный штурм — Фаза {}: {}
+• Интервал волн: {:.1}с
+• Урон по цитадели: x{:.2} (отправка ещё x1.4)
+• Эффективность лечения: {}%
+• Лимит матча: {}",
+                                siege.phase + 1,
+                                siege.label,
+                                siege.wave_interval,
+                                siege.breach_mult,
+                                heal_pct,
+                                snap.time_limit.label()
+                            ),
+                        );
+                    }
+                } else {
+                    hud.text(ui, [688.0, 45.0, info_w, 32.0], &format!("{:02}:{:02}", seconds / 60, seconds % 60), 25.0, CYAN, true);
+                }
+                if has_next_wave_btn
                     && hud.button(ui, [934.0, 22.0, 46.0, 46.0], "»", None, false, can_act)
                         .on_hover_text("Следующая волна [Пробел]")
                         .clicked()
@@ -3549,7 +3657,7 @@ impl BastionApp {
                     pending_actions.push(PlayerAction::CallNextWave);
                 }
 
-                let farm_rate: i32 = snap
+                let farm_rate: i64 = snap
                     .farms
                     .iter()
                     .filter(|f| f.owner == local_player)
@@ -3557,13 +3665,13 @@ impl BastionApp {
                     .sum();
                 hud.panel(ui, [1002.0, 7.0, 266.0, 76.0], BORDER_STRONG);
                 let inc_header = if farm_rate > 0 {
-                    format!("Доход · Фермы +{} / 12 с", farm_rate)
+                    format!("Доход · Фермы +{} / 12 с", format_gold(farm_rate))
                 } else {
                     "Доход:".to_string()
                 };
                 hud.text(ui, [1018.0, 12.0, 236.0, 22.0], &inc_header, 15.0, if farm_rate > 0 { ACCENT_GOLD } else { MUTED }, false);
                 draw_icon(ui.painter(), hud.rect([1018.0, 39.0, 28.0, 28.0]).center(), 24.0 * hud.scale, UiIcon::Coin, ACCENT_GOLD);
-                hud.text(ui, [1052.0, 36.0, 204.0, 34.0], &format!("+{} · через {} с", me.income, snap.income_timer.max(0.0).ceil() as u32), 20.0, ACCENT_GOLD, false);
+                hud.text(ui, [1052.0, 36.0, 204.0, 34.0], &format!("+{} · через {} с", format_gold(eff_inc), snap.income_timer.max(0.0).ceil() as u32), 20.0, ACCENT_GOLD, false);
 
                 // Right System Controls cluster (unified height & baseline inside top HUD)
                 let fps_val = self.fps_ewma.round() as i32;
@@ -3648,8 +3756,8 @@ impl BastionApp {
                 let hud = MenuLayout::strip(ui);
                 let owned = snap.towers.iter().filter(|tower| tower.owner == local_player).count();
                 let owned_farms = snap.farms.iter().filter(|f| f.owner == local_player).count();
-                let max_t_hud = if snap.mode == GameMode::Sandbox { 64 } else { MAX_TOWERS_PER_PLAYER };
-                let max_f_hud = if snap.mode == GameMode::Sandbox { 20 } else { MAX_FARMS_PER_PLAYER };
+                let max_t_hud = me.max_towers_limit(snap.mode);
+                let max_f_hud = me.max_farms_limit(snap.mode);
                 hud.panel(ui, [10.0, 6.0, 144.0, 162.0], BORDER_STRONG);
                 draw_icon(ui.painter(), hud.rect([42.0, 14.0, 80.0, 44.0]).center(), 38.0 * hud.scale, UiIcon::TowerEmblem, PALE);
                 hud.text(ui, [16.0, 62.0, 132.0, 30.0], &format!("{owned} / {max_t_hud}"), 24.0, PALE, true);
@@ -3664,7 +3772,7 @@ impl BastionApp {
                     "Дерево технологий".to_string()
                 };
                 if hud.button(ui, [170.0, 14.0, 224.0, 44.0], &res_lbl, Some(UiIcon::Tech), me.active_tech.is_some(), true)
-                    .on_hover_text(format!("Дерево технологий [B] · Освоено {}/30 · Тир {me_r_tier}/6", me.total_branch_levels())).clicked()
+                    .on_hover_text(format!("Дерево исследований [B] · Созвездие {}/{} · Ветви {}/30", me.unlocked_skill_count(), crate::skill_tree::NUM_SKILL_NODES, me.total_branch_levels())).clicked()
                 {
                     self.show_research = !self.show_research;
                 }
@@ -3688,15 +3796,15 @@ impl BastionApp {
                     let cost = ability.cost(wave);
                     let cooldown = me.ability_cd[ability.index()];
                     let title = if cooldown > 0.0 { format!("{:.0}с", cooldown.ceil()) } else { label.to_string() };
-                    let enabled = can_act && me.gold >= cost && cooldown <= 0.0;
+                    let enabled = can_act && me.gold >= cost as i64 && cooldown <= 0.0;
                     if hud.button(ui, [170.0 + index as f32 * 74.0, 92.0, 70.0, 32.0], &title, Some(icon), false, enabled)
-                        .on_hover_text(format!("{} [{}] · {} зол.\n{}", ability.display_name(), ability.hotkey(), cost, ability.short_desc())).clicked()
+                        .on_hover_text(format!("{} [{}] · {} зол.\n{}", ability.display_name(), ability.hotkey(), format_gold(cost as i64), ability.short_desc())).clicked()
                     {
                         pending_actions.push(PlayerAction::UseAbility(ability));
                     }
                 }
                 let invest = me.effective_econ_cost(econ_upgrade_cost(me.econ_level));
-                if hud.button(ui, [170.0, 130.0, 108.0, 30.0], &format!("Дох. {invest}"), None, false, can_act && me.gold >= invest)
+                if hud.button(ui, [170.0, 130.0, 108.0, 30.0], &format!("Дох. {}", format_gold(invest as i64)), None, false, can_act && me.gold >= invest as i64)
                     .on_hover_text("Инвестиция в доход [G]").clicked()
                 {
                     pending_actions.push(PlayerAction::UpgradeEconomy);
@@ -3708,8 +3816,8 @@ impl BastionApp {
                         GameMode::CoopVsAi => 15,
                         _ => 5,
                     };
-                if hud.button(ui, [282.0, 130.0, 108.0, 30.0], &format!("Рем. {repair}"), None, false,
-                    can_act && me.gold >= repair && me.repair_cd <= 0.0 && me.hp < hp_cap)
+                if hud.button(ui, [282.0, 130.0, 108.0, 30.0], &format!("Рем. {}", format_gold(repair as i64)), None, false,
+                    can_act && me.gold >= repair as i64 && me.repair_cd <= 0.0 && me.hp < hp_cap)
                     .on_hover_text("Ремонт и укрепление базы [H]").clicked()
                 {
                     pending_actions.push(PlayerAction::RepairBase);
@@ -3722,7 +3830,7 @@ impl BastionApp {
                     let name = if is_chaos_mode { "Случайная" } else { snap.theme.tower_name(kind) };
                     let raw_cost = if is_chaos_mode { TowerKind::chaos_roll_cost(owned, wave) } else { kind.dynamic_build_cost(owned, wave) };
                     let cost = if is_sandbox_free { 0 } else { me.effective_tower_cost(raw_cost) };
-                    let affordable = unlocked && owned < max_t_hud && me.gold >= cost;
+                    let affordable = unlocked && owned < max_t_hud && me.gold >= cost as i64;
                     let card = [x, 10.0, 90.0, 154.0];
                     hud.panel(ui, card, if selected { CYAN } else if unlocked { BORDER_STRONG } else { Color32::from_rgb(44, 62, 82) });
                     let response = ui.interact(hud.rect(card), ui.make_persistent_id(("build", kind)), egui::Sense::click_and_drag());
@@ -3738,9 +3846,19 @@ impl BastionApp {
                         });
                     });
                     draw_icon(ui.painter(), hud.rect([x + 10.0, 132.0, 20.0, 22.0]).center(), 15.5 * hud.scale, UiIcon::Coin, if affordable { ACCENT_GOLD } else { MUTED });
-                    hud.text(ui, [x + 28.0, 130.0, 56.0, 25.0], &cost.to_string(), 19.0, if affordable { ACCENT_GOLD } else { Color32::from_rgb(186, 174, 128) }, true);
-                    let state = if !unlocked { format!("Требуется уровень исследований {}", kind.required_research_tier()) } else if owned >= MAX_TOWERS_PER_PLAYER { "Достигнут лимит башен".to_string() } else { "Выберите карту или перетащите башню".to_string() };
-                    let response = response.on_hover_text(format!("{name} [{}] · {cost} зол.\n{state}", kind.hotkey()));
+                    hud.text(ui, [x + 28.0, 130.0, 56.0, 25.0], &format_gold(cost as i64), 19.0, if affordable { ACCENT_GOLD } else { Color32::from_rgb(186, 174, 128) }, true);
+                    let state = if !unlocked { format!("Требуется уровень исследований {}", kind.required_research_tier()) } else if owned >= max_t_hud { "Достигнут лимит башен".to_string() } else { "Выберите карту или перетащите башню".to_string() };
+                    let st1 = kind.stats(1);
+                    let (_, atk_sum) = kind.attack_type_summary(1, me.splash_radius_mult(), me.skill_summary().extra_tesla_bounces as usize);
+                    let tip_dmg = (st1.damage * me.effective_tower_damage_mult(kind)).round() as i64;
+                    let response = response.on_hover_text(format!(
+                        "{name} [{}] · {} зол.\nУрон: {} · Дальность: {:.1} · Сплеш: {}\n{state}",
+                        kind.hotkey(),
+                        format_gold(cost as i64),
+                        format_gold(tip_dmg),
+                        st1.range * me.effective_range_mult(),
+                        atk_sum,
+                    ));
                     if response.clicked() && can_act && !unlocked {
                         self.show_research = true;
                     } else if can_act && unlocked && owned < max_t_hud {
@@ -3765,7 +3883,7 @@ impl BastionApp {
                     let fx = 408.0 + 6.0 * 96.0;
                     let farm_selected = self.selected_farm_build || self.dragging_farm;
                     let farm_cost = if is_sandbox_free { 0 } else { me.effective_econ_cost(Farm::build_cost()) };
-                    let farm_affordable = owned_farms < max_f_hud && me.gold >= farm_cost;
+                    let farm_affordable = owned_farms < max_f_hud && me.gold >= farm_cost as i64;
                     let fcard = [fx, 10.0, 96.0, 154.0];
                     hud.panel(ui, fcard, if farm_selected { CYAN } else { ACCENT_GOLD });
                     let f_resp = ui.interact(hud.rect(fcard), ui.make_persistent_id("build_farm_card"), egui::Sense::click_and_drag());
@@ -3785,11 +3903,11 @@ impl BastionApp {
                         });
                     });
                     draw_icon(ui.painter(), hud.rect([fx + 12.0, 132.0, 20.0, 22.0]).center(), 15.5 * hud.scale, UiIcon::Coin, if farm_affordable { ACCENT_GOLD } else { MUTED });
-                    hud.text(ui, [fx + 30.0, 130.0, 58.0, 25.0], &farm_cost.to_string(), 19.0, if farm_affordable { ACCENT_GOLD } else { Color32::from_rgb(186, 174, 128) }, true);
+                    hud.text(ui, [fx + 30.0, 130.0, 58.0, 25.0], &format_gold(farm_cost as i64), 19.0, if farm_affordable { ACCENT_GOLD } else { Color32::from_rgb(186, 174, 128) }, true);
                     let f_tip = format!(
-                        "{} [7] · {} зол.\nБазовый доход: +{} зол. / 12 с\nУровни I–V: 200 / 500 / 750 / 1250 / 2000\nПостроено: {}/{} · Перетащите на поле",
+                        "{} [7] · {} зол.\nБазовый доход: +{} зол. / 12 с\nУровни I–V: 200 / 500 / 750 / 1 250 / 2 000\nПостроено: {}/{} · Перетащите на поле",
                         snap.theme.farm_name(),
-                        farm_cost,
+                        format_gold(farm_cost as i64),
                         Farm::base_income(1),
                         owned_farms,
                         max_f_hud
@@ -3875,7 +3993,7 @@ impl BastionApp {
                             hud.text(
                                 ui,
                                 [cx + 150.0, cy + 4.0, 110.0, 18.0],
-                                &format!("{} зол.", ally.gold),
+                                &format!("{} зол.", format_gold(ally.gold)),
                                 13.0,
                                 ACCENT_GOLD,
                                 false,
@@ -3906,7 +4024,7 @@ impl BastionApp {
                             hud.text(
                                 ui,
                                 [cx + 10.0, cy + 24.0, 280.0, 18.0],
-                                &format!("Казна: {} зол.", ally.gold),
+                                &format!("Казна: {} зол.", format_gold(ally.gold)),
                                 14.0,
                                 ACCENT_GOLD,
                                 false,
@@ -3973,7 +4091,7 @@ impl BastionApp {
                     let x = 1102.0 + index as f32 * 62.0;
                     let cost = if is_sb { 0 } else { kind.dynamic_send_cost(wave) };
                     let under_limit = is_sb || snap.can_send_within_limit(local_player, kind);
-                    let enabled = sending && can_act && under_limit && (is_sb || (me.gold >= cost && (target.is_some() || snap.mode == GameMode::TugOfWar)));
+                    let enabled = sending && can_act && under_limit && (is_sb || (me.gold >= cost as i64 && (target.is_some() || snap.mode == GameMode::TugOfWar)));
                     let card = [x, 49.0, 58.0, 108.0];
                     let response = ui.interact(hud.rect(card), ui.make_persistent_id(("send", kind)),
                         if enabled { egui::Sense::click() } else { egui::Sense::hover() });
@@ -4013,7 +4131,7 @@ impl BastionApp {
                         true,
                     );
                     if !is_sb {
-                        hud.text(ui, [x + 2.0, 127.0, 54.0, 25.0], &cost.to_string(), 19.5, if enabled { ACCENT_GOLD } else { MUTED }, true);
+                        hud.text(ui, [x + 2.0, 127.0, 54.0, 25.0], &format_gold(cost as i64), 19.5, if enabled { ACCENT_GOLD } else { MUTED }, true);
                     }
                     let limit_line = format!(
                         "\nЛимит: Босс {sent_boss}/{MAX_ACTIVE_SENT_BOSS} · Мини {sent_mini}/{MAX_ACTIVE_SENT_MINIBOSS} · Всего {sent_total}/{MAX_ACTIVE_SENT_TOTAL}"
@@ -4028,11 +4146,11 @@ impl BastionApp {
                         )
                     } else if snap.mode.allows_sending() {
                         format!(
-                            "{} [{}] · {} зол.\nHP {:.0} · Награда +{} · Прорыв +{}{limit_line}",
+                            "{} [{}] · {} зол.\nHP {} · Награда +{} · Прорыв +{}{limit_line}",
                             snap.theme.unit_name(kind),
                             kind.hotkey(),
-                            cost,
-                            kind.base_stats().max_hp,
+                            format_gold(cost as i64),
+                            format_compact_hp(kind.base_stats().max_hp),
                             kind.base_stats().kill_reward,
                             kind.breach_bounty(wave)
                         )
@@ -4240,7 +4358,7 @@ impl BastionApp {
                                 ui.painter().text(
                                     Pos2::new(br.right() - 14.0 * z_s, br.top() + 16.0 * z_s),
                                     Align2::RIGHT_CENTER,
-                                    format!("{:.0} / {:.0} HP", boss.hp.max(0.0).ceil(), boss.max_hp.ceil()),
+                                    format!("{} / {} HP", format_compact_hp(boss.hp), format_compact_hp(boss.max_hp)),
                                     font_bold(12.5 * z_s),
                                     ACCENT_GOLD,
                                 );
@@ -4303,9 +4421,9 @@ impl BastionApp {
                                                     .color(ACCENT_RED),
                                             );
                                         } else {
-                                            let prog = (me_sw.gold.max(0) as f32 / crate::model::SUPERWEAPON_UNLOCK_GOLD as f32).clamp(0.0, 1.0);
+                                            let prog = (me_sw.gold.max(0) as f64 / crate::model::SUPERWEAPON_UNLOCK_GOLD as f64).clamp(0.0, 1.0) as f32;
                                             ui.label(
-                                                RichText::new(format!("{} / 150 000 зол.", me_sw.gold))
+                                                RichText::new(format!("{} / {} зол.", format_gold(me_sw.gold), format_gold(crate::model::SUPERWEAPON_UNLOCK_GOLD)))
                                                     .size(10.4 * z_s)
                                                     .color(if sw_unlocked { ACCENT_GREEN } else { TEXT_SECONDARY }),
                                             );
@@ -4318,13 +4436,14 @@ impl BastionApp {
                                             );
                                         }
                                         ui.add_space(3.0 * z_s);
-                                        let ready = sw_unlocked && me_sw.superweapon_cd <= 0.0 && !is_paused;
+                                        let sw_cost = me_sw.superweapon_launch_cost();
+                                        let ready = sw_unlocked && me_sw.superweapon_cd <= 0.0 && me_sw.gold >= sw_cost && !is_paused;
                                         let btn_lbl = if me_sw.superweapon_cd > 0.0 {
                                             format!("Откат: {:.0} с", me_sw.superweapon_cd)
                                         } else if !sw_unlocked {
-                                            "Нужно 150 000 зол.".to_string()
+                                            format!("Нужно {} зол.", format_gold(crate::model::SUPERWEAPON_UNLOCK_GOLD))
                                         } else {
-                                            "Активировать (-100k)".to_string()
+                                            format!("Активировать (-{})", format_gold(sw_cost))
                                         };
                                         if tactical_button(
                                             ui,
@@ -4335,7 +4454,7 @@ impl BastionApp {
                                             Some(UiIcon::Bolt),
                                             None,
                                         )
-                                        .on_hover_text(format!("{}\nОткрывается при 150 000 золота на счету!\nСписывает 100 000 зол. и снижает доход на 60% на 35 с.", snap.theme.superweapon_desc()))
+                                        .on_hover_text(format!("{}\nОткрывается при {} золота на счету!\nСписывает {} зол. и снижает доход на 60% на 35 с.", snap.theme.superweapon_desc(), format_gold(crate::model::SUPERWEAPON_UNLOCK_GOLD), format_gold(sw_cost)))
                                         .clicked()
                                         {
                                             pending_actions.push(PlayerAction::LaunchSuperweapon {
@@ -4578,7 +4697,7 @@ impl BastionApp {
                             {
                                 let ui_s = (ctx.screen_rect().width() / 1600.0).clamp(0.88, 1.22);
                                 let panel_w = 306.0 * ui_s;
-                                let panel_h = 398.0 * ui_s;
+                                let panel_h = 428.0 * ui_s;
                                 let px = (canvas_rect.right() - panel_w - 16.0 * ui_s).max(canvas_rect.left() + 8.0);
                                 let py = (canvas_rect.center().y - panel_h * 0.5)
                                     .clamp(canvas_rect.top() + 10.0, (canvas_rect.bottom() - panel_h - 10.0).max(canvas_rect.top() + 10.0));
@@ -4724,8 +4843,30 @@ impl BastionApp {
                                                 ui,
                                                 UiIcon::Bolt,
                                                 "Урон",
-                                                format!("{}", cur_dmg),
-                                                next_dmg.filter(|&n| n != cur_dmg).map(|n| format!("{}", n)),
+                                                format_gold(cur_dmg as i64),
+                                                next_dmg.filter(|&n| n != cur_dmg).map(|n| format_gold(n as i64)),
+                                            );
+                                            let extra_chains = owner_p.skill_summary().extra_tesla_bounces as usize;
+                                            let (is_splash_atk, cur_atk) = t.kind.attack_type_summary(
+                                                t.level,
+                                                owner_p.splash_radius_mult(),
+                                                extra_chains,
+                                            );
+                                            let next_atk = next_s.and_then(|ns| {
+                                                if ns.splash_radius > 0.0 && (ns.splash_radius - cur_s.splash_radius).abs() > 0.04 {
+                                                    Some(format!("R {:.1}", ns.splash_radius * owner_p.splash_radius_mult()))
+                                                } else if ns.chain_targets > cur_s.chain_targets {
+                                                    Some(format!("{} ц.", ns.chain_targets as usize + extra_chains))
+                                                } else {
+                                                    None
+                                                }
+                                            });
+                                            row_stat(
+                                                ui,
+                                                if is_splash_atk { UiIcon::Bolt } else { UiIcon::Crosshair },
+                                                "Сплеш",
+                                                cur_atk,
+                                                next_atk,
                                             );
                                             row_stat(
                                                 ui,
@@ -4800,15 +4941,15 @@ impl BastionApp {
                                                             4 => TechBranch::Artillery,
                                                             _ => TechBranch::Robotics,
                                                         };
-                                                        self.research_tab = 0;
+                                                        self.research_tab = 1;
                                                         self.show_research = true;
                                                     }
                                                 } else if tactical_button(
                                                     ui,
-                                                    &format!("Улучшение   {} зол.", up_cost),
+                                                    &format!("Улучшение   {} зол.", format_gold(up_cost as i64)),
                                                     ACCENT_GREEN,
                                                     Vec2::new(full_w, 44.0 * ui_s),
-                                                    my_gold >= up_cost,
+                                                    my_gold >= up_cost as i64,
                                                     Some(UiIcon::ArrowUp),
                                                     Some("U"),
                                                 )
@@ -4837,10 +4978,10 @@ impl BastionApp {
 
                                             ui.add_space(9.0 * ui_s);
 
-                                            let refund = (t.invested_gold * owner_p.sell_refund_pct()) / 100;
+                                            let refund = ((t.invested_gold as i64) * (owner_p.sell_refund_pct() as i64)) / 100;
                                             if tactical_button(
                                                 ui,
-                                                &format!("Продать   +{} зол.", refund),
+                                                &format!("Продать   +{} зол.", format_gold(refund)),
                                                 ACCENT_RED,
                                                 Vec2::new(full_w, 38.0 * ui_s),
                                                 true,
@@ -4948,9 +5089,9 @@ impl BastionApp {
                                                 ui.label(RichText::new("Доход за сбор:").size(13.0 * ui_s).color(TEXT_SECONDARY));
                                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                                     if let Some(ni) = next_inc {
-                                                        ui.label(RichText::new(format!("→ +{}", ni)).size(13.5 * ui_s).strong().color(ACCENT_GREEN));
+                                                        ui.label(RichText::new(format!("→ +{}", format_gold(ni))).size(13.5 * ui_s).strong().color(ACCENT_GREEN));
                                                     }
-                                                    ui.label(RichText::new(format!("+{} зол.", cur_inc)).size(14.0 * ui_s).strong().color(ACCENT_GOLD));
+                                                    ui.label(RichText::new(format!("+{} зол.", format_gold(cur_inc))).size(14.0 * ui_s).strong().color(ACCENT_GOLD));
                                                 });
                                             });
                                             ui.add_space(4.0 * ui_s);
@@ -4964,7 +5105,7 @@ impl BastionApp {
                                             ui.horizontal(|ui| {
                                                 ui.label(RichText::new("Всего добыто:").size(13.0 * ui_s).color(TEXT_SECONDARY));
                                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                    ui.label(RichText::new(format!("{} зол.", f.total_generated)).size(13.5 * ui_s).strong().color(Color32::WHITE));
+                                                    ui.label(RichText::new(format!("{} зол.", format_gold(f.total_generated))).size(13.5 * ui_s).strong().color(Color32::WHITE));
                                                 });
                                             });
                                             if owner_p.econ_level > 0 {
@@ -4977,10 +5118,10 @@ impl BastionApp {
                                             if let Some(cost) = up_cost {
                                                 if tactical_button(
                                                     ui,
-                                                    &format!("Улучшить до {}   {} зол.", Farm::roman_level(f.level + 1), cost),
+                                                    &format!("Улучшить до {}   {} зол.", Farm::roman_level(f.level + 1), format_gold(cost as i64)),
                                                     ACCENT_GREEN,
                                                     Vec2::new(full_w, 44.0 * ui_s),
-                                                    my_gold >= cost,
+                                                    my_gold >= cost as i64,
                                                     Some(UiIcon::ArrowUp),
                                                     Some("U"),
                                                 )
@@ -4994,10 +5135,10 @@ impl BastionApp {
                                                 ui.painter().text(max_r.center(), Align2::CENTER_CENTER, "МАКСИМАЛЬНЫЙ УРОВЕНЬ (V/V)", FontId::proportional(13.0 * ui_s), ACCENT_GOLD);
                                             }
                                             ui.add_space(9.0 * ui_s);
-                                            let refund = (f.invested_gold * owner_p.sell_refund_pct()) / 100;
+                                            let refund = ((f.invested_gold as i64) * (owner_p.sell_refund_pct() as i64)) / 100;
                                             if tactical_button(
                                                 ui,
-                                                &format!("Продать   +{} зол.", refund),
+                                                &format!("Продать   +{} зол.", format_gold(refund)),
                                                 ACCENT_RED,
                                                 Vec2::new(full_w, 38.0 * ui_s),
                                                 true,
@@ -5321,6 +5462,10 @@ impl BastionApp {
                         font_bold(34.0 * ui_s),
                         header_accent,
                     );
+                    let timed_out = snap
+                        .time_limit
+                        .seconds()
+                        .is_some_and(|lim| snap.elapsed >= lim - 0.5);
                     let subtitle = if coop_won {
                         format!("Отбиты все {} волн ИИ!  •  {:.0}с", GameMode::COOP_MAX_WAVES, snap.elapsed)
                     } else if coop_defeat {
@@ -5328,6 +5473,13 @@ impl BastionApp {
                             "Команда не удержала рубеж  •  Волна {}/{}  •  {:.0}с",
                             snap.wave, GameMode::COOP_MAX_WAVES, snap.elapsed
                         )
+                    } else if timed_out && snap.mode == GameMode::TugOfWar {
+                        format!(
+                            "Время истекло — перевес по HP цитадели!  •  Победитель: {}  •  Волна {}",
+                            snap.players[winner.index()].name, snap.wave
+                        )
+                    } else if timed_out && snap.players.len() == 1 && !solo_defeat {
+                        format!("Вы продержались весь лимит времени!  •  Волна {}  •  {:.0}с", snap.wave, snap.elapsed)
                     } else if you_won {
                         format!("Вы успешно защитили свою базу!  •  Волна {}  •  {:.0}с", snap.wave, snap.elapsed)
                     } else if solo_defeat {
@@ -5811,6 +5963,11 @@ impl BastionApp {
                 selected_branch: &mut self.selected_tech_branch,
                 selected_tier: &mut self.selected_research_node,
                 tab_bonus: &mut self.research_tab_bonus,
+                selected_skill: &mut self.selected_skill_node,
+                tree_pan: &mut self.research_tree_pan,
+                tree_zoom: &mut self.research_tree_zoom,
+                search_query: &mut self.research_search,
+                quick_buy: &mut self.research_quick_buy,
             },
             pending_actions,
         );
@@ -6351,7 +6508,7 @@ impl BastionApp {
                     ui.painter().text(
                         Pos2::new(bal_r.left() + 46.0 * ui_s, bal_r.center().y),
                         Align2::LEFT_CENTER,
-                        format!("{} золота", prof.gold),
+                        format!("{} золота", format_gold(prof.gold)),
                         FontId::proportional(15.0 * ui_s),
                         ACCENT_GOLD,
                     );
@@ -6363,7 +6520,7 @@ impl BastionApp {
                     ui.painter().text(
                         Pos2::new(bal_r.left() + 248.0 * ui_s, bal_r.center().y),
                         Align2::LEFT_CENTER,
-                        format!("{} кристаллов", prof.crystals),
+                        format!("{} кристаллов", format_gold(prof.crystals)),
                         FontId::proportional(15.0 * ui_s),
                         ACCENT_CYAN,
                     );
@@ -6661,7 +6818,7 @@ impl BastionApp {
                         ui.painter().text(
                             Pos2::new(gr.left() + 62.0 * ui_s, gr.top() + 47.0 * ui_s),
                             Align2::LEFT_CENTER,
-                            format!("{gold}"),
+                            format_gold(gold),
                             FontId::proportional(24.0 * ui_s),
                             ACCENT_GOLD,
                         );
@@ -6679,7 +6836,7 @@ impl BastionApp {
                         ui.painter().text(
                             Pos2::new(cr.left() + 62.0 * ui_s, cr.top() + 47.0 * ui_s),
                             Align2::LEFT_CENTER,
-                            format!("{crystals}"),
+                            format_gold(crystals),
                             FontId::proportional(24.0 * ui_s),
                             ACCENT_CYAN,
                         );
@@ -7248,13 +7405,13 @@ impl BastionApp {
                                 }
                             }
                             3 => {
-                                draw_section_title(ui, "РАСШИРЕННОЕ ДРЕВО ИССЛЕДОВАНИЙ [B] (10 ВЕТОК · ТАЙМЕРЫ)", ACCENT_CYAN, 13.8 * ui_s);
+                                draw_section_title(ui, "СОЗВЕЗДИЕ ИССЛЕДОВАНИЙ (127 УЗЛОВ) И 10 ВЕТОК [B]", ACCENT_CYAN, 13.8 * ui_s);
                                 ui.add_space(6.0 * ui_s);
-                                let (top_box, _) = ui.allocate_exact_size(Vec2::new(scroll_w, 92.0 * ui_s), egui::Sense::hover());
+                                let (top_box, _) = ui.allocate_exact_size(Vec2::new(scroll_w, 108.0 * ui_s), egui::Sense::hover());
                                 draw_chamfer_panel(ui.painter(), top_box, 9.0 * ui_s, BG_INSET, ACCENT_CYAN, false);
                                 ui.allocate_ui_at_rect(top_box.shrink(11.0 * ui_s), |ui| {
-                                    ui.label(RichText::new("• 10 технологических веток по 3 уровня (Экономика, Оборона, Военное дело, Инженерия, Энергетика, Артиллерия, Разведка, Робототехника, Авиация, Спецтехнологии).").size(11.6 * ui_s).color(TEXT_PRIMARY));
-                                    ui.label(RichText::new("• Каждое исследование занимает реальное время (живой таймер на кнопке [B]), открывает башни [2]–[6], автономных дронов, авиаудары и ульты.").size(11.4 * ui_s).color(ACCENT_GREEN));
+                                    ui.label(RichText::new("• Созвездие (127 узлов): радиальная сеть в 6 секторах с малыми, значимыми узлами и Ключевыми камнями — мгновенные апгрейды за золото (зум колёсиком, перетаскивание мышью, поиск).").size(11.5 * ui_s).color(TEXT_PRIMARY));
+                                    ui.label(RichText::new("• 10 ветвей эпохи по 3 уровня + 6 тиров: открывают башни [2]–[6], автономных дронов, авиаудары и ульты (супероружие: 150K разбл. / 100K запуск).").size(11.4 * ui_s).color(ACCENT_GREEN));
                                 });
                                 ui.add_space(8.0 * ui_s);
                                 draw_section_title(ui, "КЛАССИЧЕСКИЕ ТИРЫ ОТКРЫТИЯ БАШЕН (1–6)", ACCENT_GOLD, 12.8 * ui_s);
@@ -7527,6 +7684,32 @@ fn base_hp(layout: &crate::menu_layout::MenuLayout, ui: &mut egui::Ui, bounds: [
     step != 0
 }
 
+fn time_limit_step(
+    layout: &crate::menu_layout::MenuLayout,
+    ui: &mut egui::Ui,
+    bounds: [f32; 4],
+    limit: &mut crate::model::MatchTimeLimit,
+) -> bool {
+    let step = layout.step(ui, bounds, limit.short_label(), true, true);
+    if step > 0 {
+        *limit = limit.next();
+    } else if step < 0 {
+        *limit = limit.prev();
+    }
+    let r = layout.rect(bounds);
+    if ui.rect_contains_pointer(r) {
+        egui::show_tooltip_text(
+            ui.ctx(),
+            ui.make_persistent_id(("time_limit_tip", bounds[0] as i32, bounds[1] as i32)),
+            format!(
+                "Ограничение времени матча: {}\n• Без лимита: бой идёт до падения цитадели (встречный штурм всё равно ускоряется и режет лечение на 8–16 мин).\n• 10 / 15 / 20 мин: по таймеру побеждает сторона с большим % HP цитадели.",
+                limit.label()
+            ),
+        );
+    }
+    step != 0
+}
+
 fn mode_name(mode: GameMode) -> &'static str {
     match mode {
         GameMode::PvpSend => "Отправка волн",
@@ -7616,19 +7799,8 @@ fn ui_vector_icon(ui: &mut egui::Ui, size: f32, kind: UiIcon, color: Color32) {
     draw_icon(ui.painter(), r.center(), size, kind, color);
 }
 
-fn format_gold(v: i32) -> String {
-    let abs = v.abs().to_string();
-    let mut out = String::with_capacity(abs.len() + 4);
-    for (idx, ch) in abs.chars().rev().enumerate() {
-        if idx > 0 && idx % 3 == 0 {
-            out.push(' ');
-        }
-        out.push(ch);
-    }
-    if v < 0 {
-        out.push('-');
-    }
-    out.chars().rev().collect()
+fn format_gold(v: i64) -> String {
+    format_gold_i64(v)
 }
 
 fn configure_fonts(ctx: &egui::Context) {

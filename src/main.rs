@@ -10,6 +10,7 @@ mod net;
 mod profile;
 mod render;
 mod sim;
+mod skill_tree;
 mod theme;
 mod ui_kit;
 mod ui_research;

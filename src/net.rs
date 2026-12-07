@@ -91,6 +91,8 @@ pub struct LobbyStateView {
     pub biome: BiomeKind,
     pub starting_gold: i32,
     pub starting_hp: i32,
+    #[serde(default)]
+    pub time_limit: crate::model::MatchTimeLimit,
     pub in_match: bool,
     pub chat: Vec<String>,
 }

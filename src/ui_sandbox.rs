@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, RichText, Stroke, Vec2};
 
 use crate::model::{
-    BiomeKind, BotDifficulty, PlayerAction, PlayerId, SandboxCmd, SandboxScenario, SandboxTileProp,
-    SimSnapshot, UnitKind,
+    format_compact_f64, format_compact_i64, BiomeKind, BotDifficulty, PlayerAction, PlayerId,
+    SandboxCmd, SandboxScenario, SandboxTileProp, SimSnapshot, UnitKind,
 };
 use crate::theme::VisualTheme;
 use crate::ui_kit::{
@@ -515,10 +515,10 @@ pub fn show_sandbox_workbench(
                             draw_chamfer_panel(ui.painter(), card_r, 8.0 * ui_s, BG_PANEL, BORDER_STRONG, false);
                             ui.allocate_ui_at_rect(card_r.shrink(8.0 * ui_s), |ui| {
                                 ui.label(RichText::new("ТЕЛЕМЕТРИЯ БОЯ").size(12.2 * ui_s).strong().color(ACCENT_CYAN));
-                                ui.label(RichText::new(format!("Суммарный DPS башен: {:.0} ур/с", total_dps)).size(12.2 * ui_s).color(ACCENT_GOLD));
-                                ui.label(RichText::new(format!("Нанесено урона: {} · Убийств: {}", p1.total_damage_dealt, p1.enemies_killed)).size(11.8 * ui_s).color(TEXT_PRIMARY));
+                                ui.label(RichText::new(format!("Суммарный DPS башен: {} ур/с", format_compact_f64(total_dps as f64, 1_000.0))).size(12.2 * ui_s).color(ACCENT_GOLD));
+                                ui.label(RichText::new(format!("Нанесено урона: {} · Убийств: {}", format_compact_i64(p1.total_damage_dealt), format_compact_i64(p1.enemies_killed as i64))).size(11.8 * ui_s).color(TEXT_PRIMARY));
                                 ui.label(RichText::new(format!("Башен: {} · Ферм: {} · Врагов: {}", snap.towers.len(), snap.farms.len(), snap.units.len())).size(11.5 * ui_s).color(TEXT_SECONDARY));
-                                ui.label(RichText::new(format!("Освоено техн.: {}/30 ветв. · Волна {}", p1.total_branch_levels(), snap.wave)).size(11.5 * ui_s).color(TEXT_SECONDARY));
+                                ui.label(RichText::new(format!("Созвездие: {}/127 · Ветви: {}/30 · Волна {}", p1.unlocked_skill_count(), p1.total_branch_levels(), snap.wave)).size(11.5 * ui_s).color(TEXT_SECONDARY));
                             });
 
                             if let Some(tid) = selected_tower_id {
