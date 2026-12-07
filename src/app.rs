@@ -1806,6 +1806,47 @@ impl eframe::App for BastionApp {
                             self.target_opponent = Some(PlayerId::P2);
                         }
                     }
+                    "tug_zoom_left" => {
+                        if let Some(MatchDriver::Solo { sim, .. }) = &mut self.match_driver {
+                            sim.players[0].gold = 2_400;
+                            sim.players[2].gold = 2_400;
+                            for &(bx, by, k) in &[
+                                (4.6, 3.6, TowerKind::Rapid),
+                                (6.6, 5.2, TowerKind::Slow),
+                                (8.6, 5.4, TowerKind::Splash),
+                            ] {
+                                let _ = sim.apply_action(PlayerId::P1, PlayerAction::BuildTower { x: bx, y: by, kind: k });
+                            }
+                            let _ = sim.apply_action(PlayerId::P1, PlayerAction::SendUnit { kind: UnitKind::Tank, target: Some(PlayerId::P2), lane: 0 });
+                            let _ = sim.apply_action(PlayerId::P2, PlayerAction::SendUnit { kind: UnitKind::Soldier, target: Some(PlayerId::P1), lane: 0 });
+                            for _ in 0..180 {
+                                sim.step(1.0 / 60.0);
+                            }
+                            self.camera_zoom = 1.65;
+                            self.camera_pan = Vec2::new(-280.0, 20.0);
+                        }
+                    }
+                    "tri_280_tower" => {
+                        if let Some(MatchDriver::Solo { sim, .. }) = &mut self.match_driver {
+                            sim.players[0].gold = 2_400;
+                            let mut spots = crate::map::bot_candidate_spots_with_players(
+                                sim.config.mode,
+                                sim.config.layout,
+                                sim.players.len(),
+                                PlayerId::P1,
+                            );
+                            spots.sort_by(|a, b| (a.0 + a.1).total_cmp(&(b.0 + b.1)));
+                            for (i, &(bx, by)) in spots.iter().take(3).enumerate() {
+                                let k = TowerKind::ALL[i % 2];
+                                let _ = sim.apply_action(PlayerId::P1, PlayerAction::BuildTower { x: bx, y: by, kind: k });
+                            }
+                            if let Some(t) = sim.towers.iter().find(|t| t.owner == PlayerId::P1) {
+                                self.selected_tower_id = Some(t.id);
+                            }
+                            self.camera_zoom = 2.80;
+                            self.camera_pan = Vec2::new(0.0, 260.0);
+                        }
+                    }
                     "network" => {
                         self.show_network_modal = true;
                     }
@@ -4375,9 +4416,17 @@ impl BastionApp {
                     } else if let Some(tid) = canvas_out.clicked_tower_id {
                         self.selected_tower_id = Some(tid);
                         self.selected_farm_id = None;
+                        self.selected_build = None;
+                        self.dragging_build = None;
+                        self.selected_farm_build = false;
+                        self.dragging_farm = false;
                     } else if let Some(fid) = canvas_out.clicked_farm_id {
                         self.selected_farm_id = Some(fid);
                         self.selected_tower_id = None;
+                        self.selected_build = None;
+                        self.dragging_build = None;
+                        self.selected_farm_build = false;
+                        self.dragging_farm = false;
                     } else if let Some((owner, wx, wy)) = canvas_out.clicked_world {
                         if snap.mode == GameMode::Sandbox && self.sandbox_ui.tool != SandboxTool::Normal {
                             match self.sandbox_ui.tool {
@@ -4438,6 +4487,9 @@ impl BastionApp {
                     if snap.winner.is_none()
                         && self.dragging_build.is_none()
                         && !self.show_research
+                        && !self.show_help
+                        && !self.show_settings
+                        && self.inspect_opponent.is_none()
                         && !is_paused
                     {
                         if let Some(sel_id) = self.selected_tower_id {
