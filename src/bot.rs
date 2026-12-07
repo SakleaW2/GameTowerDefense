@@ -189,8 +189,7 @@ impl BotController {
                 .collect();
             if !branch_cands.is_empty() {
                 let pick = branch_cands[self.rng.gen_range(0..branch_cands.len())];
-                let lv = me.branch_level(pick);
-                if let Some(bcost) = pick.cost_for_level(lv, sim.config.mode) {
+                if let Some(bcost) = me.effective_branch_cost(pick, sim.config.mode) {
                     if gold >= (bcost + 50) as i64 && self.rng.gen_bool(0.55) {
                         let _ = sim.apply_action(self.player, PlayerAction::StartTechBranch(pick));
                         return;

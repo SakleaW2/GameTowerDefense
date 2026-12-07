@@ -335,6 +335,7 @@ impl BiomeKind {
 
 /// Cosmetic collection tier exclusively for Epoch 2077 (SciFi).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[allow(dead_code)]
 pub enum SkinCollection {
     #[default]
     Standard,
@@ -342,7 +343,7 @@ pub enum SkinCollection {
     Gold,
 }
 
-/// Purely cosmetic skin selection for Epoch 2077 (SciFi).
+/// Purely cosmetic skin selection across ALL epochs (1500 Fantasy, 2026 Military, 2077 Sci-Fi).
 /// Strictly zero combat, defense, or economic bonuses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum SkinId {
@@ -364,6 +365,7 @@ impl SkinId {
         SkinId::GoldSolaris,
     ];
 
+    #[allow(dead_code)]
     pub fn collection(self) -> SkinCollection {
         match self {
             SkinId::Standard2077 => SkinCollection::Standard,
@@ -374,29 +376,31 @@ impl SkinId {
 
     pub fn display_name(self) -> &'static str {
         match self {
-            SkinId::Standard2077 => "Стандарт 2077",
-            SkinId::SilverChrome => "Серебряный легион",
-            SkinId::SilverValkyrie => "Платиновый призрак",
-            SkinId::GoldImperial => "Золотой суверен",
-            SkinId::GoldSolaris => "Имперский аурум",
+            SkinId::Standard2077 => "Стандарт эпохи",
+            SkinId::SilverChrome => "Арктический титан",
+            SkinId::SilverValkyrie => "Неон Валькирия",
+            SkinId::GoldImperial => "Имперское золото 24K",
+            SkinId::GoldSolaris => "Адский рубин",
         }
     }
 
     pub fn collection_label(self) -> &'static str {
-        match self.collection() {
-            SkinCollection::Standard => "БАЗОВЫЙ КОМПЛЕКТ",
-            SkinCollection::Silver => "СЕРЕБРЯНАЯ КОЛЛЕКЦИЯ",
-            SkinCollection::Gold => "ЗОЛОТАЯ КОЛЛЕКЦИЯ",
+        match self {
+            SkinId::Standard2077 => "БАЗОВЫЙ СТАНДАРТ",
+            SkinId::SilverChrome => "ЛЕДЯНОЙ ХРОМ · ВСЕ ЭПОХИ",
+            SkinId::SilverValkyrie => "АМЕТИСТ НЕОН · ВСЕ ЭПОХИ",
+            SkinId::GoldImperial => "ЗОЛОТОЙ АУРУМ · ВСЕ ЭПОХИ",
+            SkinId::GoldSolaris => "БАГРОВЫЙ РУБИН · ВСЕ ЭПОХИ",
         }
     }
 
     pub fn short_desc(self) -> &'static str {
         match self {
-            SkinId::Standard2077 => "Штатная сине-стальная окраска турелей, ферм и Цитадели эпохи 2077.",
-            SkinId::SilverChrome => "Холодный полированный хром и серебристые энергетические обводы корпусов.",
-            SkinId::SilverValkyrie => "Перламутровое зеркальное серебро с ледяным сиянием орбитального реактора.",
-            SkinId::GoldImperial => "Позолоченная парадная броня 24K с янтарными трассерами и солнечной короной.",
-            SkinId::GoldSolaris => "Тёмный сплав с имперским золотом, сияющей аурой Цитадели и яркими бликами.",
+            SkinId::Standard2077 => "Классическая расцветка башен, ферм, трассеров и Цитадели для 1500 / 2026 / 2077.",
+            SkinId::SilverChrome => "Холодная сталь цвета арктического льда, морозная аура и ледяные трассеры во всех эпохах.",
+            SkinId::SilverValkyrie => "Глубокий неоново-фиолетовый сплав, двойные кольца энергии и аметистовые залпы.",
+            SkinId::GoldImperial => "Насыщенное имперское золото 24K с солнечной аурой и золотыми снарядами.",
+            SkinId::GoldSolaris => "Раскалённый багрово-рубиновый металл, огненная корона и алые трассеры во всех эпохах.",
         }
     }
 
@@ -654,6 +658,7 @@ impl TechBranch {
     }
 
     /// Logical DAG column (0..4) and row (0..3) in the visual tech tree.
+    #[allow(dead_code)]
     pub const fn grid_pos(self) -> (u8, u8) {
         match self {
             TechBranch::Economy => (0, 0),
@@ -776,7 +781,7 @@ impl TechBranch {
             TechBranch::Energy => Some("Ур.1: башня [3] · Ур.2: башня [4] и Ур.3"),
             TechBranch::Artillery => Some("Ур.1: башня [5] + апгрейд Ур.4"),
             TechBranch::Robotics => Some("Ур.1: башня [6] + макс. Ур.5"),
-            TechBranch::Special => Some("Ур.1: открывает Супероружие (150K)"),
+            TechBranch::Special => Some("Ур.1: открывает Супероружие (300K)"),
             _ => None,
         }
     }
@@ -888,19 +893,19 @@ impl TechBranch {
             return None;
         }
         let base = match self {
-            TechBranch::Economy => [80, 150, 250][cur_level as usize],
-            TechBranch::Defense => [85, 155, 265][cur_level as usize],
-            TechBranch::Military => [90, 165, 280][cur_level as usize],
-            TechBranch::Engineering => [100, 180, 300][cur_level as usize],
-            TechBranch::Energy => [125, 215, 335][cur_level as usize],
-            TechBranch::Artillery => [140, 235, 360][cur_level as usize],
-            TechBranch::Recon => [115, 200, 315][cur_level as usize],
-            TechBranch::Robotics => [175, 285, 430][cur_level as usize],
-            TechBranch::Aviation => [195, 310, 460][cur_level as usize],
-            TechBranch::Special => [260, 425, 650][cur_level as usize],
+            TechBranch::Economy => [140, 360, 820][cur_level as usize],
+            TechBranch::Defense => [150, 380, 860][cur_level as usize],
+            TechBranch::Military => [160, 400, 900][cur_level as usize],
+            TechBranch::Engineering => [220, 520, 1150][cur_level as usize],
+            TechBranch::Energy => [260, 620, 1350][cur_level as usize],
+            TechBranch::Artillery => [300, 700, 1500][cur_level as usize],
+            TechBranch::Recon => [240, 560, 1250][cur_level as usize],
+            TechBranch::Robotics => [420, 960, 2100][cur_level as usize],
+            TechBranch::Aviation => [480, 1100, 2400][cur_level as usize],
+            TechBranch::Special => [750, 1750, 3900][cur_level as usize],
         };
         if mode == GameMode::ChaosRandom {
-            Some((((base as f32 * 0.82) / 5.0).round() as i32 * 5).max(40))
+            Some((((base as f32 * 0.82) / 5.0).round() as i32 * 5).max(60))
         } else {
             Some(base)
         }
@@ -911,14 +916,14 @@ impl TechBranch {
             return None;
         }
         let dur = match self {
-            TechBranch::Economy | TechBranch::Defense | TechBranch::Military => {
-                [4.0, 6.0, 8.0][cur_level as usize]
-            }
-            TechBranch::Engineering | TechBranch::Recon => [5.0, 7.0, 9.0][cur_level as usize],
-            TechBranch::Energy | TechBranch::Artillery => [5.0, 7.0, 10.0][cur_level as usize],
-            TechBranch::Robotics => [6.0, 8.0, 11.0][cur_level as usize],
-            TechBranch::Aviation => [6.0, 9.0, 12.0][cur_level as usize],
-            TechBranch::Special => [8.0, 11.0, 14.0][cur_level as usize],
+            TechBranch::Economy | TechBranch::Defense => [15.0, 28.0, 46.0][cur_level as usize],
+            TechBranch::Military => [16.0, 30.0, 48.0][cur_level as usize],
+            TechBranch::Engineering | TechBranch::Recon => [22.0, 38.0, 62.0][cur_level as usize],
+            TechBranch::Energy => [24.0, 42.0, 68.0][cur_level as usize],
+            TechBranch::Artillery => [25.0, 44.0, 72.0][cur_level as usize],
+            TechBranch::Robotics => [32.0, 56.0, 90.0][cur_level as usize],
+            TechBranch::Aviation => [34.0, 60.0, 96.0][cur_level as usize],
+            TechBranch::Special => [48.0, 78.0, 125.0][cur_level as usize],
         };
         Some(dur)
     }
@@ -930,8 +935,11 @@ pub const SUPERWEAPON_COOLDOWN: f32 = 90.0;
 pub const SUPERWEAPON_WINDUP_SEC: f32 = 4.0;
 pub const SUPERWEAPON_PENALTY_SEC: f32 = 35.0;
 
+#[allow(dead_code)]
 pub const MAX_ACTIVE_SENT_BOSS: usize = 1;
+#[allow(dead_code)]
 pub const MAX_ACTIVE_SENT_MINIBOSS: usize = 5;
+#[allow(dead_code)]
 pub const MAX_ACTIVE_SENT_TOTAL: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1655,20 +1663,21 @@ impl UnitKind {
 
     pub fn send_cost(self) -> i32 {
         match self {
-            UnitKind::Scout => 25,
-            UnitKind::Soldier => 45,
-            UnitKind::Swarm => 65,
-            UnitKind::Runner => 85,
-            UnitKind::Tank => 95,
-            UnitKind::Healer => 115,
-            UnitKind::Specter => 145,
-            UnitKind::Boss => 210,
-            UnitKind::Overlord => 540,
+            UnitKind::Scout => 40,
+            UnitKind::Soldier => 80,
+            UnitKind::Swarm => 145,
+            UnitKind::Runner => 220,
+            UnitKind::Tank => 300,
+            UnitKind::Healer => 480,
+            UnitKind::Specter => 800,
+            UnitKind::Boss => 2_000,
+            UnitKind::Overlord => 8_500,
         }
     }
 
     pub fn dynamic_send_cost(self, wave: u32) -> i32 {
-        let mult = 1.0 + ((wave.saturating_sub(1) as f32) * 0.02).min(1.20);
+        let w = wave.max(1);
+        let mult = 1.0 + ((w - 1) as f32) * 0.055 + ((w / 5) as f32) * 0.14;
         let raw = (self.send_cost() as f32) * mult;
         (((raw / 5.0).round() as i32) * 5).max(self.send_cost())
     }
@@ -1841,14 +1850,14 @@ impl Farm {
         }
     }
 
-    /// Base harvest gold every `FARM_INCOME_INTERVAL` seconds (Lv I = +100).
+    /// Base harvest gold every `FARM_INCOME_INTERVAL` seconds (Lv I = +75, scaled smoothly).
     pub fn base_income(level: u8) -> i32 {
         match level.clamp(1, Self::MAX_LEVEL) {
-            1 => 100,
-            2 => 320,
-            3 => 680,
-            4 => 1320,
-            _ => 2400,
+            1 => 75,
+            2 => 195,
+            3 => 390,
+            4 => 720,
+            _ => 1250,
         }
     }
 
@@ -2157,13 +2166,29 @@ impl PlayerState {
         if id == 0 {
             return None;
         }
-        let base = node.cost;
-        let scaled = if mode == GameMode::ChaosRandom {
-            (((base as f32 * 0.82) / 5.0).round() as i32 * 5).max(30)
-        } else {
-            base
-        };
-        Some(scaled as i64)
+        let base = node.cost as f64;
+        let mode_mult = if mode == GameMode::ChaosRandom { 0.82 } else { 1.0 };
+        let unlocked = self.unlocked_skill_count().saturating_sub(1) as f64;
+        let inc_mult = 1.0 + unlocked * 0.085 + unlocked * unlocked * 0.002;
+        let scaled = (((base * mode_mult * inc_mult) / 5.0).round() as i64 * 5).max(30);
+        Some(scaled)
+    }
+
+    /// Incrementally scaled cost for starting the next level of an Epoch Tech Branch.
+    pub fn effective_branch_cost(&self, branch: TechBranch, mode: GameMode) -> Option<i32> {
+        let base = branch.cost_for_level(self.branch_level(branch), mode)?;
+        let prev = self.total_branch_levels() as f64;
+        let inc_mult = 1.0 + prev * 0.14 + prev * prev * 0.004;
+        let raw = (base as f64) * inc_mult;
+        Some((((raw / 10.0).round() as i32) * 10).max(base))
+    }
+
+    /// Incrementally scaled effective duration (seconds) for starting an Epoch Tech Branch.
+    pub fn effective_branch_duration(&self, branch: TechBranch) -> Option<f32> {
+        let base_dur = branch.duration_for_level(self.branch_level(branch))?;
+        let prev = self.total_branch_levels() as f32;
+        let inc_mult = 1.0 + prev * 0.09;
+        Some((base_dur * inc_mult) / self.research_speed_mult().max(0.25))
     }
 
     pub fn max_towers_limit(&self, mode: GameMode) -> usize {
@@ -2854,18 +2879,9 @@ impl SimSnapshot {
         (total + p[0] as usize, mini + p[1] as usize, boss + p[2] as usize)
     }
 
-    /// Checks whether `player` can queue `kind` without exceeding simultaneous active send limits.
-    pub fn can_send_within_limit(&self, player: PlayerId, kind: UnitKind) -> bool {
-        let (total, mini, boss) = self.active_sent_counts(player);
-        if total + kind.spawn_count() > MAX_ACTIVE_SENT_TOTAL {
-            return false;
-        }
-        if kind == UnitKind::Boss && mini >= MAX_ACTIVE_SENT_MINIBOSS {
-            return false;
-        }
-        if kind == UnitKind::Overlord && boss >= MAX_ACTIVE_SENT_BOSS {
-            return false;
-        }
+    /// Spawn limits removed — players are free to send any unit stack their economy affords.
+    #[allow(dead_code)]
+    pub fn can_send_within_limit(&self, _player: PlayerId, _kind: UnitKind) -> bool {
         true
     }
 }

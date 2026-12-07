@@ -13,8 +13,7 @@ use crate::model::{
     Farm, FloatingKind, FloatingText, GameMode, MapLayout, MatchConfig, PlayerAction, PlayerId,
     PlayerState, Projectile, SandboxCmd, SandboxObstacle, SandboxState, SandboxTileProp,
     SimSnapshot, SkinId, SupplyDrop, TargetPriority, TechBranch, Tower, TowerKind, UnitKind,
-    VisualEffect, ECON_UPGRADE_GAIN, FARM_INCOME_INTERVAL, MAX_ACTIVE_SENT_BOSS,
-    MAX_ACTIVE_SENT_MINIBOSS, MAX_ACTIVE_SENT_TOTAL, MAX_PLAYERS,
+    VisualEffect, ECON_UPGRADE_GAIN, FARM_INCOME_INTERVAL, MAX_PLAYERS,
     MAX_TOWERS_PER_PLAYER, RESEARCH_TREE, SUPERWEAPON_COOLDOWN, SUPERWEAPON_PENALTY_SEC,
     SUPERWEAPON_WINDUP_SEC,
 };
@@ -264,6 +263,7 @@ impl GameSim {
     }
 
     /// Returns `(total_sent, miniboss_sent, boss_sent)` currently alive on battlefield or queued in spawns.
+    #[allow(dead_code)]
     pub fn active_sent_counts(&self, actor: PlayerId) -> (usize, usize, usize) {
         let mut total = 0usize;
         let mut mini = 0usize;
@@ -291,18 +291,9 @@ impl GameSim {
         (total, mini, boss)
     }
 
-    /// Checks whether `actor` can queue `kind` within simultaneous sent-unit caps (1 Boss, 5 Mini-Bosses, 10 Total).
-    pub fn can_send_unit_limit(&self, actor: PlayerId, kind: UnitKind) -> bool {
-        let (total, mini, boss) = self.active_sent_counts(actor);
-        if total + kind.spawn_count() > MAX_ACTIVE_SENT_TOTAL {
-            return false;
-        }
-        if kind == UnitKind::Boss && mini >= MAX_ACTIVE_SENT_MINIBOSS {
-            return false;
-        }
-        if kind == UnitKind::Overlord && boss >= MAX_ACTIVE_SENT_BOSS {
-            return false;
-        }
+    /// Hard sent-unit limits removed — players are free to send any mix their economy supports.
+    #[allow(dead_code)]
+    pub fn can_send_unit_limit(&self, _actor: PlayerId, _kind: UnitKind) -> bool {
         true
     }
 
@@ -1573,18 +1564,6 @@ impl GameSim {
                 .ok_or("Нет активных соперников")?
         };
 
-        let (cur_total, cur_mini, cur_boss) = self.active_sent_counts(actor);
-        let add_n = kind.spawn_count();
-        if kind == UnitKind::Overlord && cur_boss >= MAX_ACTIVE_SENT_BOSS {
-            return Err("Лимит боссов: макс. 1 Босс одновременно на карте!");
-        }
-        if kind == UnitKind::Boss && cur_mini >= MAX_ACTIVE_SENT_MINIBOSS {
-            return Err("Лимит мини-боссов: макс. 5 одновременно на карте!");
-        }
-        if cur_total + add_n > MAX_ACTIVE_SENT_TOTAL {
-            return Err("Лимит отправки: макс. 10 врагов одновременно на карте!");
-        }
-
         let w = self.wave.max(1);
         let cost = kind.dynamic_send_cost(w);
         if self.players[actor.index()].gold < cost as i64 {
@@ -2197,16 +2176,17 @@ impl GameSim {
         let cost = if sb_free {
             0
         } else {
-            branch
-                .cost_for_level(cur_lv, self.config.mode)
+            p.effective_branch_cost(branch, self.config.mode)
                 .ok_or("Исследование недоступно")?
         };
         let dur = if sb_free {
             0.0
         } else {
-            branch
+            let prev = p.total_branch_levels() as f32;
+            let base = branch
                 .duration_for_level(cur_lv)
-                .ok_or("Исследование недоступно")?
+                .ok_or("Исследование недоступно")?;
+            base * (1.0 + prev * 0.09)
         };
         if p.gold < cost as i64 {
             return Err("Недостаточно золота для исследования");
@@ -4943,7 +4923,7 @@ mod tests {
         assert_eq!(Farm::upgrade_cost(3), Some(1250));
         assert_eq!(Farm::upgrade_cost(4), Some(2000));
         assert_eq!(Farm::upgrade_cost(5), None);
-        assert_eq!(Farm::base_income(1), 100);
+        assert_eq!(Farm::base_income(1), 75);
 
         // Build Farm at valid non-road spot (3.5, 3.5)
         let g0 = sim.players[0].gold;
@@ -4960,15 +4940,15 @@ mod tests {
             .apply_action(PlayerId::P1, PlayerAction::BuildFarm { x: 3.7, y: 3.5 })
             .is_err());
 
-        // Step 12s -> Lv I Farm harvests exactly +100 gold!
+        // Step 12s -> Lv I Farm harvests exactly +75 gold!
         sim.income_timer = 99.0; // isolate Farm payout cleanly from Citadel passive tick
         sim.wave_timer = 99.0;
         let g_before_harvest = sim.players[0].gold;
         for _ in 0..(12 * 60 + 2) {
             sim.step(1.0 / 60.0);
         }
-        assert_eq!(sim.players[0].gold, g_before_harvest + 100);
-        assert_eq!(sim.farms[0].total_generated, 100);
+        assert_eq!(sim.players[0].gold, g_before_harvest + 75);
+        assert_eq!(sim.farms[0].total_generated, 75);
 
         // Upgrade Lv I -> II -> III -> IV -> V with exact spec costs
         for (expected_lv, expected_cost) in [(2, 500), (3, 750), (4, 1250), (5, 2000)] {
@@ -5206,7 +5186,11 @@ mod tests {
     #[test]
     fn test_ten_branch_tech_tree_timers_prereqs_and_effects() {
         let mut sim = GameSim::new(mk_cfg(GameMode::PvpSend));
-        sim.players[0].gold = 8000;
+        sim.players[0].gold = 500_000;
+        for p in &mut sim.players {
+            p.hp = 50_000;
+            p.max_hp = 50_000;
+        }
 
         // 1. Prerequisite guards: cannot start Robotics or Special or Engineering before prereqs
         assert!(sim
@@ -5230,9 +5214,9 @@ mod tests {
                 .is_err());
             let mut guard = 0;
             while sim.players[0].active_tech.is_some() {
-                sim.step(0.25);
+                sim.step(1.0);
                 guard += 1;
-                assert!(guard < 200, "tech timer must finish");
+                assert!(guard < 300, "tech timer must finish");
             }
         };
 
@@ -5292,6 +5276,7 @@ mod tests {
         assert!(sim.players[0].branch_level(TechBranch::Special) >= 1);
 
         // 4. Verify live Robotics Drone & Aviation Airstrike deal actual damage to incoming enemies
+        sim.players[1].gold = 50_000;
         sim.apply_action(
             PlayerId::P2,
             PlayerAction::SendUnit {
@@ -5515,33 +5500,28 @@ mod tests {
     }
 
     #[test]
-    fn test_send_unit_limits_1_boss_5_miniboss_10_total() {
+    fn test_unlimited_sending_and_incremental_research() {
         let mut sim = GameSim::new(mk_cfg(GameMode::PvpSend));
-        sim.players[0].gold = 100_000;
+        sim.players[0].gold = 500_000;
 
-        // 1 Boss (Overlord) allowed; 2nd Overlord blocked immediately
-        sim.apply_action(
-            PlayerId::P1,
-            PlayerAction::SendUnit {
-                kind: UnitKind::Overlord,
-                target: Some(PlayerId::P2),
-                lane: 0,
-            },
-        )
-        .unwrap();
-        assert!(sim
-            .apply_action(
+        // Heavy units require serious economy (Overlord 8500+ vs Scout 40)
+        assert!(UnitKind::Overlord.dynamic_send_cost(1) >= 8_500);
+        assert!(UnitKind::Boss.dynamic_send_cost(1) >= 2_000);
+        assert!(UnitKind::Overlord.dynamic_send_cost(20) > UnitKind::Overlord.dynamic_send_cost(1) * 2);
+
+        // Zero hard caps on active sent units: 3 Overlords + 7 Bosses + 10 Scouts (20 total) allowed!
+        for _ in 0..3 {
+            sim.apply_action(
                 PlayerId::P1,
                 PlayerAction::SendUnit {
                     kind: UnitKind::Overlord,
                     target: Some(PlayerId::P2),
                     lane: 0,
-                }
+                },
             )
-            .is_err());
-
-        // 5 Mini-Bosses (UnitKind::Boss) allowed; 6th blocked (even while total < 10)
-        for _ in 0..5 {
+            .unwrap();
+        }
+        for _ in 0..7 {
             sim.apply_action(
                 PlayerId::P1,
                 PlayerAction::SendUnit {
@@ -5552,19 +5532,7 @@ mod tests {
             )
             .unwrap();
         }
-        assert!(sim
-            .apply_action(
-                PlayerId::P1,
-                PlayerAction::SendUnit {
-                    kind: UnitKind::Boss,
-                    target: Some(PlayerId::P2),
-                    lane: 0,
-                }
-            )
-            .is_err());
-
-        // 4 more Scouts bring active total to 1 + 5 + 4 = 10; 11th blocked (and Swarm[3] blocked too)
-        for _ in 0..4 {
+        for _ in 0..10 {
             sim.apply_action(
                 PlayerId::P1,
                 PlayerAction::SendUnit {
@@ -5575,39 +5543,28 @@ mod tests {
             )
             .unwrap();
         }
-        assert_eq!(sim.active_sent_counts(PlayerId::P1), (10, 5, 1));
-        assert_eq!(sim.snapshot().active_sent_counts(PlayerId::P1), (10, 5, 1));
-        assert!(sim
-            .apply_action(
-                PlayerId::P1,
-                PlayerAction::SendUnit {
-                    kind: UnitKind::Scout,
-                    target: Some(PlayerId::P2),
-                    lane: 0,
-                }
-            )
-            .is_err());
+        assert_eq!(sim.active_sent_counts(PlayerId::P1), (20, 7, 3));
+        assert!(sim.can_send_unit_limit(PlayerId::P1, UnitKind::Overlord));
+        assert!(sim.snapshot().can_send_within_limit(PlayerId::P1, UnitKind::Overlord));
 
-        // Once sent units spawn and one dies, slots free up automatically
-        sim.step(0.1);
-        let dead_id = sim
-            .units
-            .iter()
-            .find(|u| u.sent_by == Some(PlayerId::P1) && u.kind == UnitKind::Overlord)
-            .unwrap()
-            .id;
-        sim.apply_damage_to_unit(PlayerId::P2, None, dead_id, 999_999.0, true, 0.0, 0.0, 0.0, 0.0);
-        assert_eq!(sim.active_sent_counts(PlayerId::P1), (9, 5, 0));
-        assert!(sim
-            .apply_action(
-                PlayerId::P1,
-                PlayerAction::SendUnit {
-                    kind: UnitKind::Overlord,
-                    target: Some(PlayerId::P2),
-                    lane: 0,
-                }
-            )
-            .is_ok());
+        // Incremental cost & timer check for Epoch Labs and Constellation nodes
+        let econ_c0 = sim.players[0].effective_branch_cost(TechBranch::Military, GameMode::PvpSend).unwrap();
+        let econ_d0 = sim.players[0].effective_branch_duration(TechBranch::Military).unwrap();
+        assert!(econ_d0 >= 15.0);
+        sim.apply_action(PlayerId::P1, PlayerAction::StartTechBranch(TechBranch::Economy)).unwrap();
+        for _ in 0..60 {
+            sim.step(1.0);
+        }
+        assert_eq!(sim.players[0].branch_level(TechBranch::Economy), 1);
+        let econ_c1 = sim.players[0].effective_branch_cost(TechBranch::Military, GameMode::PvpSend).unwrap();
+        let econ_d1 = sim.players[0].effective_branch_duration(TechBranch::Military).unwrap();
+        assert!(econ_c1 > econ_c0, "Completed lab study must incrementally raise next study cost");
+        assert!(econ_d1 > econ_d0, "Completed lab study must incrementally raise next study duration");
+
+        let sk_cost0 = sim.players[0].skill_node_cost(2, GameMode::PvpSend).unwrap();
+        sim.apply_action(PlayerId::P1, PlayerAction::UnlockSkillNode(1)).unwrap();
+        let sk_cost1 = sim.players[0].skill_node_cost(2, GameMode::PvpSend).unwrap();
+        assert!(sk_cost1 > sk_cost0, "Unlocking Constellation nodes must incrementally raise remaining node costs");
     }
 
     #[test]

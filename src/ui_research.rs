@@ -4,8 +4,8 @@ use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, Ric
 
 use crate::assets::GameAssets;
 use crate::model::{
-    format_gold_i64, format_spaced_i64, research_node_cost, tech_bonus_cost, GameMode,
-    PlayerAction, PlayerId, SimSnapshot, TechBranch, TowerKind, RESEARCH_TREE,
+    format_gold_i64, format_spaced_i64, GameMode, PlayerAction, PlayerId, SimSnapshot, TechBranch,
+    TowerKind,
 };
 use crate::skill_tree::{
     shortest_path_to_node, skill_graph, SkillNode, SkillNodeTier, SkillSector, NUM_SKILL_NODES,
@@ -19,7 +19,9 @@ pub struct ResearchModalState<'a> {
     pub show: &'a mut bool,
     pub tab: &'a mut u8,
     pub selected_branch: &'a mut TechBranch,
+    #[allow(dead_code)]
     pub selected_tier: &'a mut Option<u8>,
+    #[allow(dead_code)]
     pub tab_bonus: &'a mut bool,
     pub selected_skill: &'a mut usize,
     pub tree_pan: &'a mut Vec2,
@@ -123,8 +125,8 @@ pub fn draw_research_modal(
     let cyan = ACCENT_CYAN;
     let gold = ACCENT_GOLD;
 
-    let modal_w = (1400.0 * ui_s).min(screen.width() - 24.0);
-    let modal_h = (776.0 * ui_s).min(screen.height() - 24.0);
+    let modal_w = (1480.0 * ui_s).min(screen.width() - 24.0);
+    let modal_h = (796.0 * ui_s).min(screen.height() - 24.0);
     let modal_rect = Rect::from_center_size(screen.center(), Vec2::new(modal_w, modal_h));
     let mut close_clicked = false;
 
@@ -146,9 +148,9 @@ pub fn draw_research_modal(
             let footer_h = 62.0 * ui_s;
             let gap = 10.0 * ui_s;
 
-            // 1. HEADER BAR
+            // 1. UNIFIED HEADER BAR
             let hdr_r = Rect::from_min_size(inner.min, Vec2::new(inner.width(), hdr_h));
-            let prof_w = 248.0 * ui_s;
+            let prof_w = 264.0 * ui_s;
             let prof_r = Rect::from_min_size(hdr_r.min, Vec2::new(prof_w, hdr_h));
             draw_chamfer_panel(
                 ui.painter(),
@@ -184,66 +186,53 @@ pub fn draw_research_modal(
                 cyan,
             );
 
-            // Center 3-Tab Switcher
+            // Unified Cosmic Lab Header Banner (replaces separate split tabs)
             let right_cluster_w = 264.0 * ui_s;
-            let tab_area_w = (hdr_r.width() - prof_w - right_cluster_w - 20.0 * ui_s).max(360.0 * ui_s);
-            let tab_area = Rect::from_min_size(
-                Pos2::new(prof_r.right() + 10.0 * ui_s, hdr_r.top()),
-                Vec2::new(tab_area_w, hdr_h),
+            let title_area_w = (hdr_r.width() - prof_w - right_cluster_w - 20.0 * ui_s).max(360.0 * ui_s);
+            let title_area = Rect::from_min_size(
+                Pos2::new(prof_r.right() + 10.0 * ui_s, hdr_r.top() + 4.0 * ui_s),
+                Vec2::new(title_area_w, hdr_h - 8.0 * ui_s),
             );
-            let tab_gap = 8.0 * ui_s;
-            let one_tab_w = (tab_area.width() - tab_gap * 2.0) / 3.0;
-            for (idx, (label, icon)) in [
-                ("Созвездие (127)", UiIcon::Crown),
-                ("Ветви эпохи (10)", UiIcon::Tech),
-                ("Башни и модули (1–6)", UiIcon::Bolt),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let tr = Rect::from_min_size(
-                    Pos2::new(tab_area.left() + idx as f32 * (one_tab_w + tab_gap), tab_area.top() + 6.0 * ui_s),
-                    Vec2::new(one_tab_w, hdr_h - 12.0 * ui_s),
-                );
-                let active_tab = *state.tab == idx as u8;
-                let accent_tab = if idx == 0 { gold } else { cyan };
-                let resp = ui.interact(tr, egui::Id::new(("res_tab", idx)), egui::Sense::click());
-                draw_chamfer_panel(
-                    ui.painter(),
-                    tr,
-                    9.0 * ui_s,
-                    if active_tab {
-                        Color32::from_rgba_unmultiplied(18, 44, 70, 248)
-                    } else {
-                        BG_INSET
-                    },
-                    if active_tab {
-                        accent_tab
-                    } else if resp.hovered() {
-                        Color32::WHITE
-                    } else {
-                        Color32::from_rgba_unmultiplied(63, 212, 255, 75)
-                    },
-                    active_tab,
-                );
-                draw_icon(
-                    ui.painter(),
-                    Pos2::new(tr.left() + 18.0 * ui_s, tr.center().y),
-                    15.0 * ui_s,
-                    icon,
-                    if active_tab { accent_tab } else { TEXT_SECONDARY },
-                );
-                ui.painter().text(
-                    Pos2::new(tr.center().x + 9.0 * ui_s, tr.center().y),
-                    Align2::CENTER_CENTER,
-                    label,
-                    font_bold(12.2 * ui_s),
-                    if active_tab { Color32::WHITE } else { TEXT_SECONDARY },
-                );
-                if resp.clicked() {
-                    *state.tab = idx as u8;
-                }
-            }
+            draw_chamfer_panel(
+                ui.painter(),
+                title_area,
+                9.0 * ui_s,
+                Color32::from_rgba_unmultiplied(12, 26, 46, 240),
+                if me.active_tech.is_some() { cyan } else { gold.gamma_multiply(0.75) },
+                me.active_tech.is_some(),
+            );
+            let prev_lvs = total_branch_lv as f32;
+            let lab_cost_m = 1.0 + prev_lvs * 0.14 + prev_lvs * prev_lvs * 0.004;
+            let lab_dur_m = (1.0 + prev_lvs * 0.09) / me.research_speed_mult().max(0.25);
+            ui.painter().text(
+                Pos2::new(title_area.center().x, title_area.top() + 16.0 * ui_s),
+                Align2::CENTER_CENTER,
+                format!("ЕДИНАЯ МАТРИЦА: СОЗВЕЗДИЕ И ЛАБОРАТОРИЯ · {}", snap.theme.epoch_label()),
+                font_bold(12.6 * ui_s),
+                Color32::WHITE,
+            );
+            let sub_hdr = if let Some(act) = &me.active_tech {
+                format!(
+                    "Изучается: {} Ур.{} ({:.1} с)  ·  Инкремент цены ×{:.2} · времени ×{:.2}",
+                    act.branch.epoch_title(snap.theme),
+                    act.target_level,
+                    act.remaining_sec.max(0.0),
+                    lab_cost_m,
+                    lab_dur_m
+                )
+            } else {
+                format!(
+                    "10 ветвей эпохи (слева) + 127 узлов созвездия (центр)  ·  Сложность: цены ×{:.2} · время ×{:.2}",
+                    lab_cost_m, lab_dur_m
+                )
+            };
+            ui.painter().text(
+                Pos2::new(title_area.center().x, title_area.top() + 34.0 * ui_s),
+                Align2::CENTER_CENTER,
+                sub_hdr,
+                FontId::proportional(10.5 * ui_s),
+                if me.active_tech.is_some() { cyan } else { gold },
+            );
 
             // Gold badge + Close X
             let close_s = 38.0 * ui_s;
@@ -307,15 +296,28 @@ pub fn draw_research_modal(
                     .on_hover_text(format!("Точная казна: {} зол.", format_spaced_i64(me.gold)));
             }
 
-            // 2. MAIN WORKSPACE
+            // 2. UNIFIED WORKSPACE: Left Lab Column (10 Epoch Branches) + Center Constellation (127 Stars) + Right Inspector
             let body_r = Rect::from_min_max(
                 Pos2::new(inner.left(), hdr_r.bottom() + gap),
                 Pos2::new(inner.right(), inner.bottom() - footer_h - gap),
             );
-            let insp_w = (374.0 * ui_s).min(body_r.width() * 0.30);
-            let tree_r = Rect::from_min_max(body_r.min, Pos2::new(body_r.right() - insp_w - gap, body_r.bottom()));
+            let lab_w = (292.0 * ui_s).clamp(215.0 * ui_s, body_r.width() * 0.25);
+            let insp_w = (352.0 * ui_s).clamp(260.0 * ui_s, body_r.width() * 0.28);
+            let lab_r = Rect::from_min_size(body_r.min, Vec2::new(lab_w, body_r.height()));
+            let tree_r = Rect::from_min_max(
+                Pos2::new(lab_r.right() + gap, body_r.top()),
+                Pos2::new(body_r.right() - insp_w - gap, body_r.bottom()),
+            );
             let insp_r = Rect::from_min_max(Pos2::new(tree_r.right() + gap, body_r.top()), body_r.max);
 
+            draw_chamfer_panel(
+                ui.painter(),
+                lab_r,
+                12.0 * ui_s,
+                Color32::from_rgb(8, 15, 28),
+                Color32::from_rgba_unmultiplied(63, 212, 255, 110),
+                false,
+            );
             draw_chamfer_panel(
                 ui.painter(),
                 tree_r,
@@ -325,43 +327,16 @@ pub fn draw_research_modal(
                 false,
             );
 
-            match *state.tab {
-                0 => {
-                    draw_constellation_tab(
-                        ui,
-                        &input,
-                        &mut state,
-                        tree_r,
-                        insp_r,
-                        ui_s,
-                        pending_actions,
-                    );
-                }
-                1 => {
-                    draw_blueprint_grid(ui, tree_r, ui_s);
-                    draw_10_branch_tab(
-                        ui,
-                        &input,
-                        &mut state,
-                        tree_r,
-                        insp_r,
-                        ui_s,
-                        pending_actions,
-                    );
-                }
-                _ => {
-                    draw_blueprint_grid(ui, tree_r, ui_s);
-                    draw_legacy_tier_tab(
-                        ui,
-                        &input,
-                        &mut state,
-                        tree_r,
-                        insp_r,
-                        ui_s,
-                        pending_actions,
-                    );
-                }
-            }
+            draw_lab_branches_sidebar(ui, &input, &mut state, lab_r, ui_s, pending_actions);
+            draw_unified_constellation_and_inspector(
+                ui,
+                &input,
+                &mut state,
+                tree_r,
+                insp_r,
+                ui_s,
+                pending_actions,
+            );
 
             // 3. BOTTOM FOOTER BAR
             let foot_r = Rect::from_min_size(
@@ -602,28 +577,7 @@ pub fn draw_research_modal(
     }
 }
 
-fn draw_blueprint_grid(ui: &mut egui::Ui, tree_r: Rect, ui_s: f32) {
-    let grid_step = 26.0 * ui_s;
-    let grid_col = Color32::from_rgba_unmultiplied(56, 189, 248, 13);
-    let mut gx = tree_r.left() + grid_step;
-    while gx < tree_r.right() - 6.0 {
-        ui.painter().line_segment(
-            [Pos2::new(gx, tree_r.top() + 6.0), Pos2::new(gx, tree_r.bottom() - 6.0)],
-            Stroke::new(1.0_f32, grid_col),
-        );
-        gx += grid_step;
-    }
-    let mut gy = tree_r.top() + grid_step;
-    while gy < tree_r.bottom() - 6.0 {
-        ui.painter().line_segment(
-            [Pos2::new(tree_r.left() + 6.0, gy), Pos2::new(tree_r.right() - 6.0, gy)],
-            Stroke::new(1.0_f32, grid_col),
-        );
-        gy += grid_step;
-    }
-}
-
-fn draw_constellation_tab(
+fn draw_unified_constellation_and_inspector(
     ui: &mut egui::Ui,
     input: &ResearchModalInput<'_>,
     state: &mut ResearchModalState<'_>,
@@ -1050,8 +1004,9 @@ fn draw_constellation_tab(
     }
 
     if let Some((idx, dbl)) = clicked_node {
-        let already_selected = *state.selected_skill == idx;
+        let already_selected = *state.selected_skill == idx && *state.tab == 0;
         *state.selected_skill = idx;
+        *state.tab = 0;
         let can_unlock = me.can_unlock_skill_node(idx);
         let cost = if sb_free {
             0
@@ -1231,12 +1186,18 @@ fn draw_constellation_tab(
         });
     });
 
-    // RIGHT INSPECTOR PANEL
+    // UNIFIED RIGHT INSPECTOR PANEL (Constellation Star OR Epoch Lab Branch)
+    let is_branch_focus = *state.tab != 0;
+    let b = *state.selected_branch;
     let sel_idx = (*state.selected_skill).min(graph.nodes.len() - 1);
     let node = &graph.nodes[sel_idx];
-    let is_on = me.has_skill_node(sel_idx);
-    let can_unlock = me.can_unlock_skill_node(sel_idx);
-    let accent = if node.tier == SkillNodeTier::Core { gold } else { sector_color(node.sector) };
+    let accent = if is_branch_focus {
+        branch_accent(b)
+    } else if node.tier == SkillNodeTier::Core {
+        gold
+    } else {
+        sector_color(node.sector)
+    };
 
     draw_chamfer_panel(
         ui.painter(),
@@ -1251,110 +1212,301 @@ fn draw_constellation_tab(
     ui.allocate_ui_at_rect(insp_in, |ui| {
         let cw = insp_in.width();
         ui.vertical(|ui| {
-            // Node header
+            // Compact unified switcher between selected Constellation Star and selected Epoch Lab Branch
+            let sw_w = (cw - 6.0 * ui_s) * 0.5;
             ui.horizontal(|ui| {
-                ui_vec_icon(ui, 24.0 * ui_s, skill_icon(node), accent);
-                ui.add_space(4.0 * ui_s);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(format!("{} · {}", node.sector.name(), node.tier.label())).size(10.8 * ui_s).strong().color(accent));
-                    ui.label(RichText::new(node.name).size(16.0 * ui_s).strong().color(Color32::WHITE));
-                });
-            });
-            ui.add_space(6.0 * ui_s);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(node.desc)
-                        .size(11.3 * ui_s)
-                        .color(Color32::from_rgb(196, 216, 238)),
+                ui.spacing_mut().item_spacing.x = 6.0 * ui_s;
+                if tactical_button(
+                    ui,
+                    "★ Созвездие",
+                    if !is_branch_focus { gold } else { cyan },
+                    Vec2::new(sw_w, 26.0 * ui_s),
+                    true,
+                    None,
+                    None,
                 )
-                .wrap(true),
-            );
+                .clicked()
+                {
+                    *state.tab = 0;
+                }
+                if tactical_button(
+                    ui,
+                    "⚙ Лаборатория",
+                    if is_branch_focus { branch_accent(b) } else { cyan },
+                    Vec2::new(sw_w, 26.0 * ui_s),
+                    true,
+                    None,
+                    None,
+                )
+                .clicked()
+                {
+                    *state.tab = 1;
+                }
+            });
             ui.add_space(8.0 * ui_s);
-            ui.label(RichText::new("Эффекты узла:").size(11.8 * ui_s).strong().color(Color32::WHITE));
-            ui.add_space(3.0 * ui_s);
-            for &(m, val) in &node.mods {
-                ui.horizontal(|ui| {
-                    ui_vec_icon(ui, 12.5 * ui_s, UiIcon::Bolt, green);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(m.format_line(val))
-                                .size(11.2 * ui_s)
-                                .color(Color32::from_rgb(186, 246, 206)),
-                        )
-                        .wrap(true),
-                    );
-                });
-            }
 
-            ui.add_space(10.0 * ui_s);
-            if is_on {
-                let (done_r, _) = ui.allocate_exact_size(Vec2::new(cw, 38.0 * ui_s), egui::Sense::hover());
-                draw_chamfer_panel(ui.painter(), done_r, 8.0 * ui_s, Color32::from_rgba_unmultiplied(16, 52, 42, 225), green, false);
-                ui.painter().text(done_r.center(), Align2::CENTER_CENTER, "✓ УЗЕЛ ИЗУЧЕН", font_bold(12.5 * ui_s), green);
-            } else {
-                let cost = if sb_free { 0 } else { me.skill_node_cost(sel_idx, snap.mode).unwrap_or(0) };
+            if is_branch_focus {
+                let cur_lv = me.branch_level(b);
+                let prereqs_met = b.prereqs().iter().all(|&req| me.branch_level(req) >= 1);
+                let active_here = me.active_tech.as_ref().filter(|a| a.branch == b);
+
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Стоимость узла:").size(11.8 * ui_s).color(TEXT_SECONDARY));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new(format!("{} зол.", format_gold_i64(cost))).size(13.8 * ui_s).strong().color(gold));
-                        ui_vec_icon(ui, 15.0 * ui_s, UiIcon::Coin, gold);
+                    ui_vec_icon(ui, 24.0 * ui_s, branch_icon(b), accent);
+                    ui.add_space(4.0 * ui_s);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(b.category_name()).size(10.8 * ui_s).strong().color(accent));
+                        ui.label(RichText::new(b.epoch_title(snap.theme)).size(15.5 * ui_s).strong().color(Color32::WHITE));
+                    });
+                });
+                ui.add_space(4.0 * ui_s);
+                ui.label(
+                    RichText::new(format!("Уровень ветви: {} / {}  ·  {}", cur_lv, TechBranch::MAX_LEVEL, snap.theme.epoch_label()))
+                        .size(11.0 * ui_s)
+                        .color(if cur_lv >= 3 { green } else { cyan }),
+                );
+                ui.add_space(6.0 * ui_s);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(b.epoch_desc(snap.theme))
+                            .size(11.2 * ui_s)
+                            .color(Color32::from_rgb(198, 218, 240)),
+                    )
+                    .wrap(true),
+                );
+
+                if !b.prereqs().is_empty() {
+                    ui.add_space(6.0 * ui_s);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Требуется:").size(10.6 * ui_s).color(TEXT_SECONDARY));
+                        for &req in b.prereqs() {
+                            let ok = me.branch_level(req) >= 1;
+                            let col = if ok { green } else { ACCENT_RED };
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new(format!("{} (Ур.1)", req.category_name())).size(10.0 * ui_s).color(col))
+                                        .fill(Color32::from_rgb(14, 28, 46))
+                                        .stroke(Stroke::new(1.0_f32, col)),
+                                )
+                                .clicked()
+                            {
+                                *state.selected_branch = req;
+                            }
+                        }
+                    });
+                }
+
+                if let Some(unlock_line) = b.unlocks_note() {
+                    ui.add_space(6.0 * ui_s);
+                    let (ur, _) = ui.allocate_exact_size(Vec2::new(cw, 26.0 * ui_s), egui::Sense::hover());
+                    draw_chamfer_panel(ui.painter(), ur, 6.0 * ui_s, Color32::from_rgba_unmultiplied(16, 40, 62, 220), cyan, false);
+                    ui.painter().text(ur.center(), Align2::CENTER_CENTER, unlock_line, FontId::proportional(10.8 * ui_s), Color32::WHITE);
+                }
+
+                ui.add_space(8.0 * ui_s);
+                let show_lv = if cur_lv < TechBranch::MAX_LEVEL { cur_lv + 1 } else { TechBranch::MAX_LEVEL };
+                ui.label(
+                    RichText::new(if cur_lv >= TechBranch::MAX_LEVEL {
+                        "Эффекты ветви (Ур. 3):"
+                    } else {
+                        "Эффекты следующего уровня:"
+                    })
+                    .size(11.5 * ui_s)
+                    .strong()
+                    .color(Color32::WHITE),
+                );
+                ui.add_space(3.0 * ui_s);
+                for line in b.effect_lines(show_lv) {
+                    ui.horizontal(|ui| {
+                        ui_vec_icon(ui, 12.5 * ui_s, UiIcon::Bolt, green);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(line)
+                                    .size(10.8 * ui_s)
+                                    .color(Color32::from_rgb(186, 246, 206)),
+                            )
+                            .wrap(true),
+                        );
+                    });
+                }
+
+                ui.add_space(10.0 * ui_s);
+                if let Some(act) = active_here {
+                    let frac = (1.0 - act.remaining_sec / act.total_sec.max(0.1)).clamp(0.0, 1.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Изучается Ур.{} · осталось {:.1} / {:.1} с",
+                            act.target_level,
+                            act.remaining_sec.max(0.0),
+                            act.total_sec
+                        ))
+                        .size(12.0 * ui_s)
+                        .strong()
+                        .color(cyan),
+                    );
+                    ui.add_space(4.0 * ui_s);
+                    let (pb, _) = ui.allocate_exact_size(Vec2::new(cw, 22.0 * ui_s), egui::Sense::hover());
+                    draw_chamfer_panel(ui.painter(), pb, 6.0 * ui_s, Color32::from_rgb(14, 28, 44), cyan, false);
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(pb.min + Vec2::splat(3.0), Vec2::new((pb.width() - 6.0) * frac, pb.height() - 6.0)),
+                        3.0,
+                        cyan,
+                    );
+                } else if cur_lv >= TechBranch::MAX_LEVEL {
+                    let (done_r, _) = ui.allocate_exact_size(Vec2::new(cw, 38.0 * ui_s), egui::Sense::hover());
+                    draw_chamfer_panel(ui.painter(), done_r, 8.0 * ui_s, Color32::from_rgba_unmultiplied(16, 52, 42, 225), green, false);
+                    ui.painter().text(done_r.center(), Align2::CENTER_CENTER, "МАКС. УРОВЕНЬ ВЕТВИ (3/3)", font_bold(12.2 * ui_s), green);
+                } else if let (Some(cost), Some(eff_dur)) = (
+                    me.effective_branch_cost(b, snap.mode),
+                    me.effective_branch_duration(b),
+                ) {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Инкрем. цена / время:").size(11.4 * ui_s).color(TEXT_SECONDARY));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!("{} зол. · {:.0} с", format_gold_i64(cost as i64), eff_dur))
+                                    .size(13.2 * ui_s)
+                                    .strong()
+                                    .color(gold),
+                            );
+                            ui_vec_icon(ui, 14.5 * ui_s, UiIcon::Coin, gold);
+                        });
+                    });
+                    ui.add_space(6.0 * ui_s);
+                    let busy = me.active_tech.is_some();
+                    let can_buy = prereqs_met && !busy && me.gold >= cost as i64 && allow_action;
+                    let btn_lbl = if !allow_action {
+                        "Игра на паузе".to_string()
+                    } else if busy {
+                        "Лаборатория занята...".to_string()
+                    } else if !prereqs_met {
+                        "Сначала изучите требования".to_string()
+                    } else if me.gold < cost as i64 {
+                        format!("Нужно ещё {} зол.", format_gold_i64(cost as i64 - me.gold))
+                    } else {
+                        format!("Начать изучение Ур.{} ({:.0} с)", cur_lv + 1, eff_dur)
+                    };
+                    if tactical_button(
+                        ui,
+                        &btn_lbl,
+                        if can_buy { ACCENT_GREEN } else { ACCENT_GOLD },
+                        Vec2::new(cw, 40.0 * ui_s),
+                        can_buy,
+                        Some(UiIcon::Tech),
+                        None,
+                    )
+                    .clicked()
+                    {
+                        pending_actions.push(PlayerAction::StartTechBranch(b));
+                    }
+                }
+            } else {
+                let is_on = me.has_skill_node(sel_idx);
+                let can_unlock = me.can_unlock_skill_node(sel_idx);
+
+                ui.horizontal(|ui| {
+                    ui_vec_icon(ui, 24.0 * ui_s, skill_icon(node), accent);
+                    ui.add_space(4.0 * ui_s);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(format!("{} · {}", node.sector.name(), node.tier.label())).size(10.8 * ui_s).strong().color(accent));
+                        ui.label(RichText::new(node.name).size(15.5 * ui_s).strong().color(Color32::WHITE));
                     });
                 });
                 ui.add_space(6.0 * ui_s);
-
-                if can_unlock {
-                    let can_buy = allow_action && me.gold >= cost;
-                    let lbl = if !allow_action {
-                        "Игра на паузе".to_string()
-                    } else if me.gold < cost {
-                        format!("Нужно ещё {} зол.", format_gold_i64(cost - me.gold))
-                    } else {
-                        format!("Изучить ({} зол.)", format_gold_i64(cost))
-                    };
-                    if tactical_button(ui, &lbl, if can_buy { ACCENT_GREEN } else { ACCENT_GOLD }, Vec2::new(cw, 40.0 * ui_s), can_buy, Some(UiIcon::Crown), None).clicked() {
-                        pending_actions.push(PlayerAction::UnlockSkillNode(sel_idx as u16));
-                    }
-                } else {
-                    let path = shortest_path_to_node(&me.constellation_unlocked, sel_idx);
-                    if path.len() >= 2 {
-                        let next_step = path[1] as usize;
-                        let step_node = &graph.nodes[next_step];
-                        let step_cost = if sb_free { 0 } else { me.skill_node_cost(next_step, snap.mode).unwrap_or(0) };
-                        let total_path_cost: i64 = path[1..]
-                            .iter()
-                            .map(|&nid| if sb_free { 0 } else { me.skill_node_cost(nid as usize, snap.mode).unwrap_or(0) })
-                            .sum();
-                        ui.label(
-                            RichText::new(format!(
-                                "Путь до цели: {} шагов · всего {} зол.",
-                                path.len() - 1,
-                                format_gold_i64(total_path_cost)
-                            ))
-                            .size(10.8 * ui_s)
-                            .color(cyan),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(node.desc)
+                            .size(11.2 * ui_s)
+                            .color(Color32::from_rgb(196, 216, 238)),
+                    )
+                    .wrap(true),
+                );
+                ui.add_space(6.0 * ui_s);
+                ui.label(RichText::new("Эффекты узла:").size(11.5 * ui_s).strong().color(Color32::WHITE));
+                ui.add_space(3.0 * ui_s);
+                for &(m, val) in &node.mods {
+                    ui.horizontal(|ui| {
+                        ui_vec_icon(ui, 12.5 * ui_s, UiIcon::Bolt, green);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(m.format_line(val))
+                                    .size(11.0 * ui_s)
+                                    .color(Color32::from_rgb(186, 246, 206)),
+                            )
+                            .wrap(true),
                         );
-                        ui.add_space(4.0 * ui_s);
-                        let can_step = allow_action && me.gold >= step_cost;
+                    });
+                }
+
+                ui.add_space(8.0 * ui_s);
+                if is_on {
+                    let (done_r, _) = ui.allocate_exact_size(Vec2::new(cw, 36.0 * ui_s), egui::Sense::hover());
+                    draw_chamfer_panel(ui.painter(), done_r, 8.0 * ui_s, Color32::from_rgba_unmultiplied(16, 52, 42, 225), green, false);
+                    ui.painter().text(done_r.center(), Align2::CENTER_CENTER, "✓ УЗЕЛ ИЗУЧЕН", font_bold(12.2 * ui_s), green);
+                } else {
+                    let cost = if sb_free { 0 } else { me.skill_node_cost(sel_idx, snap.mode).unwrap_or(0) };
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Стоимость узла:").size(11.5 * ui_s).color(TEXT_SECONDARY));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(RichText::new(format!("{} зол.", format_gold_i64(cost))).size(13.5 * ui_s).strong().color(gold));
+                            ui_vec_icon(ui, 14.5 * ui_s, UiIcon::Coin, gold);
+                        });
+                    });
+                    ui.add_space(6.0 * ui_s);
+
+                    if can_unlock {
+                        let can_buy = allow_action && me.gold >= cost;
                         let lbl = if !allow_action {
                             "Игра на паузе".to_string()
-                        } else if me.gold < step_cost {
-                            format!("Шаг «{}» ({} зол.)", step_node.name, format_gold_i64(step_cost))
+                        } else if me.gold < cost {
+                            format!("Нужно ещё {} зол.", format_gold_i64(cost - me.gold))
                         } else {
-                            format!("Изучить шаг: {} ({} зол.)", step_node.name, format_gold_i64(step_cost))
+                            format!("Изучить ({} зол.)", format_gold_i64(cost))
                         };
-                        if tactical_button(ui, &lbl, if can_step { cyan } else { ACCENT_GOLD }, Vec2::new(cw, 38.0 * ui_s), can_step, Some(UiIcon::Tech), None).clicked() {
-                            pending_actions.push(PlayerAction::UnlockSkillNode(next_step as u16));
+                        if tactical_button(ui, &lbl, if can_buy { ACCENT_GREEN } else { ACCENT_GOLD }, Vec2::new(cw, 38.0 * ui_s), can_buy, Some(UiIcon::Crown), None).clicked() {
+                            pending_actions.push(PlayerAction::UnlockSkillNode(sel_idx as u16));
+                        }
+                    } else {
+                        let path = shortest_path_to_node(&me.constellation_unlocked, sel_idx);
+                        if path.len() >= 2 {
+                            let next_step = path[1] as usize;
+                            let step_node = &graph.nodes[next_step];
+                            let step_cost = if sb_free { 0 } else { me.skill_node_cost(next_step, snap.mode).unwrap_or(0) };
+                            let total_path_cost: i64 = path[1..]
+                                .iter()
+                                .map(|&nid| if sb_free { 0 } else { me.skill_node_cost(nid as usize, snap.mode).unwrap_or(0) })
+                                .sum();
+                            ui.label(
+                                RichText::new(format!(
+                                    "Путь до цели: {} шагов · от {} зол.",
+                                    path.len() - 1,
+                                    format_gold_i64(total_path_cost)
+                                ))
+                                .size(10.6 * ui_s)
+                                .color(cyan),
+                            );
+                            ui.add_space(4.0 * ui_s);
+                            let can_step = allow_action && me.gold >= step_cost;
+                            let lbl = if !allow_action {
+                                "Игра на паузе".to_string()
+                            } else if me.gold < step_cost {
+                                format!("Шаг «{}» ({} зол.)", step_node.name, format_gold_i64(step_cost))
+                            } else {
+                                format!("Изучить шаг: {} ({} зол.)", step_node.name, format_gold_i64(step_cost))
+                            };
+                            if tactical_button(ui, &lbl, if can_step { cyan } else { ACCENT_GOLD }, Vec2::new(cw, 36.0 * ui_s), can_step, Some(UiIcon::Tech), None).clicked() {
+                                pending_actions.push(PlayerAction::UnlockSkillNode(next_step as u16));
+                            }
                         }
                     }
                 }
             }
 
-            ui.add_space(12.0 * ui_s);
+            ui.add_space(10.0 * ui_s);
             ui.separator();
-            ui.add_space(6.0 * ui_s);
+            ui.add_space(5.0 * ui_s);
             ui.label(
                 RichText::new(format!("Суммарные бонусы созвездия ({}/{}):", me.unlocked_skill_count(), NUM_SKILL_NODES))
-                    .size(11.6 * ui_s)
+                    .size(11.2 * ui_s)
                     .strong()
                     .color(gold),
             );
@@ -1362,13 +1514,13 @@ fn draw_constellation_tab(
             let sum_lines = me.skill_summary().active_highlight_lines();
             egui::ScrollArea::vertical()
                 .id_source("constellation_summary_scroll")
-                .max_height((insp_in.bottom() - ui.cursor().top() - 4.0).max(90.0))
+                .max_height((insp_in.bottom() - ui.cursor().top() - 4.0).max(76.0))
                 .show(ui, |ui| {
                     for (k, v) in sum_lines {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(k).size(10.6 * ui_s).color(TEXT_SECONDARY));
+                            ui.label(RichText::new(k).size(10.4 * ui_s).color(TEXT_SECONDARY));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(RichText::new(v).size(10.8 * ui_s).strong().color(green));
+                                ui.label(RichText::new(v).size(10.6 * ui_s).strong().color(green));
                             });
                         });
                     }
@@ -1377,12 +1529,11 @@ fn draw_constellation_tab(
     });
 }
 
-fn draw_10_branch_tab(
+fn draw_lab_branches_sidebar(
     ui: &mut egui::Ui,
     input: &ResearchModalInput<'_>,
     state: &mut ResearchModalState<'_>,
-    tree_r: Rect,
-    insp_r: Rect,
+    lab_r: Rect,
     ui_s: f32,
     pending_actions: &mut Vec<PlayerAction>,
 ) {
@@ -1392,616 +1543,183 @@ fn draw_10_branch_tab(
     let green = Color32::from_rgb(74, 222, 128);
     let gold = ACCENT_GOLD;
     let locked_col = Color32::from_rgb(104, 122, 144);
-
-    let pad_x = 18.0 * ui_s;
-    let top_bar_h = 34.0 * ui_s;
-    let canvas = Rect::from_min_max(
-        Pos2::new(tree_r.left() + pad_x, tree_r.top() + 10.0 * ui_s),
-        Pos2::new(tree_r.right() - pad_x, tree_r.bottom() - 12.0 * ui_s),
-    );
-    let col_gap = 26.0 * ui_s;
-    let card_w = ((canvas.width() - col_gap * 3.0) / 4.0).clamp(155.0 * ui_s, 228.0 * ui_s);
-    let rows_area_h = (canvas.height() - top_bar_h - 6.0 * ui_s).max(320.0 * ui_s);
-    let row_gap = 18.0 * ui_s;
-    let card_h = ((rows_area_h - row_gap * 2.0) / 3.0).clamp(108.0 * ui_s, 148.0 * ui_s);
-
-    for (col_idx, col_lbl) in [
-        "I · БАЗА",
-        "II · СПЕЦИАЛИЗАЦИЯ",
-        "III · АВТОНОМИЯ",
-        "IV · ВЕРШИНА",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let x0 = canvas.left() + col_idx as f32 * (card_w + col_gap);
-        let hr = Rect::from_min_size(Pos2::new(x0, canvas.top()), Vec2::new(card_w, 24.0 * ui_s));
-        ui.painter().rect_filled(hr, 4.0, Color32::from_rgba_unmultiplied(16, 36, 60, 210));
-        ui.painter().rect_stroke(hr, 4.0, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(56, 189, 248, 80)));
-        ui.painter().text(
-            hr.center(),
-            Align2::CENTER_CENTER,
-            col_lbl,
-            FontId::proportional(10.5 * ui_s),
-            if col_idx == 3 { gold } else { cyan },
-        );
-    }
-
-    let mut card_rects = [Rect::NOTHING; 10];
-    for branch in TechBranch::ALL {
-        let (c, r) = branch.grid_pos();
-        let x = canvas.left() + c as f32 * (card_w + col_gap);
-        let y = canvas.top() + top_bar_h + r as f32 * (card_h + row_gap);
-        card_rects[branch.index()] = Rect::from_min_size(Pos2::new(x, y), Vec2::new(card_w, card_h));
-    }
-
-    for branch in TechBranch::ALL {
-        let dst = card_rects[branch.index()];
-        for &req in branch.prereqs() {
-            let src = card_rects[req.index()];
-            let p_start = Pos2::new(src.right(), src.center().y);
-            let p_end = Pos2::new(dst.left(), dst.center().y);
-            let mid_x = (p_start.x + p_end.x) * 0.5;
-            let pts = [p_start, Pos2::new(mid_x, p_start.y), Pos2::new(mid_x, p_end.y), p_end];
-
-            let req_met = me.branch_level(req) >= 1;
-            let dst_started = me.branch_level(branch) >= 1;
-            let line_col = if req_met && dst_started {
-                Color32::from_rgba_unmultiplied(74, 222, 128, 220)
-            } else if req_met {
-                Color32::from_rgba_unmultiplied(63, 212, 255, 200)
-            } else {
-                Color32::from_rgba_unmultiplied(84, 102, 126, 95)
-            };
-            ui.painter().add(egui::Shape::line(
-                pts.to_vec(),
-                Stroke::new(4.2 * ui_s, Color32::from_rgba_unmultiplied(line_col.r(), line_col.g(), line_col.b(), 38)),
-            ));
-            ui.painter().add(egui::Shape::line(pts.to_vec(), Stroke::new(2.0 * ui_s, line_col)));
-            ui.painter().add(egui::Shape::convex_polygon(
-                vec![
-                    p_end,
-                    p_end + Vec2::new(-6.0 * ui_s, -4.0 * ui_s),
-                    p_end + Vec2::new(-6.0 * ui_s, 4.0 * ui_s),
-                ],
-                line_col,
-                Stroke::NONE,
-            ));
-        }
-    }
-
-    for branch in TechBranch::ALL {
-        let rect = card_rects[branch.index()];
-        let cur_lv = me.branch_level(branch);
-        let active_here = me.active_tech.as_ref().filter(|a| a.branch == branch);
-        let can_start = me.can_start_branch(branch);
-        let prereqs_met = branch.prereqs().iter().all(|&req| me.branch_level(req) >= 1);
-        let is_selected = *state.selected_branch == branch;
-        let is_capstone = branch == TechBranch::Special;
-        let accent = branch_accent(branch);
-
-        let border_col = if active_here.is_some() {
-            cyan
-        } else if cur_lv >= TechBranch::MAX_LEVEL {
-            green
-        } else if cur_lv > 0 {
-            accent
-        } else if can_start {
-            cyan
-        } else if prereqs_met {
-            accent.gamma_multiply(0.75)
-        } else {
-            locked_col
-        };
-
-        let fill_col = if is_selected {
-            Color32::from_rgba_unmultiplied(18, 46, 74, 246)
-        } else if active_here.is_some() {
-            Color32::from_rgba_unmultiplied(12, 44, 68, 244)
-        } else if cur_lv >= TechBranch::MAX_LEVEL {
-            Color32::from_rgba_unmultiplied(14, 42, 34, 236)
-        } else if is_capstone {
-            Color32::from_rgba_unmultiplied(40, 30, 12, 236)
-        } else if prereqs_met {
-            Color32::from_rgba_unmultiplied(12, 30, 50, 236)
-        } else {
-            Color32::from_rgba_unmultiplied(14, 20, 32, 224)
-        };
-
-        let resp = ui.interact(rect, egui::Id::new(("branch_node", branch)), egui::Sense::click());
-        let pulse = if active_here.is_some() || can_start {
-            0.84 + 0.16 * (input.ui_time * 4.5).sin()
-        } else {
-            1.0
-        };
-        let draw_border = if is_selected || resp.hovered() {
-            Color32::WHITE
-        } else {
-            Color32::from_rgba_unmultiplied(border_col.r(), border_col.g(), border_col.b(), (245.0 * pulse) as u8)
-        };
-
-        draw_chamfer_panel(
-            ui.painter(),
-            rect,
-            9.0 * ui_s,
-            fill_col,
-            draw_border,
-            active_here.is_some() || cur_lv > 0 || can_start || is_selected,
-        );
-
-        ui.painter().text(
-            Pos2::new(rect.left() + 10.0 * ui_s, rect.top() + 13.0 * ui_s),
-            Align2::LEFT_CENTER,
-            branch.category_name(),
-            FontId::proportional(10.0 * ui_s),
-            accent,
-        );
-        ui.painter().text(
-            Pos2::new(rect.right() - 10.0 * ui_s, rect.top() + 13.0 * ui_s),
-            Align2::RIGHT_CENTER,
-            format!("{}/3", cur_lv),
-            font_bold(10.5 * ui_s),
-            if cur_lv >= 3 { green } else if cur_lv > 0 { Color32::WHITE } else { TEXT_SECONDARY },
-        );
-
-        ui.painter().with_clip_rect(rect.shrink2(Vec2::new(8.0 * ui_s, 0.0))).text(
-            Pos2::new(rect.left() + 10.0 * ui_s, rect.top() + 30.0 * ui_s),
-            Align2::LEFT_CENTER,
-            branch.epoch_title(snap.theme),
-            font_bold(11.6 * ui_s),
-            Color32::WHITE,
-        );
-
-        let ic_center = Pos2::new(rect.left() + 26.0 * ui_s, rect.center().y + 6.0 * ui_s);
-        ui.painter().circle_filled(ic_center, 15.0 * ui_s, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 26));
-        ui.painter().circle_stroke(ic_center, 15.0 * ui_s, Stroke::new(1.1_f32, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 145)));
-        draw_icon(ui.painter(), ic_center, 17.0 * ui_s, branch_icon(branch), accent);
-
-        if let Some(badge) = match branch {
-            TechBranch::Defense => Some("[2] + Ур.2"),
-            TechBranch::Energy => Some("[3] и [4]"),
-            TechBranch::Artillery => Some("[5] + Крит"),
-            TechBranch::Robotics => Some("[6] + Дрон"),
-            TechBranch::Aviation => Some("Авиаудар"),
-            TechBranch::Special => Some("Форсаж + 100K"),
-            _ => None,
-        } {
-            ui.painter().text(
-                Pos2::new(ic_center.x + 22.0 * ui_s, ic_center.y - 6.0 * ui_s),
-                Align2::LEFT_CENTER,
-                badge,
-                FontId::proportional(10.2 * ui_s),
-                Color32::from_rgb(206, 230, 250),
-            );
-        }
-
-        for lv_i in 0..3_u8 {
-            let pw = 24.0 * ui_s;
-            let px = ic_center.x + 22.0 * ui_s + lv_i as f32 * (pw + 4.0 * ui_s);
-            let pr = Rect::from_min_size(Pos2::new(px, ic_center.y + 4.0 * ui_s), Vec2::new(pw, 7.0 * ui_s));
-            let filled = cur_lv > lv_i;
-            let active_pip = active_here.is_some_and(|a| a.target_level == lv_i + 1);
-            ui.painter().rect_filled(
-                pr,
-                2.5,
-                if filled {
-                    green
-                } else if active_pip {
-                    cyan
-                } else {
-                    Color32::from_rgb(22, 34, 52)
-                },
-            );
-        }
-
-        if let Some(act) = active_here {
-            let frac = (1.0 - act.remaining_sec / act.total_sec.max(0.1)).clamp(0.0, 1.0);
-            let bar_r = Rect::from_min_size(
-                Pos2::new(rect.left() + 10.0 * ui_s, rect.bottom() - 22.0 * ui_s),
-                Vec2::new(rect.width() - 20.0 * ui_s, 14.0 * ui_s),
-            );
-            ui.painter().rect_filled(bar_r, 4.0, Color32::from_rgb(12, 24, 40));
-            ui.painter().rect_filled(
-                Rect::from_min_size(bar_r.min, Vec2::new(bar_r.width() * frac, bar_r.height())),
-                4.0,
-                Color32::from_rgba_unmultiplied(56, 206, 255, 165),
-            );
-            ui.painter().text(
-                bar_r.center(),
-                Align2::CENTER_CENTER,
-                format!("Идёт {:.1} с", act.remaining_sec.max(0.0)),
-                font_bold(10.0 * ui_s),
-                Color32::WHITE,
-            );
-        } else if cur_lv >= TechBranch::MAX_LEVEL {
-            ui.painter().text(
-                Pos2::new(rect.center().x, rect.bottom() - 14.0 * ui_s),
-                Align2::CENTER_CENTER,
-                "Изучено на максимум",
-                FontId::proportional(10.5 * ui_s),
-                green,
-            );
-        } else if let (Some(cost), Some(dur)) = (branch.cost_for_level(cur_lv, snap.mode), branch.duration_for_level(cur_lv)) {
-            let eff_dur = dur / me.research_speed_mult();
-            let aff = me.gold >= cost as i64;
-            ui.painter().text(
-                Pos2::new(rect.left() + 10.0 * ui_s, rect.bottom() - 14.0 * ui_s),
-                Align2::LEFT_CENTER,
-                format!("{} зол.", format_gold_i64(cost as i64)),
-                font_bold(11.0 * ui_s),
-                if aff { gold } else { TEXT_SECONDARY },
-            );
-            ui.painter().text(
-                Pos2::new(rect.right() - 10.0 * ui_s, rect.bottom() - 14.0 * ui_s),
-                Align2::RIGHT_CENTER,
-                format!("{:.1} с", eff_dur),
-                FontId::proportional(10.5 * ui_s),
-                if prereqs_met { cyan } else { locked_col },
-            );
-        }
-
-        if resp.clicked() {
-            *state.selected_branch = branch;
-        }
-    }
-
-    let b = *state.selected_branch;
-    let cur_lv = me.branch_level(b);
-    let accent = branch_accent(b);
-    let prereqs_met = b.prereqs().iter().all(|&req| me.branch_level(req) >= 1);
-    let active_here = me.active_tech.as_ref().filter(|a| a.branch == b);
-
-    draw_chamfer_panel(
-        ui.painter(),
-        insp_r,
-        12.0 * ui_s,
-        Color32::from_rgba_unmultiplied(10, 22, 38, 246),
-        accent,
-        true,
-    );
-
-    let insp_in = insp_r.shrink(16.0 * ui_s);
-    ui.allocate_ui_at_rect(insp_in, |ui| {
-        let cw = insp_in.width();
-        ui.vertical(|ui| {
-            ui.horizontal(|ui| {
-                ui_vec_icon(ui, 24.0 * ui_s, branch_icon(b), accent);
-                ui.add_space(4.0 * ui_s);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(b.category_name()).size(11.5 * ui_s).strong().color(accent));
-                    ui.label(RichText::new(b.epoch_title(snap.theme)).size(16.5 * ui_s).strong().color(Color32::WHITE));
-                });
-            });
-            ui.add_space(6.0 * ui_s);
-            ui.label(
-                RichText::new(format!("Уровень ветки: {} / {}  ·  {}", cur_lv, TechBranch::MAX_LEVEL, snap.theme.epoch_label()))
-                    .size(11.5 * ui_s)
-                    .color(if cur_lv >= 3 { green } else { cyan }),
-            );
-            ui.add_space(8.0 * ui_s);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(b.epoch_desc(snap.theme))
-                        .size(11.8 * ui_s)
-                        .color(Color32::from_rgb(198, 218, 240)),
-                )
-                .wrap(true),
-            );
-
-            if !b.prereqs().is_empty() {
-                ui.add_space(8.0 * ui_s);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Требования:").size(11.2 * ui_s).color(TEXT_SECONDARY));
-                    for &req in b.prereqs() {
-                        let ok = me.branch_level(req) >= 1;
-                        let col = if ok { green } else { ACCENT_RED };
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new(format!("{} (Ур.1)", req.category_name())).size(10.5 * ui_s).color(col))
-                                    .fill(Color32::from_rgb(14, 28, 46))
-                                    .stroke(Stroke::new(1.0_f32, col)),
-                            )
-                            .clicked()
-                        {
-                            *state.selected_branch = req;
-                        }
-                    }
-                });
-            }
-
-            if let Some(unlock_line) = b.unlocks_note() {
-                ui.add_space(8.0 * ui_s);
-                let (ur, _) = ui.allocate_exact_size(Vec2::new(cw, 28.0 * ui_s), egui::Sense::hover());
-                draw_chamfer_panel(ui.painter(), ur, 6.0 * ui_s, Color32::from_rgba_unmultiplied(16, 40, 62, 220), cyan, false);
-                ui.painter().text(ur.center(), Align2::CENTER_CENTER, unlock_line, FontId::proportional(11.2 * ui_s), Color32::WHITE);
-            }
-
-            ui.add_space(10.0 * ui_s);
-            let show_lv = if cur_lv < TechBranch::MAX_LEVEL { cur_lv + 1 } else { TechBranch::MAX_LEVEL };
-            ui.label(
-                RichText::new(if cur_lv >= TechBranch::MAX_LEVEL {
-                    "Достигнуты эффекты (Ур. 3):"
-                } else {
-                    "Эффекты на следующем уровне:"
-                })
-                .size(12.2 * ui_s)
-                .strong()
-                .color(Color32::WHITE),
-            );
-            ui.add_space(4.0 * ui_s);
-            for line in b.effect_lines(show_lv) {
-                ui.horizontal(|ui| {
-                    ui_vec_icon(ui, 13.0 * ui_s, UiIcon::Bolt, green);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(line)
-                                .size(11.5 * ui_s)
-                                .color(Color32::from_rgb(186, 246, 206)),
-                        )
-                        .wrap(true),
-                    );
-                });
-            }
-
-            ui.add_space(12.0 * ui_s);
-            if let Some(act) = active_here {
-                let frac = (1.0 - act.remaining_sec / act.total_sec.max(0.1)).clamp(0.0, 1.0);
-                ui.label(
-                    RichText::new(format!(
-                        "Изучается Ур.{} · осталось {:.1} / {:.1} с",
-                        act.target_level,
-                        act.remaining_sec.max(0.0),
-                        act.total_sec
-                    ))
-                    .size(12.5 * ui_s)
-                    .strong()
-                    .color(cyan),
-                );
-                ui.add_space(4.0 * ui_s);
-                let (pb, _) = ui.allocate_exact_size(Vec2::new(cw, 24.0 * ui_s), egui::Sense::hover());
-                draw_chamfer_panel(ui.painter(), pb, 6.0 * ui_s, Color32::from_rgb(14, 28, 44), cyan, false);
-                ui.painter().rect_filled(
-                    Rect::from_min_size(pb.min + Vec2::splat(3.0), Vec2::new((pb.width() - 6.0) * frac, pb.height() - 6.0)),
-                    3.0,
-                    cyan,
-                );
-            } else if cur_lv >= TechBranch::MAX_LEVEL {
-                let (done_r, _) = ui.allocate_exact_size(Vec2::new(cw, 44.0 * ui_s), egui::Sense::hover());
-                draw_chamfer_panel(ui.painter(), done_r, 8.0 * ui_s, Color32::from_rgba_unmultiplied(16, 52, 42, 225), green, false);
-                ui.painter().text(done_r.center(), Align2::CENTER_CENTER, "МАКС. УРОВЕНЬ ВЕТКИ (3/3)", font_bold(13.0 * ui_s), green);
-            } else if let (Some(cost), Some(dur)) = (b.cost_for_level(cur_lv, snap.mode), b.duration_for_level(cur_lv)) {
-                let eff_dur = dur / me.research_speed_mult();
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Стоимость:").size(12.5 * ui_s).color(TEXT_SECONDARY));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new(format!("{} зол. · {:.1} с", format_gold_i64(cost as i64), eff_dur)).size(14.0 * ui_s).strong().color(gold));
-                        ui_vec_icon(ui, 16.0 * ui_s, UiIcon::Coin, gold);
-                    });
-                });
-                ui.add_space(8.0 * ui_s);
-                let allow_action = !input.is_paused || snap.mode == GameMode::Sandbox;
-                let busy = me.active_tech.is_some();
-                let can_buy = prereqs_met && !busy && me.gold >= cost as i64 && allow_action;
-                let btn_lbl = if !allow_action {
-                    "Игра на паузе".to_string()
-                } else if busy {
-                    "Идёт другое исследование...".to_string()
-                } else if !prereqs_met {
-                    "Сначала изучите требования".to_string()
-                } else if me.gold < cost as i64 {
-                    format!("Нужно ещё {} зол.", format_gold_i64(cost as i64 - me.gold))
-                } else {
-                    format!("Начать изучение Ур.{}", cur_lv + 1)
-                };
-                if tactical_button(
-                    ui,
-                    &btn_lbl,
-                    if can_buy { ACCENT_GREEN } else { ACCENT_GOLD },
-                    Vec2::new(cw, 44.0 * ui_s),
-                    can_buy,
-                    Some(UiIcon::Tech),
-                    None,
-                )
-                .clicked()
-                {
-                    pending_actions.push(PlayerAction::StartTechBranch(b));
-                }
-            }
-        });
-    });
-}
-
-fn draw_legacy_tier_tab(
-    ui: &mut egui::Ui,
-    input: &ResearchModalInput<'_>,
-    state: &mut ResearchModalState<'_>,
-    tree_r: Rect,
-    insp_r: Rect,
-    ui_s: f32,
-    pending_actions: &mut Vec<PlayerAction>,
-) {
-    let snap = input.snap;
-    let me = &snap.players[input.local_player.index()];
-    let cyan = ACCENT_CYAN;
-    let green = Color32::from_rgb(74, 222, 128);
-    let gold = ACCENT_GOLD;
-    let orange = Color32::from_rgb(249, 115, 22);
-    let locked_col = Color32::from_rgb(108, 126, 148);
-    let next_avail = me.next_unlockable_tier().unwrap_or(6);
-    let inspect_tier = (*state.selected_tier).filter(|&v| (1..=6).contains(&v)).unwrap_or(next_avail);
-
-    let pad_x = 22.0 * ui_s;
-    let pad_y = 20.0 * ui_s;
-    let canvas = Rect::from_min_max(tree_r.min + Vec2::new(pad_x, pad_y), tree_r.max - Vec2::new(pad_x, pad_y));
-    let card_w = ((canvas.width() - 96.0 * ui_s) / 4.0).clamp(140.0 * ui_s, 188.0 * ui_s);
-    let col_gap = ((canvas.width() - 4.0 * card_w) / 3.0).max(16.0 * ui_s);
-    let core_h = 112.0 * ui_s;
-    let bonus_h = 66.0 * ui_s;
-
-    let col_x = |c: usize| canvas.left() + c as f32 * (card_w + col_gap);
-    let y_mid = canvas.center().y;
-    let node_rects = [
-        Rect::from_min_size(Pos2::new(col_x(0), y_mid - core_h * 0.5), Vec2::new(card_w, core_h)),
-        Rect::from_min_size(Pos2::new(col_x(1), y_mid - core_h - 14.0 * ui_s), Vec2::new(card_w, core_h)),
-        Rect::from_min_size(Pos2::new(col_x(2), y_mid - core_h - 14.0 * ui_s), Vec2::new(card_w, core_h)),
-        Rect::from_min_size(Pos2::new(col_x(1), y_mid + 14.0 * ui_s), Vec2::new(card_w, core_h)),
-        Rect::from_min_size(Pos2::new(col_x(2), y_mid + 14.0 * ui_s), Vec2::new(card_w, core_h)),
-        Rect::from_min_size(Pos2::new(col_x(3), y_mid - core_h * 0.5), Vec2::new(card_w, core_h)),
-    ];
-    let bonus_rects = [
-        Rect::from_min_size(Pos2::new(node_rects[0].left(), node_rects[0].top() - bonus_h - 24.0 * ui_s), Vec2::new(card_w, bonus_h)),
-        Rect::from_min_size(Pos2::new(node_rects[1].left(), node_rects[1].top() - bonus_h - 22.0 * ui_s), Vec2::new(card_w, bonus_h)),
-        Rect::from_min_size(Pos2::new(node_rects[2].left(), node_rects[2].top() - bonus_h - 22.0 * ui_s), Vec2::new(card_w, bonus_h)),
-        Rect::from_min_size(Pos2::new(node_rects[3].left(), node_rects[3].bottom() + 22.0 * ui_s), Vec2::new(card_w, bonus_h)),
-        Rect::from_min_size(Pos2::new(node_rects[4].left(), node_rects[4].bottom() + 22.0 * ui_s), Vec2::new(card_w, bonus_h)),
-        Rect::from_min_size(Pos2::new(node_rects[5].left(), node_rects[5].bottom() + 24.0 * ui_s), Vec2::new(card_w, bonus_h)),
-    ];
-
-    for (from, to) in [(0, 1), (1, 2), (0, 3), (3, 4), (2, 5), (4, 5)] {
-        let p0 = Pos2::new(node_rects[from].right(), node_rects[from].center().y);
-        let p1 = Pos2::new(node_rects[to].left(), node_rects[to].center().y);
-        let mx = (p0.x + p1.x) * 0.5;
-        let col = if me.has_tech((from + 1) as u8) && me.has_tech((to + 1) as u8) {
-            green
-        } else if me.has_tech((from + 1) as u8) {
-            cyan
-        } else {
-            locked_col
-        };
-        ui.painter().add(egui::Shape::line(vec![p0, Pos2::new(mx, p0.y), Pos2::new(mx, p1.y), p1], Stroke::new(2.0 * ui_s, col)));
-    }
-
-    for i in 0..6 {
-        let nr = node_rects[i];
-        let tier_num = (i + 1) as u8;
-        let done = me.has_tech(tier_num);
-        let avail = me.can_unlock_tech(tier_num);
-        let sel = inspect_tier == tier_num && !*state.tab_bonus;
-        let cost = research_node_cost(tier_num, snap.mode).unwrap_or(RESEARCH_TREE[i].cost);
-        let border = if done { green } else if avail { cyan } else if tier_num == 6 { gold } else { locked_col };
-        let resp = ui.interact(nr, egui::Id::new(("leg_node", i)), egui::Sense::click());
-        draw_chamfer_panel(
-            ui.painter(),
-            nr,
-            9.0 * ui_s,
-            if sel { Color32::from_rgb(20, 48, 76) } else { BG_PANEL },
-            if sel || resp.hovered() { Color32::WHITE } else { border },
-            done || avail || sel,
-        );
-        ui.painter().text(Pos2::new(nr.left() + 10.0 * ui_s, nr.top() + 14.0 * ui_s), Align2::LEFT_CENTER, RESEARCH_TREE[i].title, FontId::proportional(11.0 * ui_s), Color32::WHITE);
-        ui.painter().text(Pos2::new(nr.left() + 10.0 * ui_s, nr.top() + 30.0 * ui_s), Align2::LEFT_CENTER, format!("Тир {}", tier_num), FontId::proportional(10.0 * ui_s), border);
-        if let Some(tk) = RESEARCH_TREE[i].unlocks_tower {
-            let ir = Rect::from_min_size(Pos2::new(nr.center().x - 19.0 * ui_s, nr.top() + 38.0 * ui_s), Vec2::splat(38.0 * ui_s));
-            ui.painter().image(input.assets.iso_tower(snap.theme, tk).id(), ir, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-        } else {
-            draw_icon(ui.painter(), Pos2::new(nr.center().x, nr.top() + 58.0 * ui_s), 28.0 * ui_s, UiIcon::Crown, gold);
-        }
-        ui.painter().text(Pos2::new(nr.left() + 10.0 * ui_s, nr.bottom() - 14.0 * ui_s), Align2::LEFT_CENTER, format!("{} зол.", format_gold_i64(cost as i64)), FontId::proportional(10.5 * ui_s), gold);
-        ui.painter().text(Pos2::new(nr.right() - 10.0 * ui_s, nr.bottom() - 14.0 * ui_s), Align2::RIGHT_CENTER, if done { "Открыто" } else if avail { "Готово" } else { "Закрыто" }, FontId::proportional(10.0 * ui_s), border);
-        if resp.clicked() {
-            *state.selected_tier = Some(tier_num);
-            *state.tab_bonus = false;
-        }
-
-        let br = bonus_rects[i];
-        let blv = me.bonus_level(tier_num);
-        let b_sel = inspect_tier == tier_num && *state.tab_bonus;
-        let allow_action = !input.is_paused || snap.mode == GameMode::Sandbox;
-        let top_hit = Rect::from_min_max(br.min, Pos2::new(br.right(), br.bottom() - 26.0 * ui_s));
-        let b_resp = ui.interact(top_hit, egui::Id::new(("leg_bonus", i)), egui::Sense::click());
-        draw_chamfer_panel(
-            ui.painter(),
-            br,
-            7.0 * ui_s,
-            if b_sel { Color32::from_rgb(56, 30, 14) } else { Color32::from_rgb(24, 18, 16) },
-            if b_sel || b_resp.hovered() { Color32::WHITE } else { orange },
-            done || b_sel,
-        );
-        ui.painter().text(Pos2::new(br.left() + 8.0 * ui_s, br.top() + 13.0 * ui_s), Align2::LEFT_CENTER, format!("Модуль +{}%", blv * 10), FontId::proportional(10.5 * ui_s), orange);
-        for s in 0..3_u8 {
-            let sr = Rect::from_min_size(Pos2::new(br.left() + 8.0 * ui_s + s as f32 * 44.0 * ui_s, br.bottom() - 24.0 * ui_s), Vec2::new(40.0 * ui_s, 14.0 * ui_s));
-            let s_resp = ui.interact(sr, egui::Id::new(("leg_bonus_pill", i, s)), egui::Sense::click());
-            let step_cost = tech_bonus_cost(tier_num, blv, snap.mode);
-            let sb_free = snap.mode == GameMode::Sandbox;
-            let can_step = blv == s && allow_action && (sb_free || (done && step_cost.is_some_and(|c| me.gold >= c as i64)));
-            let fill_col = if blv > s {
-                orange
-            } else if can_step && s_resp.hovered() {
-                ACCENT_GREEN
-            } else if can_step {
-                Color32::from_rgb(70, 56, 26)
-            } else {
-                Color32::from_rgb(36, 26, 22)
-            };
-            ui.painter().rect_filled(sr, 3.0, fill_col);
-            ui.painter().text(sr.center(), Align2::CENTER_CENTER, format!("+{}%", (s + 1) * 10), FontId::proportional(9.5 * ui_s), Color32::WHITE);
-            if s_resp.clicked() {
-                *state.selected_tier = Some(tier_num);
-                *state.tab_bonus = true;
-                if blv == s && allow_action {
-                    pending_actions.push(PlayerAction::UpgradeTechBonus(tier_num));
-                }
-            }
-        }
-        if b_resp.clicked() {
-            *state.selected_tier = Some(tier_num);
-            *state.tab_bonus = true;
-        }
-    }
-
-    let sel_idx = (inspect_tier - 1) as usize;
-    let node = &RESEARCH_TREE[sel_idx];
-    let sel_done = me.has_tech(inspect_tier);
-    let sel_avail = me.can_unlock_tech(inspect_tier);
     let allow_action = !input.is_paused || snap.mode == GameMode::Sandbox;
-    let sb_free = snap.mode == GameMode::Sandbox;
-    draw_chamfer_panel(ui.painter(), insp_r, 12.0 * ui_s, Color32::from_rgba_unmultiplied(10, 22, 38, 246), if *state.tab_bonus { orange } else { cyan }, true);
-    let insp_in = insp_r.shrink(16.0 * ui_s);
-    ui.allocate_ui_at_rect(insp_in, |ui| {
-        let cw = insp_in.width();
-        ui.vertical(|ui| {
-            ui.label(RichText::new(if *state.tab_bonus { "Боевой модуль урона" } else { node.title }).size(16.0 * ui_s).strong().color(Color32::WHITE));
-            ui.add_space(6.0 * ui_s);
-            ui.add(egui::Label::new(RichText::new(node.subtitle).size(12.0 * ui_s).color(Color32::from_rgb(198, 218, 240))).wrap(true));
-            ui.add_space(12.0 * ui_s);
-            if *state.tab_bonus {
-                let lv = me.bonus_level(inspect_tier);
-                if let Some(bc) = tech_bonus_cost(inspect_tier, lv, snap.mode) {
-                    let can = allow_action && (sb_free || (sel_done && me.gold >= bc as i64));
-                    let lbl = if !allow_action {
-                        "Снимите паузу".to_string()
-                    } else if !sel_done && !sb_free {
-                        "Сначала изучите технологию".to_string()
-                    } else if me.gold < bc as i64 && !sb_free {
-                        format!("Нужно {} зол.", format_gold_i64(bc as i64))
+
+    let inner = lab_r.shrink2(Vec2::new(8.0 * ui_s, 8.0 * ui_s));
+    let hdr_h = 28.0 * ui_s;
+    let hdr_r = Rect::from_min_size(inner.min, Vec2::new(inner.width(), hdr_h));
+    ui.painter().rect_filled(hdr_r, 6.0 * ui_s, Color32::from_rgb(14, 28, 48));
+    ui.painter().text(
+        Pos2::new(hdr_r.left() + 8.0 * ui_s, hdr_r.center().y),
+        Align2::LEFT_CENTER,
+        "ЛАБОРАТОРИЯ ЭПОХИ",
+        font_bold(11.2 * ui_s),
+        cyan,
+    );
+    ui.painter().text(
+        Pos2::new(hdr_r.right() - 8.0 * ui_s, hdr_r.center().y),
+        Align2::RIGHT_CENTER,
+        format!("{}/30", me.total_branch_levels()),
+        font_bold(11.2 * ui_s),
+        gold,
+    );
+
+    let list_r = Rect::from_min_max(
+        Pos2::new(inner.left(), hdr_r.bottom() + 6.0 * ui_s),
+        inner.max,
+    );
+    let gap_y = 4.0 * ui_s;
+    let card_h = ((list_r.height() - gap_y * 9.0) / 10.0).max(50.0 * ui_s);
+
+    ui.allocate_ui_at_rect(list_r, |ui| {
+        egui::ScrollArea::vertical()
+            .id_source("lab_branches_scroll")
+            .max_height(list_r.height())
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = gap_y;
+                for branch in TechBranch::ALL {
+                    let (card, _) = ui.allocate_exact_size(
+                        Vec2::new(list_r.width() - 4.0 * ui_s, card_h),
+                        egui::Sense::hover(),
+                    );
+                    let resp = ui.interact(card, egui::Id::new(("lab_side_card", branch)), egui::Sense::click());
+                    let cur_lv = me.branch_level(branch);
+                    let active_here = me.active_tech.as_ref().filter(|a| a.branch == branch);
+                    let can_start = me.can_start_branch(branch);
+                    let prereqs_met = branch.prereqs().iter().all(|&req| me.branch_level(req) >= 1);
+                    let is_selected = *state.tab != 0 && *state.selected_branch == branch;
+                    let accent = branch_accent(branch);
+
+                    let border_col = if active_here.is_some() {
+                        cyan
+                    } else if cur_lv >= TechBranch::MAX_LEVEL {
+                        green
+                    } else if cur_lv > 0 {
+                        accent
+                    } else if can_start {
+                        cyan
+                    } else if prereqs_met {
+                        accent.gamma_multiply(0.75)
                     } else {
-                        format!("Усилить +{}% ({} зол.)", (lv + 1) * 10, if sb_free { "0".to_string() } else { format_gold_i64(bc as i64) })
+                        locked_col
                     };
-                    if tactical_button(ui, &lbl, if can { ACCENT_GREEN } else { orange }, Vec2::new(cw, 44.0 * ui_s), can, Some(UiIcon::Bolt), None).clicked() {
-                        pending_actions.push(PlayerAction::UpgradeTechBonus(inspect_tier));
+                    let fill_col = if is_selected {
+                        Color32::from_rgba_unmultiplied(18, 46, 74, 246)
+                    } else if active_here.is_some() {
+                        Color32::from_rgba_unmultiplied(12, 44, 68, 244)
+                    } else if cur_lv >= TechBranch::MAX_LEVEL {
+                        Color32::from_rgba_unmultiplied(14, 42, 34, 236)
+                    } else if prereqs_met {
+                        Color32::from_rgba_unmultiplied(12, 26, 44, 236)
+                    } else {
+                        Color32::from_rgba_unmultiplied(13, 18, 30, 224)
+                    };
+                    let draw_border = if is_selected || resp.hovered() { Color32::WHITE } else { border_col };
+                    draw_chamfer_panel(
+                        ui.painter(),
+                        card,
+                        7.0 * ui_s,
+                        fill_col,
+                        draw_border,
+                        is_selected || active_here.is_some() || can_start,
+                    );
+
+                    // Left icon dot + Epoch title + Tier/Unlock badge
+                    let ic_c = Pos2::new(card.left() + 18.0 * ui_s, card.center().y);
+                    ui.painter().circle_filled(ic_c, 12.0 * ui_s, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 28));
+                    draw_icon(ui.painter(), ic_c, 14.0 * ui_s, branch_icon(branch), accent);
+
+                    let title_x = card.left() + 36.0 * ui_s;
+                    ui.painter().with_clip_rect(card.shrink2(Vec2::new(4.0, 0.0))).text(
+                        Pos2::new(title_x, card.top() + 14.0 * ui_s),
+                        Align2::LEFT_CENTER,
+                        branch.epoch_title(snap.theme),
+                        font_bold(11.0 * ui_s),
+                        Color32::WHITE,
+                    );
+
+                    // Level badge on top-right
+                    let tag = match branch {
+                        TechBranch::Defense => "[2]·",
+                        TechBranch::Energy => "[3/4]·",
+                        TechBranch::Artillery => "[5]·",
+                        TechBranch::Robotics => "[6]·",
+                        TechBranch::Special => "300K·",
+                        _ => "",
+                    };
+                    ui.painter().text(
+                        Pos2::new(card.right() - 8.0 * ui_s, card.top() + 14.0 * ui_s),
+                        Align2::RIGHT_CENTER,
+                        format!("{tag}{cur_lv}/3"),
+                        font_bold(10.0 * ui_s),
+                        if cur_lv >= 3 { green } else if prereqs_met { accent } else { locked_col },
+                    );
+
+                    // Bottom line inside card: live progress OR incremental cost & timer
+                    if let Some(act) = active_here {
+                        let frac = (1.0 - act.remaining_sec / act.total_sec.max(0.1)).clamp(0.0, 1.0);
+                        let pb = Rect::from_min_size(
+                            Pos2::new(title_x, card.bottom() - 17.0 * ui_s),
+                            Vec2::new(card.right() - title_x - 8.0 * ui_s, 11.0 * ui_s),
+                        );
+                        ui.painter().rect_filled(pb, 3.0, Color32::from_rgb(12, 24, 40));
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(pb.min, Vec2::new(pb.width() * frac, pb.height())),
+                            3.0,
+                            Color32::from_rgba_unmultiplied(56, 206, 255, 175),
+                        );
+                        ui.painter().text(
+                            pb.center(),
+                            Align2::CENTER_CENTER,
+                            format!("{:.0} с", act.remaining_sec.max(0.0)),
+                            font_bold(9.0 * ui_s),
+                            Color32::WHITE,
+                        );
+                    } else if cur_lv >= TechBranch::MAX_LEVEL {
+                        ui.painter().text(
+                            Pos2::new(title_x, card.bottom() - 13.0 * ui_s),
+                            Align2::LEFT_CENTER,
+                            "Максимум (3/3)",
+                            FontId::proportional(9.8 * ui_s),
+                            green,
+                        );
+                    } else if let (Some(cost), Some(eff_dur)) = (
+                        me.effective_branch_cost(branch, snap.mode),
+                        me.effective_branch_duration(branch),
+                    ) {
+                        let aff = me.gold >= cost as i64 && prereqs_met;
+                        ui.painter().text(
+                            Pos2::new(title_x, card.bottom() - 13.0 * ui_s),
+                            Align2::LEFT_CENTER,
+                            format!("{} зол.", format_gold_i64(cost as i64)),
+                            font_bold(10.2 * ui_s),
+                            if aff { gold } else { TEXT_SECONDARY },
+                        );
+                        ui.painter().text(
+                            Pos2::new(card.right() - 8.0 * ui_s, card.bottom() - 13.0 * ui_s),
+                            Align2::RIGHT_CENTER,
+                            format!("{:.0} с", eff_dur),
+                            FontId::proportional(10.0 * ui_s),
+                            if prereqs_met { cyan } else { locked_col },
+                        );
                     }
-                } else {
-                    ui.label(RichText::new("Максимум (+30%) достигнут!").size(14.0 * ui_s).color(orange));
+
+                    let tip = format!(
+                        "{} ({})\n{}\nКлик — открыть в инспекторе · 2×клик — начать исследование",
+                        branch.epoch_title(snap.theme),
+                        branch.category_name(),
+                        branch.epoch_desc(snap.theme),
+                    );
+                    let resp = resp.on_hover_text(tip);
+                    if resp.double_clicked() && allow_action && can_start && me.active_tech.is_none() {
+                        *state.selected_branch = branch;
+                        *state.tab = 1;
+                        pending_actions.push(PlayerAction::StartTechBranch(branch));
+                    } else if resp.clicked() {
+                        *state.selected_branch = branch;
+                        *state.tab = 1;
+                    }
                 }
-            } else if sel_done {
-                if tactical_button(ui, "К модулю урона (+10%..+30%)", orange, Vec2::new(cw, 44.0 * ui_s), true, Some(UiIcon::Bolt), None).clicked() {
-                    *state.tab_bonus = true;
-                }
-            } else if let Some(cost) = research_node_cost(inspect_tier, snap.mode) {
-                let can = sel_avail && me.gold >= cost as i64 && allow_action;
-                let lbl = if !allow_action {
-                    "Игра на паузе".to_string()
-                } else if !sel_avail {
-                    "Сначала откройте требования".to_string()
-                } else if me.gold < cost as i64 {
-                    format!("Нужно {} зол.", format_gold_i64(cost as i64))
-                } else {
-                    format!("Открыть мгновенно ({} зол.)", format_gold_i64(cost as i64))
-                };
-                if tactical_button(ui, &lbl, if can { ACCENT_GREEN } else { gold }, Vec2::new(cw, 44.0 * ui_s), can, Some(UiIcon::Tech), None).clicked() {
-                    pending_actions.push(PlayerAction::UnlockTech(inspect_tier));
-                }
-            }
-        });
+            });
     });
 }

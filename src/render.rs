@@ -34,36 +34,36 @@ pub struct SkinVisualStyle {
     pub sparkle: Color32,
 }
 
-/// Purely cosmetic visual shader palette for Epoch 2077 Silver & Gold collections.
-pub fn skin_visual_style(theme: VisualTheme, skin: SkinId) -> Option<SkinVisualStyle> {
-    if theme != VisualTheme::SciFi || skin == SkinId::Standard2077 {
+/// Purely cosmetic visual shader palette applied across ALL epochs (1500, 2026, 2077).
+pub fn skin_visual_style(_theme: VisualTheme, skin: SkinId) -> Option<SkinVisualStyle> {
+    if skin == SkinId::Standard2077 {
         return None;
     }
     Some(match skin {
         SkinId::Standard2077 => unreachable!(),
         SkinId::SilverChrome => SkinVisualStyle {
-            sprite_tint: Color32::from_rgb(230, 238, 250),
-            metal_rim: Color32::from_rgb(208, 226, 246),
-            core_glow: Color32::from_rgb(226, 244, 255),
-            sparkle: Color32::from_rgb(248, 252, 255),
+            sprite_tint: Color32::from_rgb(112, 198, 255),
+            metal_rim: Color32::from_rgb(165, 240, 255),
+            core_glow: Color32::from_rgb(56, 224, 255),
+            sparkle: Color32::from_rgb(224, 252, 255),
         },
         SkinId::SilverValkyrie => SkinVisualStyle {
-            sprite_tint: Color32::from_rgb(206, 228, 255),
-            metal_rim: Color32::from_rgb(164, 214, 255),
-            core_glow: Color32::from_rgb(196, 234, 255),
-            sparkle: Color32::from_rgb(232, 248, 255),
+            sprite_tint: Color32::from_rgb(196, 118, 255),
+            metal_rim: Color32::from_rgb(232, 114, 255),
+            core_glow: Color32::from_rgb(214, 72, 255),
+            sparkle: Color32::from_rgb(252, 210, 255),
         },
         SkinId::GoldImperial => SkinVisualStyle {
-            sprite_tint: Color32::from_rgb(255, 224, 134),
-            metal_rim: Color32::from_rgb(251, 191, 36),
-            core_glow: Color32::from_rgb(253, 224, 71),
-            sparkle: Color32::from_rgb(255, 248, 196),
+            sprite_tint: Color32::from_rgb(255, 186, 48),
+            metal_rim: Color32::from_rgb(255, 218, 36),
+            core_glow: Color32::from_rgb(255, 200, 0),
+            sparkle: Color32::from_rgb(255, 252, 200),
         },
         SkinId::GoldSolaris => SkinVisualStyle {
-            sprite_tint: Color32::from_rgb(255, 206, 86),
-            metal_rim: Color32::from_rgb(245, 158, 11),
-            core_glow: Color32::from_rgb(254, 240, 138),
-            sparkle: Color32::from_rgb(255, 252, 220),
+            sprite_tint: Color32::from_rgb(255, 92, 82),
+            metal_rim: Color32::from_rgb(255, 58, 76),
+            core_glow: Color32::from_rgb(255, 86, 42),
+            sparkle: Color32::from_rgb(255, 218, 175),
         },
     })
 }
@@ -4542,9 +4542,9 @@ fn draw_citadel(
     ));
     if let Some(ss) = style {
         painter.add(Shape::convex_polygon(
-            ArenaTransform::ground_disk(center, tile * 1.24),
-            Color32::TRANSPARENT,
-            Stroke::new((tile * 0.032).clamp(1.0, 1.8), ss.sparkle.gamma_multiply(0.55)),
+            ArenaTransform::ground_disk(center, tile * 1.28),
+            Color32::from_rgba_unmultiplied(ss.core_glow.r(), ss.core_glow.g(), ss.core_glow.b(), 36),
+            Stroke::new((tile * 0.044).clamp(1.4, 2.4), ss.metal_rim),
         ));
     }
 
@@ -4806,9 +4806,9 @@ fn draw_tower(
     // Owner ring, metallic Silver/Gold cosmetic collar & high-tier aura
     if let Some(ss) = style {
         painter.add(Shape::convex_polygon(
-            ArenaTransform::ground_disk(center, tile * 0.51),
-            Color32::from_rgba_unmultiplied(ss.core_glow.r(), ss.core_glow.g(), ss.core_glow.b(), 26),
-            Stroke::new(1.5_f32, ss.metal_rim),
+            ArenaTransform::ground_disk(center, tile * 0.54),
+            Color32::from_rgba_unmultiplied(ss.core_glow.r(), ss.core_glow.g(), ss.core_glow.b(), 46),
+            Stroke::new(1.9_f32, ss.metal_rim),
         ));
     }
     if tower.level >= 2 {
@@ -5098,9 +5098,10 @@ fn draw_projectile(
         .unwrap_or(pal.tower_colors[proj.kind.index()]);
     if let Some(ss) = skin_style {
         painter.line_segment(
-            [pos - dir * (tile * 0.44), pos + dir * (tile * 0.14)],
-            Stroke::new((tile * 0.14).clamp(2.2, 5.5), ss.metal_rim.gamma_multiply(0.42)),
+            [pos - dir * (tile * 0.48), pos + dir * (tile * 0.16)],
+            Stroke::new((tile * 0.18).clamp(2.6, 6.8), Color32::from_rgba_unmultiplied(ss.core_glow.r(), ss.core_glow.g(), ss.core_glow.b(), 155)),
         );
+        painter.circle_filled(pos + dir * (tile * 0.08), (tile * 0.065).max(1.8), ss.sparkle);
     }
 
     match (theme, proj.kind) {

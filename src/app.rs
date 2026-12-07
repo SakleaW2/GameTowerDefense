@@ -13,8 +13,7 @@ use crate::model::{
     base_repair_cost, econ_upgrade_cost, format_compact_hp, format_gold_i64, format_spaced_i64,
     AbilityKind, ActiveTechResearch, BiomeKind, BotDifficulty, ChaosEvent, Farm, GameMode,
     MapLayout, MatchConfig, MatchTimeLimit, PlayerAction, PlayerId, SandboxCmd, SimSnapshot, SkinId, TechBranch,
-    TowerKind, UnitKind, FARM_INCOME_INTERVAL, MAX_ACTIVE_SENT_BOSS, MAX_ACTIVE_SENT_MINIBOSS,
-    MAX_ACTIVE_SENT_TOTAL, MAX_PLAYERS, MAX_TOWERS_PER_PLAYER, RESEARCH_TREE,
+    TowerKind, UnitKind, FARM_INCOME_INTERVAL, MAX_PLAYERS, MAX_TOWERS_PER_PLAYER, RESEARCH_TREE,
 };
 use crate::ui_sandbox::{
     format_speed, show_sandbox_workbench, tool_to_tile_prop, SandboxTool, SandboxUiState,
@@ -105,6 +104,7 @@ pub struct BastionApp {
     show_messages_modal: bool,
     show_currency_modal: bool,
     show_skin_shop: bool,
+    shop_preview_theme: VisualTheme,
     show_network_modal: bool,
     sandbox_ui: SandboxUiState,
     match_reward_recorded: bool,
@@ -211,6 +211,7 @@ impl BastionApp {
             show_messages_modal: false,
             show_currency_modal: false,
             show_skin_shop: false,
+            shop_preview_theme: default_theme,
             show_network_modal: false,
             sandbox_ui: SandboxUiState::default(),
             match_reward_recorded: false,
@@ -1570,6 +1571,7 @@ impl eframe::App for BastionApp {
             let act = crate::ui_shop::show_skin_shop_modal(
                 ctx,
                 &mut self.show_skin_shop,
+                &mut self.shop_preview_theme,
                 &self.profile,
                 &self.assets,
                 self.ui_time,
@@ -1589,7 +1591,7 @@ impl eframe::App for BastionApp {
                     if self.profile.equip_skin(skin) {
                         self.persist_profile();
                         self.sync_equipped_skin_to_network();
-                        self.set_toast(format!("Надет скин 2077: {}", skin.display_name()));
+                        self.set_toast(format!("Надет скин: {}", skin.display_name()));
                     }
                 }
                 crate::ui_shop::ShopAction::OpenCurrencyExchange => {
@@ -1777,6 +1779,7 @@ impl eframe::App for BastionApp {
                         self.show_currency_modal = true;
                     }
                     "shop" => {
+                        self.shop_preview_theme = self.draft_theme;
                         self.show_skin_shop = true;
                     }
                     "showcase2077" => {
@@ -2611,7 +2614,8 @@ impl BastionApp {
                 self.screen = AppScreen::SoloSetup;
             }
 
-            if draw_menu_action_btn(ui, r1080(1312.0, 846.0, 288.0, 76.0), "Скины 2077", UiIcon::Crown, false, s).clicked() {
+            if draw_menu_action_btn(ui, r1080(1312.0, 846.0, 288.0, 76.0), "Скины (Все)", UiIcon::Crown, false, s).clicked() {
+                self.shop_preview_theme = self.draft_theme;
                 self.show_skin_shop = true;
             }
 
@@ -2696,13 +2700,10 @@ impl BastionApp {
                     ui.label(RichText::new(self.draft_theme.short_desc()).size(14.5 * layout.scale).color(PALE));
                 });
             });
-            if self.draft_theme == VisualTheme::SciFi {
-                let skin_lbl = format!("Скины 2077: {}", self.profile.equipped_scifi_skin.display_name());
-                if layout.button(ui, [540.0, 624.0, 236.0, 36.0], &skin_lbl, Some(UiIcon::Crown), false, true).clicked() {
-                    self.show_skin_shop = true;
-                }
-            } else {
-                layout.text(ui, [540.0, 626.0, 236.0, 30.0], "Эпоха задаётся в меню", 14.0, MUTED, false);
+            let skin_lbl = format!("Скины: {}", self.profile.equipped_scifi_skin.display_name());
+            if layout.button(ui, [540.0, 624.0, 236.0, 36.0], &skin_lbl, Some(UiIcon::Crown), false, true).clicked() {
+                self.shop_preview_theme = self.draft_theme;
+                self.show_skin_shop = true;
             }
 
             // Section 2 right: Expanded Battle Settings (2 clean columns)
@@ -3532,10 +3533,8 @@ impl BastionApp {
             self.research_tab_bonus = false;
             if let Some(b) = crate::ui_research::tower_unlock_branch(lk) {
                 self.selected_tech_branch = b;
-                self.research_tab = 0;
-            } else {
-                self.research_tab = 1;
             }
+            self.research_tab = 1;
             self.show_research = true;
             self.set_toast(format!(
                 "Откройте «{}» в Древе исследований [B] (Тир {})!",
@@ -4047,21 +4046,21 @@ impl BastionApp {
                 let is_sb = snap.mode == GameMode::Sandbox;
                 let sending = snap.mode.allows_sending() || is_sb;
                 let target = self.target_opponent.and_then(|id| snap.players.get(id.index())).filter(|player| !player.eliminated);
-                let (sent_total, sent_mini, sent_boss) = snap.active_sent_counts(local_player);
+                let (sent_total, _, _) = snap.active_sent_counts(local_player);
                 let label = if is_sb {
                     "Быстрый спавн врагов на карту [Q..V]".to_string()
                 } else if snap.mode == GameMode::TugOfWar {
                     let lane = if self.selected_lane == 0 { "Верхняя" } else { "Нижняя" };
-                    format!("Отправка ({sent_total}/{MAX_ACTIVE_SENT_TOTAL}) · {lane} [Tab]")
+                    format!("Отправка ({sent_total}) · {lane} [Tab]")
                 } else if snap.mode == GameMode::Triumvirate {
                     let t_name = target.map(|t| t.name.as_str()).unwrap_or("—");
-                    format!("Цель: {t_name} ({sent_total}/{MAX_ACTIVE_SENT_TOTAL}) [Tab]")
+                    format!("Цель: {t_name} · в бою: {sent_total} [Tab]")
                 } else if let Some(target) = target.filter(|_| snap.mode.allows_sending()) {
-                    format!("Отправка · {} ({sent_total}/{MAX_ACTIVE_SENT_TOTAL}) [Tab]", target.name)
+                    format!("Отправка · {} ({sent_total}) [Tab]", target.name)
                 } else {
                     "Отправка врагов".to_string()
                 };
-                hud.text(ui, [1104.0, 14.0, 358.0, 26.0], &label, 17.0, if sent_total >= MAX_ACTIVE_SENT_TOTAL && !is_sb { ACCENT_RED } else { PALE }, false);
+                hud.text(ui, [1104.0, 14.0, 358.0, 26.0], &label, 17.0, PALE, false);
                 if snap.mode == GameMode::TugOfWar && hud.button(ui, [1545.0, 15.0, 108.0, 26.0], "Линия", None, false, can_act).clicked() {
                     self.selected_lane = 1 - self.selected_lane;
                 } else if snap.mode == GameMode::Triumvirate {
@@ -4090,30 +4089,19 @@ impl BastionApp {
                 for (index, kind) in UnitKind::ALL.into_iter().enumerate() {
                     let x = 1102.0 + index as f32 * 62.0;
                     let cost = if is_sb { 0 } else { kind.dynamic_send_cost(wave) };
-                    let under_limit = is_sb || snap.can_send_within_limit(local_player, kind);
-                    let enabled = sending && can_act && under_limit && (is_sb || (me.gold >= cost as i64 && (target.is_some() || snap.mode == GameMode::TugOfWar)));
+                    let enabled = sending && can_act && (is_sb || (me.gold >= cost as i64 && (target.is_some() || snap.mode == GameMode::TugOfWar)));
                     let card = [x, 49.0, 58.0, 108.0];
                     let response = ui.interact(hud.rect(card), ui.make_persistent_id(("send", kind)),
                         if enabled { egui::Sense::click() } else { egui::Sense::hover() });
                     let card_border = if response.hovered() && enabled {
                         CYAN
-                    } else if !under_limit {
-                        Color32::from_rgb(138, 52, 62)
                     } else if kind == UnitKind::Overlord {
                         Color32::from_rgb(244, 63, 94)
                     } else {
                         BORDER_STRONG
                     };
                     hud.panel(ui, card, card_border);
-                    if !is_sb && kind == UnitKind::Overlord {
-                        hud.text(ui, [x + 5.0, 52.0, 18.0, 18.0], kind.hotkey(), 14.0, Color32::from_rgb(254, 202, 202), false);
-                        hud.text(ui, [x + 28.0, 52.0, 26.0, 18.0], &format!("{sent_boss}/{MAX_ACTIVE_SENT_BOSS}"), 12.0, if sent_boss >= MAX_ACTIVE_SENT_BOSS { ACCENT_RED } else { ACCENT_GOLD }, false);
-                    } else if !is_sb && kind == UnitKind::Boss {
-                        hud.text(ui, [x + 5.0, 52.0, 18.0, 18.0], kind.hotkey(), 14.0, MUTED, false);
-                        hud.text(ui, [x + 28.0, 52.0, 26.0, 18.0], &format!("{sent_mini}/{MAX_ACTIVE_SENT_MINIBOSS}"), 12.0, if sent_mini >= MAX_ACTIVE_SENT_MINIBOSS { ACCENT_RED } else { ACCENT_GOLD }, false);
-                    } else {
-                        hud.text(ui, [x + 2.0, 52.0, 54.0, 19.0], kind.hotkey(), 15.5, if kind == UnitKind::Overlord { Color32::from_rgb(254, 202, 202) } else { MUTED }, true);
-                    }
+                    hud.text(ui, [x + 2.0, 52.0, 54.0, 19.0], kind.hotkey(), 15.5, if kind == UnitKind::Overlord { Color32::from_rgb(254, 202, 202) } else { MUTED }, true);
                     hud.sprite_uv(
                         ui,
                         self.assets.unit_sprite(snap.theme, kind),
@@ -4133,26 +4121,17 @@ impl BastionApp {
                     if !is_sb {
                         hud.text(ui, [x + 2.0, 127.0, 54.0, 25.0], &format_gold(cost as i64), 19.5, if enabled { ACCENT_GOLD } else { MUTED }, true);
                     }
-                    let limit_line = format!(
-                        "\nЛимит: Босс {sent_boss}/{MAX_ACTIVE_SENT_BOSS} · Мини {sent_mini}/{MAX_ACTIVE_SENT_MINIBOSS} · Всего {sent_total}/{MAX_ACTIVE_SENT_TOTAL}"
-                    );
                     let tooltip = if is_sb {
                         format!("{} [{}] · Спавн на вход карты", snap.theme.unit_name(kind), kind.hotkey())
-                    } else if !under_limit {
-                        format!(
-                            "{} [{}] — ЛИМИТ ИСЧЕРПАН{limit_line}\nДождитесь гибели отправленных врагов.",
-                            snap.theme.unit_name(kind),
-                            kind.hotkey()
-                        )
                     } else if snap.mode.allows_sending() {
                         format!(
-                            "{} [{}] · {} зол.\nHP {} · Награда +{} · Прорыв +{}{limit_line}",
+                            "{} [{}] · {} зол.\nHP {} · Награда +{} · Прорыв +{}\nБез лимита спавна (цена растёт с волнами)",
                             snap.theme.unit_name(kind),
                             kind.hotkey(),
                             format_gold(cost as i64),
                             format_compact_hp(kind.base_stats().max_hp),
                             kind.base_stats().kill_reward,
-                            kind.breach_bounty(wave)
+                            kind.breach_bounty(wave),
                         )
                     } else {
                         "В выживании действуют общие волны".to_string()
