@@ -53,7 +53,7 @@ impl VisualTheme {
 
     pub fn superweapon_name(self) -> &'static str {
         match self {
-            VisualTheme::Fantasy => "Небесный суд",
+            VisualTheme::Fantasy => "Огненный катаклизм",
             VisualTheme::Military => "Ядерный удар",
             VisualTheme::SciFi => "Орбитальный ядерный удар",
         }
@@ -61,9 +61,9 @@ impl VisualTheme {
 
     pub fn superweapon_desc(self) -> &'static str {
         match self {
-            VisualTheme::Fantasy => "Призывает карающий солнечный столб небесного огня на вражеский бастион.",
-            VisualTheme::Military => "Стратегическая боеголовка сметает оборону и наносит сокрушительный урон Цитадели.",
-            VisualTheme::SciFi => "Орбитальный аннигиляционный залп 2077 года пробивает щиты и сжигает силы врага.",
+            VisualTheme::Fantasy => "Обрушивает раскалённые метеоры и шквал осадных камней с огнём и дымом на врага.",
+            VisualTheme::Military => "Сбрасывает ядерную бомбу: падение с неба, ослепительная вспышка и ядерный гриб дыма.",
+            VisualTheme::SciFi => "Орбитальный аннигиляционный залп с космоса пробивает щиты и сжигает силы врага.",
         }
     }
 
@@ -132,6 +132,7 @@ impl VisualTheme {
             (VisualTheme::SciFi, UnitKind::Healer) => "Мед-дрон",
             (VisualTheme::SciFi, UnitKind::Specter) => "Фантом-щит",
             (VisualTheme::SciFi, UnitKind::Boss) => "Титан-Мех",
+            (VisualTheme::SciFi, UnitKind::Overlord) => "Кибер-Колосс",
 
             (VisualTheme::Fantasy, UnitKind::Scout) => "Гоблин-бегун",
             (VisualTheme::Fantasy, UnitKind::Soldier) => "Орк-рубака",
@@ -141,6 +142,7 @@ impl VisualTheme {
             (VisualTheme::Fantasy, UnitKind::Healer) => "Тёмный жрец",
             (VisualTheme::Fantasy, UnitKind::Specter) => "Дух бастиона",
             (VisualTheme::Fantasy, UnitKind::Boss) => "Древний дракон",
+            (VisualTheme::Fantasy, UnitKind::Overlord) => "Дракон-Колосс",
 
             (VisualTheme::Military, UnitKind::Scout) => "Мото-разведка",
             (VisualTheme::Military, UnitKind::Soldier) => "Штурмовики",
@@ -150,6 +152,7 @@ impl VisualTheme {
             (VisualTheme::Military, UnitKind::Healer) => "БРЭМ ремонта",
             (VisualTheme::Military, UnitKind::Specter) => "Стелс-боец",
             (VisualTheme::Military, UnitKind::Boss) => "Тяжёлый танк",
+            (VisualTheme::Military, UnitKind::Overlord) => "Титан Апокалипсис",
         }
     }
 
@@ -183,6 +186,7 @@ impl VisualTheme {
                     Color32::from_rgb(74, 222, 128),  // Healer
                     Color32::from_rgb(167, 139, 250), // Specter
                     Color32::from_rgb(239, 68, 68),   // Boss
+                    Color32::from_rgb(244, 63, 94),   // Overlord
                 ],
             },
             VisualTheme::Fantasy => ThemePalette {
@@ -213,6 +217,7 @@ impl VisualTheme {
                     Color32::from_rgb(134, 239, 172), // Priest
                     Color32::from_rgb(125, 211, 252), // Spirit
                     Color32::from_rgb(220, 38, 38),   // Dragon
+                    Color32::from_rgb(249, 115, 22),  // Overlord Dragon
                 ],
             },
             VisualTheme::Military => ThemePalette {
@@ -243,6 +248,7 @@ impl VisualTheme {
                     Color32::from_rgb(74, 222, 128),  // Repair APC
                     Color32::from_rgb(125, 211, 252), // Stealth
                     Color32::from_rgb(185, 28, 28),   // Heavy Tank
+                    Color32::from_rgb(245, 158, 11),  // Apocalypse Overlord
                 ],
             },
         }
@@ -269,5 +275,5 @@ pub struct ThemePalette {
     #[allow(dead_code)]
     pub panel_border: Color32,
     pub tower_colors: [Color32; 6],
-    pub unit_colors: [Color32; 8],
+    pub unit_colors: [Color32; 9],
 }

@@ -2,8 +2,8 @@ use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, Ric
 
 use crate::assets::GameAssets;
 use crate::model::{
-    research_node_cost, tech_bonus_cost, PlayerAction, PlayerId, SimSnapshot, TechBranch,
-    TowerKind, RESEARCH_TREE,
+    research_node_cost, tech_bonus_cost, GameMode, PlayerAction, PlayerId, SimSnapshot,
+    TechBranch, TowerKind, RESEARCH_TREE,
 };
 use crate::ui_kit::{
     draw_chamfer_panel, draw_icon, font_bold, tactical_button, UiIcon, ACCENT_BLUE, ACCENT_CYAN,
@@ -912,9 +912,10 @@ fn draw_10_branch_tab(
                     });
                 });
                 ui.add_space(8.0 * ui_s);
+                let allow_action = !input.is_paused || snap.mode == GameMode::Sandbox;
                 let busy = me.active_tech.is_some();
-                let can_buy = prereqs_met && !busy && me.gold >= cost && !input.is_paused;
-                let btn_lbl = if input.is_paused {
+                let can_buy = prereqs_met && !busy && me.gold >= cost && allow_action;
+                let btn_lbl = if !allow_action {
                     "Игра на паузе".to_string()
                 } else if busy {
                     "Идёт другое исследование...".to_string()
@@ -1038,7 +1039,9 @@ fn draw_legacy_tier_tab(
         let br = bonus_rects[i];
         let blv = me.bonus_level(tier_num);
         let b_sel = inspect_tier == tier_num && *state.tab_bonus;
-        let b_resp = ui.interact(br, egui::Id::new(("leg_bonus", i)), egui::Sense::click());
+        let allow_action = !input.is_paused || snap.mode == GameMode::Sandbox;
+        let top_hit = Rect::from_min_max(br.min, Pos2::new(br.right(), br.bottom() - 26.0 * ui_s));
+        let b_resp = ui.interact(top_hit, egui::Id::new(("leg_bonus", i)), egui::Sense::click());
         draw_chamfer_panel(
             ui.painter(),
             br,
@@ -1050,8 +1053,28 @@ fn draw_legacy_tier_tab(
         ui.painter().text(Pos2::new(br.left() + 8.0 * ui_s, br.top() + 13.0 * ui_s), Align2::LEFT_CENTER, format!("Модуль +{}%", blv * 10), FontId::proportional(10.5 * ui_s), orange);
         for s in 0..3_u8 {
             let sr = Rect::from_min_size(Pos2::new(br.left() + 8.0 * ui_s + s as f32 * 44.0 * ui_s, br.bottom() - 24.0 * ui_s), Vec2::new(40.0 * ui_s, 14.0 * ui_s));
-            ui.painter().rect_filled(sr, 3.0, if blv > s { orange } else { Color32::from_rgb(36, 26, 22) });
+            let s_resp = ui.interact(sr, egui::Id::new(("leg_bonus_pill", i, s)), egui::Sense::click());
+            let step_cost = tech_bonus_cost(tier_num, blv, snap.mode);
+            let sb_free = snap.mode == GameMode::Sandbox;
+            let can_step = blv == s && allow_action && (sb_free || (done && step_cost.is_some_and(|c| me.gold >= c)));
+            let fill_col = if blv > s {
+                orange
+            } else if can_step && s_resp.hovered() {
+                ACCENT_GREEN
+            } else if can_step {
+                Color32::from_rgb(70, 56, 26)
+            } else {
+                Color32::from_rgb(36, 26, 22)
+            };
+            ui.painter().rect_filled(sr, 3.0, fill_col);
             ui.painter().text(sr.center(), Align2::CENTER_CENTER, format!("+{}%", (s + 1) * 10), FontId::proportional(9.5 * ui_s), Color32::WHITE);
+            if s_resp.clicked() {
+                *state.selected_tier = Some(tier_num);
+                *state.tab_bonus = true;
+                if blv == s && allow_action {
+                    pending_actions.push(PlayerAction::UpgradeTechBonus(tier_num));
+                }
+            }
         }
         if b_resp.clicked() {
             *state.selected_tier = Some(tier_num);
@@ -1063,6 +1086,8 @@ fn draw_legacy_tier_tab(
     let node = &RESEARCH_TREE[sel_idx];
     let sel_done = me.has_tech(inspect_tier);
     let sel_avail = me.can_unlock_tech(inspect_tier);
+    let allow_action = !input.is_paused || snap.mode == GameMode::Sandbox;
+    let sb_free = snap.mode == GameMode::Sandbox;
     draw_chamfer_panel(ui.painter(), insp_r, 12.0 * ui_s, Color32::from_rgba_unmultiplied(10, 22, 38, 246), if *state.tab_bonus { orange } else { cyan }, true);
     let insp_in = insp_r.shrink(16.0 * ui_s);
     ui.allocate_ui_at_rect(insp_in, |ui| {
@@ -1075,8 +1100,17 @@ fn draw_legacy_tier_tab(
             if *state.tab_bonus {
                 let lv = me.bonus_level(inspect_tier);
                 if let Some(bc) = tech_bonus_cost(inspect_tier, lv, snap.mode) {
-                    let can = sel_done && me.gold >= bc && !input.is_paused;
-                    if tactical_button(ui, &format!("Усилить +{}% ({} зол.)", (lv + 1) * 10, bc), if can { ACCENT_GREEN } else { orange }, Vec2::new(cw, 44.0 * ui_s), can, Some(UiIcon::Bolt), None).clicked() {
+                    let can = allow_action && (sb_free || (sel_done && me.gold >= bc));
+                    let lbl = if !allow_action {
+                        "Снимите паузу".to_string()
+                    } else if !sel_done && !sb_free {
+                        "Сначала изучите технологию".to_string()
+                    } else if me.gold < bc && !sb_free {
+                        format!("Нужно {} зол.", bc)
+                    } else {
+                        format!("Усилить +{}% ({} зол.)", (lv + 1) * 10, if sb_free { 0 } else { bc })
+                    };
+                    if tactical_button(ui, &lbl, if can { ACCENT_GREEN } else { orange }, Vec2::new(cw, 44.0 * ui_s), can, Some(UiIcon::Bolt), None).clicked() {
                         pending_actions.push(PlayerAction::UpgradeTechBonus(inspect_tier));
                     }
                 } else {
@@ -1087,8 +1121,16 @@ fn draw_legacy_tier_tab(
                     *state.tab_bonus = true;
                 }
             } else if let Some(cost) = research_node_cost(inspect_tier, snap.mode) {
-                let can = sel_avail && me.gold >= cost && !input.is_paused;
-                let lbl = if !sel_avail { "Сначала откройте требования".to_string() } else if me.gold < cost { format!("Нужно {} зол.", cost) } else { format!("Открыть мгновенно ({} зол.)", cost) };
+                let can = sel_avail && me.gold >= cost && allow_action;
+                let lbl = if !allow_action {
+                    "Игра на паузе".to_string()
+                } else if !sel_avail {
+                    "Сначала откройте требования".to_string()
+                } else if me.gold < cost {
+                    format!("Нужно {} зол.", cost)
+                } else {
+                    format!("Открыть мгновенно ({} зол.)", cost)
+                };
                 if tactical_button(ui, &lbl, if can { ACCENT_GREEN } else { gold }, Vec2::new(cw, 44.0 * ui_s), can, Some(UiIcon::Tech), None).clicked() {
                     pending_actions.push(PlayerAction::UnlockTech(inspect_tier));
                 }

@@ -278,6 +278,8 @@ impl BotController {
                 if let Some(kind) = unit {
                     let lane = if sim.config.mode == GameMode::TugOfWar {
                         self.rng.gen_range(0..=1)
+                    } else if sim.config.mode == GameMode::Triumvirate {
+                        if self.rng.gen_bool(0.75) { 0 } else { 1 }
                     } else {
                         0
                     };
@@ -502,6 +504,13 @@ impl BotController {
         let wave = sim.wave;
         if self.difficulty == BotDifficulty::Easy && self.rng.gen_bool(0.55) {
             return None;
+        }
+        if self.difficulty != BotDifficulty::Easy
+            && wave >= 9
+            && budget >= UnitKind::Overlord.dynamic_send_cost(wave)
+            && self.rng.gen_bool(0.32)
+        {
+            return Some(UnitKind::Overlord);
         }
         if wave >= 5
             && budget >= UnitKind::Boss.dynamic_send_cost(wave)

@@ -8,8 +8,10 @@ pub struct GameAssets {
     iso_portals: [TextureHandle; 3],
     iso_towers: [[TextureHandle; 6]; 3],
     iso_tower_sheets: [[TextureHandle; 6]; 3],
+    tower_level_icons: [[[TextureHandle; 4]; 6]; 3],
+    tower_level_sheets: [[[TextureHandle; 4]; 6]; 3],
     iso_farm_sheets: [TextureHandle; 3],
-    iso_units: [[TextureHandle; 8]; 3],
+    iso_units: [[TextureHandle; 9]; 3],
     pub props: [[TextureHandle; 3]; 3],
     pub tex_terrain: [TextureHandle; 3],
     pub tex_road: [TextureHandle; 3],
@@ -94,6 +96,246 @@ impl GameAssets {
             ],
         ];
 
+        // Progressive Clash-of-Clans visual upgrades across all 3 epochs (Lv.2..Lv.5; Lv.1 uses iso_towers / iso_tower_sheets)
+        let tower_level_icons = [
+            // 0 = SciFi (2077)
+            [
+                [
+                    load_png(ctx, "iso_tw_sf_0_lv2", include_bytes!("../assets/iso/tower_scifi_rapid_lv2.png")),
+                    load_png(ctx, "iso_tw_sf_0_lv3", include_bytes!("../assets/iso/tower_scifi_rapid_lv3.png")),
+                    load_png(ctx, "iso_tw_sf_0_lv4", include_bytes!("../assets/iso/tower_scifi_rapid_lv4.png")),
+                    load_png(ctx, "iso_tw_sf_0_lv5", include_bytes!("../assets/iso/tower_scifi_rapid_lv5.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_sf_1_lv2", include_bytes!("../assets/iso/tower_scifi_slow_lv2.png")),
+                    load_png(ctx, "iso_tw_sf_1_lv3", include_bytes!("../assets/iso/tower_scifi_slow_lv3.png")),
+                    load_png(ctx, "iso_tw_sf_1_lv4", include_bytes!("../assets/iso/tower_scifi_slow_lv4.png")),
+                    load_png(ctx, "iso_tw_sf_1_lv5", include_bytes!("../assets/iso/tower_scifi_slow_lv5.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_sf_2_lv2", include_bytes!("../assets/iso/tower_scifi_splash_lv2.png")),
+                    load_png(ctx, "iso_tw_sf_2_lv3", include_bytes!("../assets/iso/tower_scifi_splash_lv3.png")),
+                    load_png(ctx, "iso_tw_sf_2_lv4", include_bytes!("../assets/iso/tower_scifi_splash_lv4.png")),
+                    load_png(ctx, "iso_tw_sf_2_lv5", include_bytes!("../assets/iso/tower_scifi_splash_lv5.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_sf_3_lv2", include_bytes!("../assets/iso/tower_scifi_tesla_lv2.png")),
+                    load_png(ctx, "iso_tw_sf_3_lv3", include_bytes!("../assets/iso/tower_scifi_tesla_lv3.png")),
+                    load_png(ctx, "iso_tw_sf_3_lv4", include_bytes!("../assets/iso/tower_scifi_tesla_lv4.png")),
+                    load_png(ctx, "iso_tw_sf_3_lv5", include_bytes!("../assets/iso/tower_scifi_tesla_lv5.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_sf_4_lv2", include_bytes!("../assets/iso/tower_scifi_sniper_lv2.png")),
+                    load_png(ctx, "iso_tw_sf_4_lv3", include_bytes!("../assets/iso/tower_scifi_sniper_lv3.png")),
+                    load_png(ctx, "iso_tw_sf_4_lv4", include_bytes!("../assets/iso/tower_scifi_sniper_lv4.png")),
+                    load_png(ctx, "iso_tw_sf_4_lv5", include_bytes!("../assets/iso/tower_scifi_sniper_lv5.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_sf_5_lv2", include_bytes!("../assets/iso/tower_scifi_venom_lv2.png")),
+                    load_png(ctx, "iso_tw_sf_5_lv3", include_bytes!("../assets/iso/tower_scifi_venom_lv3.png")),
+                    load_png(ctx, "iso_tw_sf_5_lv4", include_bytes!("../assets/iso/tower_scifi_venom_lv4.png")),
+                    load_png(ctx, "iso_tw_sf_5_lv5", include_bytes!("../assets/iso/tower_scifi_venom_lv5.png")),
+                ],
+            ],
+            // 1 = Fantasy (1500)
+            [
+                [
+                    load_png(ctx, "iso_tw_fn_0_lv2", include_bytes!("../assets/iso/tower_fantasy_rapid_lv2.png")),
+                    load_png(ctx, "iso_tw_fn_0_lv3", include_bytes!("../assets/iso/tower_fantasy_rapid_lv3.png")),
+                    load_png(ctx, "iso_tw_fn_0_lv4", include_bytes!("../assets/iso/tower_fantasy_rapid_lv4.png")),
+                    load_png(ctx, "iso_tw_fn_0_lv5", include_bytes!("../assets/iso/tower_fantasy_rapid_lv5.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_fn_1_lv2", include_bytes!("../assets/iso/tower_fantasy_slow_lv2.png")),
+                    load_png(ctx, "iso_tw_fn_1_lv3", include_bytes!("../assets/iso/tower_fantasy_slow_lv3.png")),
+                    load_png(ctx, "iso_tw_fn_1_lv4", include_bytes!("../assets/iso/tower_fantasy_slow_lv4.png")),
+                    load_png(ctx, "iso_tw_fn_1_lv5", include_bytes!("../assets/iso/tower_fantasy_slow_lv5.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_fn_2_lv2", include_bytes!("../assets/iso/tower_fantasy_splash_lv2.png")),
+                    load_png(ctx, "iso_tw_fn_2_lv3", include_bytes!("../assets/iso/tower_fantasy_splash_lv3.png")),
+                    load_png(ctx, "iso_tw_fn_2_lv4", include_bytes!("../assets/iso/tower_fantasy_splash_lv4.png")),
+                    load_png(ctx, "iso_tw_fn_2_lv5", include_bytes!("../assets/iso/tower_fantasy_splash_lv5.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_fn_3_lv2", include_bytes!("../assets/iso/tower_fantasy_tesla_lv2.png")),
+                    load_png(ctx, "iso_tw_fn_3_lv3", include_bytes!("../assets/iso/tower_fantasy_tesla_lv3.png")),
+                    load_png(ctx, "iso_tw_fn_3_lv4", include_bytes!("../assets/iso/tower_fantasy_tesla_lv4.png")),
+                    load_png(ctx, "iso_tw_fn_3_lv5", include_bytes!("../assets/iso/tower_fantasy_tesla_lv5.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_fn_4_lv2", include_bytes!("../assets/iso/tower_fantasy_sniper_lv2.png")),
+                    load_png(ctx, "iso_tw_fn_4_lv3", include_bytes!("../assets/iso/tower_fantasy_sniper_lv3.png")),
+                    load_png(ctx, "iso_tw_fn_4_lv4", include_bytes!("../assets/iso/tower_fantasy_sniper_lv4.png")),
+                    load_png(ctx, "iso_tw_fn_4_lv5", include_bytes!("../assets/iso/tower_fantasy_sniper_lv5.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_fn_5_lv2", include_bytes!("../assets/iso/tower_fantasy_venom_lv2.png")),
+                    load_png(ctx, "iso_tw_fn_5_lv3", include_bytes!("../assets/iso/tower_fantasy_venom_lv3.png")),
+                    load_png(ctx, "iso_tw_fn_5_lv4", include_bytes!("../assets/iso/tower_fantasy_venom_lv4.png")),
+                    load_png(ctx, "iso_tw_fn_5_lv5", include_bytes!("../assets/iso/tower_fantasy_venom_lv5.png")),
+                ],
+            ],
+            // 2 = Military (2026)
+            [
+                [
+                    load_png(ctx, "iso_tw_ml_0_lv2", include_bytes!("../assets/iso/tower_military_rapid_lv2.png")),
+                    load_png(ctx, "iso_tw_ml_0_lv3", include_bytes!("../assets/iso/tower_military_rapid_lv3.png")),
+                    load_png(ctx, "iso_tw_ml_0_lv4", include_bytes!("../assets/iso/tower_military_rapid_lv4.png")),
+                    load_png(ctx, "iso_tw_ml_0_lv5", include_bytes!("../assets/iso/tower_military_rapid_lv5.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_ml_1_lv2", include_bytes!("../assets/iso/tower_military_slow_lv2.png")),
+                    load_png(ctx, "iso_tw_ml_1_lv3", include_bytes!("../assets/iso/tower_military_slow_lv3.png")),
+                    load_png(ctx, "iso_tw_ml_1_lv4", include_bytes!("../assets/iso/tower_military_slow_lv4.png")),
+                    load_png(ctx, "iso_tw_ml_1_lv5", include_bytes!("../assets/iso/tower_military_slow_lv5.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_ml_2_lv2", include_bytes!("../assets/iso/tower_military_splash_lv2.png")),
+                    load_png(ctx, "iso_tw_ml_2_lv3", include_bytes!("../assets/iso/tower_military_splash_lv3.png")),
+                    load_png(ctx, "iso_tw_ml_2_lv4", include_bytes!("../assets/iso/tower_military_splash_lv4.png")),
+                    load_png(ctx, "iso_tw_ml_2_lv5", include_bytes!("../assets/iso/tower_military_splash_lv5.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_ml_3_lv2", include_bytes!("../assets/iso/tower_military_tesla_lv2.png")),
+                    load_png(ctx, "iso_tw_ml_3_lv3", include_bytes!("../assets/iso/tower_military_tesla_lv3.png")),
+                    load_png(ctx, "iso_tw_ml_3_lv4", include_bytes!("../assets/iso/tower_military_tesla_lv4.png")),
+                    load_png(ctx, "iso_tw_ml_3_lv5", include_bytes!("../assets/iso/tower_military_tesla_lv5.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_ml_4_lv2", include_bytes!("../assets/iso/tower_military_sniper_lv2.png")),
+                    load_png(ctx, "iso_tw_ml_4_lv3", include_bytes!("../assets/iso/tower_military_sniper_lv3.png")),
+                    load_png(ctx, "iso_tw_ml_4_lv4", include_bytes!("../assets/iso/tower_military_sniper_lv4.png")),
+                    load_png(ctx, "iso_tw_ml_4_lv5", include_bytes!("../assets/iso/tower_military_sniper_lv5.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_ml_5_lv2", include_bytes!("../assets/iso/tower_military_venom_lv2.png")),
+                    load_png(ctx, "iso_tw_ml_5_lv3", include_bytes!("../assets/iso/tower_military_venom_lv3.png")),
+                    load_png(ctx, "iso_tw_ml_5_lv4", include_bytes!("../assets/iso/tower_military_venom_lv4.png")),
+                    load_png(ctx, "iso_tw_ml_5_lv5", include_bytes!("../assets/iso/tower_military_venom_lv5.png")),
+                ],
+            ],
+        ];
+        let tower_level_sheets = [
+            // 0 = SciFi (2077)
+            [
+                [
+                    load_png(ctx, "iso_tw_sf_0_lv2_sh", include_bytes!("../assets/iso/tower_scifi_rapid_lv2_sheet.png")),
+                    load_png(ctx, "iso_tw_sf_0_lv3_sh", include_bytes!("../assets/iso/tower_scifi_rapid_lv3_sheet.png")),
+                    load_png(ctx, "iso_tw_sf_0_lv4_sh", include_bytes!("../assets/iso/tower_scifi_rapid_lv4_sheet.png")),
+                    load_png(ctx, "iso_tw_sf_0_lv5_sh", include_bytes!("../assets/iso/tower_scifi_rapid_lv5_sheet.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_sf_1_lv2_sh", include_bytes!("../assets/iso/tower_scifi_slow_lv2_sheet.png")),
+                    load_png(ctx, "iso_tw_sf_1_lv3_sh", include_bytes!("../assets/iso/tower_scifi_slow_lv3_sheet.png")),
+                    load_png(ctx, "iso_tw_sf_1_lv4_sh", include_bytes!("../assets/iso/tower_scifi_slow_lv4_sheet.png")),
+                    load_png(ctx, "iso_tw_sf_1_lv5_sh", include_bytes!("../assets/iso/tower_scifi_slow_lv5_sheet.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_sf_2_lv2_sh", include_bytes!("../assets/iso/tower_scifi_splash_lv2_sheet.png")),
+                    load_png(ctx, "iso_tw_sf_2_lv3_sh", include_bytes!("../assets/iso/tower_scifi_splash_lv3_sheet.png")),
+                    load_png(ctx, "iso_tw_sf_2_lv4_sh", include_bytes!("../assets/iso/tower_scifi_splash_lv4_sheet.png")),
+                    load_png(ctx, "iso_tw_sf_2_lv5_sh", include_bytes!("../assets/iso/tower_scifi_splash_lv5_sheet.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_sf_3_lv2_sh", include_bytes!("../assets/iso/tower_scifi_tesla_lv2_sheet.png")),
+                    load_png(ctx, "iso_tw_sf_3_lv3_sh", include_bytes!("../assets/iso/tower_scifi_tesla_lv3_sheet.png")),
+                    load_png(ctx, "iso_tw_sf_3_lv4_sh", include_bytes!("../assets/iso/tower_scifi_tesla_lv4_sheet.png")),
+                    load_png(ctx, "iso_tw_sf_3_lv5_sh", include_bytes!("../assets/iso/tower_scifi_tesla_lv5_sheet.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_sf_4_lv2_sh", include_bytes!("../assets/iso/tower_scifi_sniper_lv2_sheet.png")),
+                    load_png(ctx, "iso_tw_sf_4_lv3_sh", include_bytes!("../assets/iso/tower_scifi_sniper_lv3_sheet.png")),
+                    load_png(ctx, "iso_tw_sf_4_lv4_sh", include_bytes!("../assets/iso/tower_scifi_sniper_lv4_sheet.png")),
+                    load_png(ctx, "iso_tw_sf_4_lv5_sh", include_bytes!("../assets/iso/tower_scifi_sniper_lv5_sheet.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_sf_5_lv2_sh", include_bytes!("../assets/iso/tower_scifi_venom_lv2_sheet.png")),
+                    load_png(ctx, "iso_tw_sf_5_lv3_sh", include_bytes!("../assets/iso/tower_scifi_venom_lv3_sheet.png")),
+                    load_png(ctx, "iso_tw_sf_5_lv4_sh", include_bytes!("../assets/iso/tower_scifi_venom_lv4_sheet.png")),
+                    load_png(ctx, "iso_tw_sf_5_lv5_sh", include_bytes!("../assets/iso/tower_scifi_venom_lv5_sheet.png")),
+                ],
+            ],
+            // 1 = Fantasy (1500)
+            [
+                [
+                    load_png(ctx, "iso_tw_fn_0_lv2_sh", include_bytes!("../assets/iso/tower_fantasy_rapid_lv2_sheet.png")),
+                    load_png(ctx, "iso_tw_fn_0_lv3_sh", include_bytes!("../assets/iso/tower_fantasy_rapid_lv3_sheet.png")),
+                    load_png(ctx, "iso_tw_fn_0_lv4_sh", include_bytes!("../assets/iso/tower_fantasy_rapid_lv4_sheet.png")),
+                    load_png(ctx, "iso_tw_fn_0_lv5_sh", include_bytes!("../assets/iso/tower_fantasy_rapid_lv5_sheet.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_fn_1_lv2_sh", include_bytes!("../assets/iso/tower_fantasy_slow_lv2_sheet.png")),
+                    load_png(ctx, "iso_tw_fn_1_lv3_sh", include_bytes!("../assets/iso/tower_fantasy_slow_lv3_sheet.png")),
+                    load_png(ctx, "iso_tw_fn_1_lv4_sh", include_bytes!("../assets/iso/tower_fantasy_slow_lv4_sheet.png")),
+                    load_png(ctx, "iso_tw_fn_1_lv5_sh", include_bytes!("../assets/iso/tower_fantasy_slow_lv5_sheet.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_fn_2_lv2_sh", include_bytes!("../assets/iso/tower_fantasy_splash_lv2_sheet.png")),
+                    load_png(ctx, "iso_tw_fn_2_lv3_sh", include_bytes!("../assets/iso/tower_fantasy_splash_lv3_sheet.png")),
+                    load_png(ctx, "iso_tw_fn_2_lv4_sh", include_bytes!("../assets/iso/tower_fantasy_splash_lv4_sheet.png")),
+                    load_png(ctx, "iso_tw_fn_2_lv5_sh", include_bytes!("../assets/iso/tower_fantasy_splash_lv5_sheet.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_fn_3_lv2_sh", include_bytes!("../assets/iso/tower_fantasy_tesla_lv2_sheet.png")),
+                    load_png(ctx, "iso_tw_fn_3_lv3_sh", include_bytes!("../assets/iso/tower_fantasy_tesla_lv3_sheet.png")),
+                    load_png(ctx, "iso_tw_fn_3_lv4_sh", include_bytes!("../assets/iso/tower_fantasy_tesla_lv4_sheet.png")),
+                    load_png(ctx, "iso_tw_fn_3_lv5_sh", include_bytes!("../assets/iso/tower_fantasy_tesla_lv5_sheet.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_fn_4_lv2_sh", include_bytes!("../assets/iso/tower_fantasy_sniper_lv2_sheet.png")),
+                    load_png(ctx, "iso_tw_fn_4_lv3_sh", include_bytes!("../assets/iso/tower_fantasy_sniper_lv3_sheet.png")),
+                    load_png(ctx, "iso_tw_fn_4_lv4_sh", include_bytes!("../assets/iso/tower_fantasy_sniper_lv4_sheet.png")),
+                    load_png(ctx, "iso_tw_fn_4_lv5_sh", include_bytes!("../assets/iso/tower_fantasy_sniper_lv5_sheet.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_fn_5_lv2_sh", include_bytes!("../assets/iso/tower_fantasy_venom_lv2_sheet.png")),
+                    load_png(ctx, "iso_tw_fn_5_lv3_sh", include_bytes!("../assets/iso/tower_fantasy_venom_lv3_sheet.png")),
+                    load_png(ctx, "iso_tw_fn_5_lv4_sh", include_bytes!("../assets/iso/tower_fantasy_venom_lv4_sheet.png")),
+                    load_png(ctx, "iso_tw_fn_5_lv5_sh", include_bytes!("../assets/iso/tower_fantasy_venom_lv5_sheet.png")),
+                ],
+            ],
+            // 2 = Military (2026)
+            [
+                [
+                    load_png(ctx, "iso_tw_ml_0_lv2_sh", include_bytes!("../assets/iso/tower_military_rapid_lv2_sheet.png")),
+                    load_png(ctx, "iso_tw_ml_0_lv3_sh", include_bytes!("../assets/iso/tower_military_rapid_lv3_sheet.png")),
+                    load_png(ctx, "iso_tw_ml_0_lv4_sh", include_bytes!("../assets/iso/tower_military_rapid_lv4_sheet.png")),
+                    load_png(ctx, "iso_tw_ml_0_lv5_sh", include_bytes!("../assets/iso/tower_military_rapid_lv5_sheet.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_ml_1_lv2_sh", include_bytes!("../assets/iso/tower_military_slow_lv2_sheet.png")),
+                    load_png(ctx, "iso_tw_ml_1_lv3_sh", include_bytes!("../assets/iso/tower_military_slow_lv3_sheet.png")),
+                    load_png(ctx, "iso_tw_ml_1_lv4_sh", include_bytes!("../assets/iso/tower_military_slow_lv4_sheet.png")),
+                    load_png(ctx, "iso_tw_ml_1_lv5_sh", include_bytes!("../assets/iso/tower_military_slow_lv5_sheet.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_ml_2_lv2_sh", include_bytes!("../assets/iso/tower_military_splash_lv2_sheet.png")),
+                    load_png(ctx, "iso_tw_ml_2_lv3_sh", include_bytes!("../assets/iso/tower_military_splash_lv3_sheet.png")),
+                    load_png(ctx, "iso_tw_ml_2_lv4_sh", include_bytes!("../assets/iso/tower_military_splash_lv4_sheet.png")),
+                    load_png(ctx, "iso_tw_ml_2_lv5_sh", include_bytes!("../assets/iso/tower_military_splash_lv5_sheet.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_ml_3_lv2_sh", include_bytes!("../assets/iso/tower_military_tesla_lv2_sheet.png")),
+                    load_png(ctx, "iso_tw_ml_3_lv3_sh", include_bytes!("../assets/iso/tower_military_tesla_lv3_sheet.png")),
+                    load_png(ctx, "iso_tw_ml_3_lv4_sh", include_bytes!("../assets/iso/tower_military_tesla_lv4_sheet.png")),
+                    load_png(ctx, "iso_tw_ml_3_lv5_sh", include_bytes!("../assets/iso/tower_military_tesla_lv5_sheet.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_ml_4_lv2_sh", include_bytes!("../assets/iso/tower_military_sniper_lv2_sheet.png")),
+                    load_png(ctx, "iso_tw_ml_4_lv3_sh", include_bytes!("../assets/iso/tower_military_sniper_lv3_sheet.png")),
+                    load_png(ctx, "iso_tw_ml_4_lv4_sh", include_bytes!("../assets/iso/tower_military_sniper_lv4_sheet.png")),
+                    load_png(ctx, "iso_tw_ml_4_lv5_sh", include_bytes!("../assets/iso/tower_military_sniper_lv5_sheet.png")),
+                ],
+                [
+                    load_png(ctx, "iso_tw_ml_5_lv2_sh", include_bytes!("../assets/iso/tower_military_venom_lv2_sheet.png")),
+                    load_png(ctx, "iso_tw_ml_5_lv3_sh", include_bytes!("../assets/iso/tower_military_venom_lv3_sheet.png")),
+                    load_png(ctx, "iso_tw_ml_5_lv4_sh", include_bytes!("../assets/iso/tower_military_venom_lv4_sheet.png")),
+                    load_png(ctx, "iso_tw_ml_5_lv5_sh", include_bytes!("../assets/iso/tower_military_venom_lv5_sheet.png")),
+                ],
+            ],
+        ];
+
         // 5-tier Blender PBR Farm sheets (5x1 horizontal strip: Lv I..V)
         let iso_farm_sheets = [
             load_png(ctx, "iso_farm_sf", include_bytes!("../assets/iso/farm_scifi_sheet.png")),
@@ -101,7 +343,7 @@ impl GameAssets {
             load_png(ctx, "iso_farm_ml", include_bytes!("../assets/iso/farm_military_sheet.png")),
         ];
 
-        // Order matches UnitKind::index(): [Scout, Soldier, Swarm, Runner, Tank, Healer, Specter, Boss]
+        // Order matches UnitKind::index(): [Scout, Soldier, Swarm, Runner, Tank, Healer, Specter, Boss, Overlord]
         let iso_units = [
             [
                 load_png(ctx, "iso_un_sf_0", include_bytes!("../assets/iso/unit_scifi_scout.png")),
@@ -112,6 +354,7 @@ impl GameAssets {
                 load_png(ctx, "iso_un_sf_5", include_bytes!("../assets/iso/unit_scifi_healer.png")),
                 load_png(ctx, "iso_un_sf_6", include_bytes!("../assets/iso/unit_scifi_specter.png")),
                 load_png(ctx, "iso_un_sf_7", include_bytes!("../assets/iso/unit_scifi_boss.png")),
+                load_png(ctx, "iso_un_sf_8", include_bytes!("../assets/iso/unit_scifi_overlord.png")),
             ],
             [
                 load_png(ctx, "iso_un_fn_0", include_bytes!("../assets/iso/unit_fantasy_scout.png")),
@@ -122,6 +365,7 @@ impl GameAssets {
                 load_png(ctx, "iso_un_fn_5", include_bytes!("../assets/iso/unit_fantasy_healer.png")),
                 load_png(ctx, "iso_un_fn_6", include_bytes!("../assets/iso/unit_fantasy_specter.png")),
                 load_png(ctx, "iso_un_fn_7", include_bytes!("../assets/iso/unit_fantasy_boss.png")),
+                load_png(ctx, "iso_un_fn_8", include_bytes!("../assets/iso/unit_fantasy_overlord.png")),
             ],
             [
                 load_png(ctx, "iso_un_ml_0", include_bytes!("../assets/iso/unit_military_scout.png")),
@@ -132,6 +376,7 @@ impl GameAssets {
                 load_png(ctx, "iso_un_ml_5", include_bytes!("../assets/iso/unit_military_healer.png")),
                 load_png(ctx, "iso_un_ml_6", include_bytes!("../assets/iso/unit_military_specter.png")),
                 load_png(ctx, "iso_un_ml_7", include_bytes!("../assets/iso/unit_military_boss.png")),
+                load_png(ctx, "iso_un_ml_8", include_bytes!("../assets/iso/unit_military_overlord.png")),
             ],
         ];
 
@@ -206,6 +451,8 @@ impl GameAssets {
             iso_portals,
             iso_towers,
             iso_tower_sheets,
+            tower_level_icons,
+            tower_level_sheets,
             iso_farm_sheets,
             iso_units,
             props,
@@ -250,8 +497,26 @@ impl GameAssets {
         &self.iso_tower_sheets[theme_idx(theme)][kind.index()]
     }
 
+    pub fn iso_tower_sheet_for_level(&self, theme: VisualTheme, kind: TowerKind, level: u8) -> &TextureHandle {
+        if level >= 2 {
+            let idx = (level.min(5) - 2) as usize;
+            &self.tower_level_sheets[theme_idx(theme)][kind.index()][idx]
+        } else {
+            self.iso_tower_sheet(theme, kind)
+        }
+    }
+
     pub fn tower_icon(&self, theme: VisualTheme, kind: TowerKind) -> &TextureHandle {
         &self.iso_towers[theme_idx(theme)][kind.index()]
+    }
+
+    pub fn tower_icon_for_level(&self, theme: VisualTheme, kind: TowerKind, level: u8) -> &TextureHandle {
+        if level >= 2 {
+            let idx = (level.min(5) - 2) as usize;
+            &self.tower_level_icons[theme_idx(theme)][kind.index()][idx]
+        } else {
+            self.tower_icon(theme, kind)
+        }
     }
 
     pub fn farm_sheet(&self, theme: VisualTheme) -> &TextureHandle {
@@ -315,4 +580,371 @@ fn load_png_with_options(
     let size = [img.width() as usize, img.height() as usize];
     let color_image = ColorImage::from_rgba_unmultiplied(size, img.as_raw());
     ctx.load_texture(name, color_image, options)
+}
+
+#[cfg(test)]
+mod tests {
+    use image::GenericImageView;
+
+    #[test]
+    fn scifi_level_tower_assets_are_valid_and_distinct() {
+        let levels_per_kind: [(&str, [&[u8]; 5], [&[u8]; 5]); 6] = [
+            (
+                "rapid",
+                [
+                    include_bytes!("../assets/iso/tower_scifi_rapid_sheet.png"),
+                    include_bytes!("../assets/iso/tower_scifi_rapid_lv2_sheet.png"),
+                    include_bytes!("../assets/iso/tower_scifi_rapid_lv3_sheet.png"),
+                    include_bytes!("../assets/iso/tower_scifi_rapid_lv4_sheet.png"),
+                    include_bytes!("../assets/iso/tower_scifi_rapid_lv5_sheet.png"),
+                ],
+                [
+                    include_bytes!("../assets/iso/tower_scifi_rapid.png"),
+                    include_bytes!("../assets/iso/tower_scifi_rapid_lv2.png"),
+                    include_bytes!("../assets/iso/tower_scifi_rapid_lv3.png"),
+                    include_bytes!("../assets/iso/tower_scifi_rapid_lv4.png"),
+                    include_bytes!("../assets/iso/tower_scifi_rapid_lv5.png"),
+                ],
+            ),
+            (
+                "slow",
+                [
+                    include_bytes!("../assets/iso/tower_scifi_slow_sheet.png"),
+                    include_bytes!("../assets/iso/tower_scifi_slow_lv2_sheet.png"),
+                    include_bytes!("../assets/iso/tower_scifi_slow_lv3_sheet.png"),
+                    include_bytes!("../assets/iso/tower_scifi_slow_lv4_sheet.png"),
+                    include_bytes!("../assets/iso/tower_scifi_slow_lv5_sheet.png"),
+                ],
+                [
+                    include_bytes!("../assets/iso/tower_scifi_slow.png"),
+                    include_bytes!("../assets/iso/tower_scifi_slow_lv2.png"),
+                    include_bytes!("../assets/iso/tower_scifi_slow_lv3.png"),
+                    include_bytes!("../assets/iso/tower_scifi_slow_lv4.png"),
+                    include_bytes!("../assets/iso/tower_scifi_slow_lv5.png"),
+                ],
+            ),
+            (
+                "splash",
+                [
+                    include_bytes!("../assets/iso/tower_scifi_splash_sheet.png"),
+                    include_bytes!("../assets/iso/tower_scifi_splash_lv2_sheet.png"),
+                    include_bytes!("../assets/iso/tower_scifi_splash_lv3_sheet.png"),
+                    include_bytes!("../assets/iso/tower_scifi_splash_lv4_sheet.png"),
+                    include_bytes!("../assets/iso/tower_scifi_splash_lv5_sheet.png"),
+                ],
+                [
+                    include_bytes!("../assets/iso/tower_scifi_splash.png"),
+                    include_bytes!("../assets/iso/tower_scifi_splash_lv2.png"),
+                    include_bytes!("../assets/iso/tower_scifi_splash_lv3.png"),
+                    include_bytes!("../assets/iso/tower_scifi_splash_lv4.png"),
+                    include_bytes!("../assets/iso/tower_scifi_splash_lv5.png"),
+                ],
+            ),
+            (
+                "tesla",
+                [
+                    include_bytes!("../assets/iso/tower_scifi_tesla_sheet.png"),
+                    include_bytes!("../assets/iso/tower_scifi_tesla_lv2_sheet.png"),
+                    include_bytes!("../assets/iso/tower_scifi_tesla_lv3_sheet.png"),
+                    include_bytes!("../assets/iso/tower_scifi_tesla_lv4_sheet.png"),
+                    include_bytes!("../assets/iso/tower_scifi_tesla_lv5_sheet.png"),
+                ],
+                [
+                    include_bytes!("../assets/iso/tower_scifi_tesla.png"),
+                    include_bytes!("../assets/iso/tower_scifi_tesla_lv2.png"),
+                    include_bytes!("../assets/iso/tower_scifi_tesla_lv3.png"),
+                    include_bytes!("../assets/iso/tower_scifi_tesla_lv4.png"),
+                    include_bytes!("../assets/iso/tower_scifi_tesla_lv5.png"),
+                ],
+            ),
+            (
+                "sniper",
+                [
+                    include_bytes!("../assets/iso/tower_scifi_sniper_sheet.png"),
+                    include_bytes!("../assets/iso/tower_scifi_sniper_lv2_sheet.png"),
+                    include_bytes!("../assets/iso/tower_scifi_sniper_lv3_sheet.png"),
+                    include_bytes!("../assets/iso/tower_scifi_sniper_lv4_sheet.png"),
+                    include_bytes!("../assets/iso/tower_scifi_sniper_lv5_sheet.png"),
+                ],
+                [
+                    include_bytes!("../assets/iso/tower_scifi_sniper.png"),
+                    include_bytes!("../assets/iso/tower_scifi_sniper_lv2.png"),
+                    include_bytes!("../assets/iso/tower_scifi_sniper_lv3.png"),
+                    include_bytes!("../assets/iso/tower_scifi_sniper_lv4.png"),
+                    include_bytes!("../assets/iso/tower_scifi_sniper_lv5.png"),
+                ],
+            ),
+            (
+                "venom",
+                [
+                    include_bytes!("../assets/iso/tower_scifi_venom_sheet.png"),
+                    include_bytes!("../assets/iso/tower_scifi_venom_lv2_sheet.png"),
+                    include_bytes!("../assets/iso/tower_scifi_venom_lv3_sheet.png"),
+                    include_bytes!("../assets/iso/tower_scifi_venom_lv4_sheet.png"),
+                    include_bytes!("../assets/iso/tower_scifi_venom_lv5_sheet.png"),
+                ],
+                [
+                    include_bytes!("../assets/iso/tower_scifi_venom.png"),
+                    include_bytes!("../assets/iso/tower_scifi_venom_lv2.png"),
+                    include_bytes!("../assets/iso/tower_scifi_venom_lv3.png"),
+                    include_bytes!("../assets/iso/tower_scifi_venom_lv4.png"),
+                    include_bytes!("../assets/iso/tower_scifi_venom_lv5.png"),
+                ],
+            ),
+        ];
+
+        for (kind, sheets, icons) in levels_per_kind {
+            for lv in 0..5 {
+                let s_img = image::load_from_memory_with_format(sheets[lv], image::ImageFormat::Png)
+                    .unwrap_or_else(|e| panic!("{kind} lv{} sheet invalid PNG: {e}", lv + 1));
+                assert_eq!(s_img.dimensions(), (1408, 704), "{kind} lv{} sheet dims mismatch", lv + 1);
+                let i_img = image::load_from_memory_with_format(icons[lv], image::ImageFormat::Png)
+                    .unwrap_or_else(|e| panic!("{kind} lv{} icon invalid PNG: {e}", lv + 1));
+                assert_eq!(i_img.dimensions(), (176, 176), "{kind} lv{} icon dims mismatch", lv + 1);
+            }
+            for a in 0..5 {
+                for b in (a + 1)..5 {
+                    assert_ne!(sheets[a], sheets[b], "{kind} lv{} and lv{} sheets must be distinct", a + 1, b + 1);
+                    assert_ne!(icons[a], icons[b], "{kind} lv{} and lv{} icons must be distinct", a + 1, b + 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fantasy_military_level_towers_and_overlord_bosses_are_valid() {
+        let packs: [(&str, [&[u8]; 5], [&[u8]; 5]); 12] = [
+            (
+                "fantasy_rapid",
+                [
+                    include_bytes!("../assets/iso/tower_fantasy_rapid_sheet.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_rapid_lv2_sheet.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_rapid_lv3_sheet.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_rapid_lv4_sheet.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_rapid_lv5_sheet.png"),
+                ],
+                [
+                    include_bytes!("../assets/iso/tower_fantasy_rapid.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_rapid_lv2.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_rapid_lv3.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_rapid_lv4.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_rapid_lv5.png"),
+                ],
+            ),
+            (
+                "fantasy_slow",
+                [
+                    include_bytes!("../assets/iso/tower_fantasy_slow_sheet.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_slow_lv2_sheet.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_slow_lv3_sheet.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_slow_lv4_sheet.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_slow_lv5_sheet.png"),
+                ],
+                [
+                    include_bytes!("../assets/iso/tower_fantasy_slow.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_slow_lv2.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_slow_lv3.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_slow_lv4.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_slow_lv5.png"),
+                ],
+            ),
+            (
+                "fantasy_splash",
+                [
+                    include_bytes!("../assets/iso/tower_fantasy_splash_sheet.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_splash_lv2_sheet.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_splash_lv3_sheet.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_splash_lv4_sheet.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_splash_lv5_sheet.png"),
+                ],
+                [
+                    include_bytes!("../assets/iso/tower_fantasy_splash.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_splash_lv2.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_splash_lv3.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_splash_lv4.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_splash_lv5.png"),
+                ],
+            ),
+            (
+                "fantasy_tesla",
+                [
+                    include_bytes!("../assets/iso/tower_fantasy_tesla_sheet.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_tesla_lv2_sheet.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_tesla_lv3_sheet.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_tesla_lv4_sheet.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_tesla_lv5_sheet.png"),
+                ],
+                [
+                    include_bytes!("../assets/iso/tower_fantasy_tesla.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_tesla_lv2.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_tesla_lv3.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_tesla_lv4.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_tesla_lv5.png"),
+                ],
+            ),
+            (
+                "fantasy_sniper",
+                [
+                    include_bytes!("../assets/iso/tower_fantasy_sniper_sheet.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_sniper_lv2_sheet.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_sniper_lv3_sheet.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_sniper_lv4_sheet.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_sniper_lv5_sheet.png"),
+                ],
+                [
+                    include_bytes!("../assets/iso/tower_fantasy_sniper.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_sniper_lv2.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_sniper_lv3.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_sniper_lv4.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_sniper_lv5.png"),
+                ],
+            ),
+            (
+                "fantasy_venom",
+                [
+                    include_bytes!("../assets/iso/tower_fantasy_venom_sheet.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_venom_lv2_sheet.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_venom_lv3_sheet.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_venom_lv4_sheet.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_venom_lv5_sheet.png"),
+                ],
+                [
+                    include_bytes!("../assets/iso/tower_fantasy_venom.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_venom_lv2.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_venom_lv3.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_venom_lv4.png"),
+                    include_bytes!("../assets/iso/tower_fantasy_venom_lv5.png"),
+                ],
+            ),
+            (
+                "military_rapid",
+                [
+                    include_bytes!("../assets/iso/tower_military_rapid_sheet.png"),
+                    include_bytes!("../assets/iso/tower_military_rapid_lv2_sheet.png"),
+                    include_bytes!("../assets/iso/tower_military_rapid_lv3_sheet.png"),
+                    include_bytes!("../assets/iso/tower_military_rapid_lv4_sheet.png"),
+                    include_bytes!("../assets/iso/tower_military_rapid_lv5_sheet.png"),
+                ],
+                [
+                    include_bytes!("../assets/iso/tower_military_rapid.png"),
+                    include_bytes!("../assets/iso/tower_military_rapid_lv2.png"),
+                    include_bytes!("../assets/iso/tower_military_rapid_lv3.png"),
+                    include_bytes!("../assets/iso/tower_military_rapid_lv4.png"),
+                    include_bytes!("../assets/iso/tower_military_rapid_lv5.png"),
+                ],
+            ),
+            (
+                "military_slow",
+                [
+                    include_bytes!("../assets/iso/tower_military_slow_sheet.png"),
+                    include_bytes!("../assets/iso/tower_military_slow_lv2_sheet.png"),
+                    include_bytes!("../assets/iso/tower_military_slow_lv3_sheet.png"),
+                    include_bytes!("../assets/iso/tower_military_slow_lv4_sheet.png"),
+                    include_bytes!("../assets/iso/tower_military_slow_lv5_sheet.png"),
+                ],
+                [
+                    include_bytes!("../assets/iso/tower_military_slow.png"),
+                    include_bytes!("../assets/iso/tower_military_slow_lv2.png"),
+                    include_bytes!("../assets/iso/tower_military_slow_lv3.png"),
+                    include_bytes!("../assets/iso/tower_military_slow_lv4.png"),
+                    include_bytes!("../assets/iso/tower_military_slow_lv5.png"),
+                ],
+            ),
+            (
+                "military_splash",
+                [
+                    include_bytes!("../assets/iso/tower_military_splash_sheet.png"),
+                    include_bytes!("../assets/iso/tower_military_splash_lv2_sheet.png"),
+                    include_bytes!("../assets/iso/tower_military_splash_lv3_sheet.png"),
+                    include_bytes!("../assets/iso/tower_military_splash_lv4_sheet.png"),
+                    include_bytes!("../assets/iso/tower_military_splash_lv5_sheet.png"),
+                ],
+                [
+                    include_bytes!("../assets/iso/tower_military_splash.png"),
+                    include_bytes!("../assets/iso/tower_military_splash_lv2.png"),
+                    include_bytes!("../assets/iso/tower_military_splash_lv3.png"),
+                    include_bytes!("../assets/iso/tower_military_splash_lv4.png"),
+                    include_bytes!("../assets/iso/tower_military_splash_lv5.png"),
+                ],
+            ),
+            (
+                "military_tesla",
+                [
+                    include_bytes!("../assets/iso/tower_military_tesla_sheet.png"),
+                    include_bytes!("../assets/iso/tower_military_tesla_lv2_sheet.png"),
+                    include_bytes!("../assets/iso/tower_military_tesla_lv3_sheet.png"),
+                    include_bytes!("../assets/iso/tower_military_tesla_lv4_sheet.png"),
+                    include_bytes!("../assets/iso/tower_military_tesla_lv5_sheet.png"),
+                ],
+                [
+                    include_bytes!("../assets/iso/tower_military_tesla.png"),
+                    include_bytes!("../assets/iso/tower_military_tesla_lv2.png"),
+                    include_bytes!("../assets/iso/tower_military_tesla_lv3.png"),
+                    include_bytes!("../assets/iso/tower_military_tesla_lv4.png"),
+                    include_bytes!("../assets/iso/tower_military_tesla_lv5.png"),
+                ],
+            ),
+            (
+                "military_sniper",
+                [
+                    include_bytes!("../assets/iso/tower_military_sniper_sheet.png"),
+                    include_bytes!("../assets/iso/tower_military_sniper_lv2_sheet.png"),
+                    include_bytes!("../assets/iso/tower_military_sniper_lv3_sheet.png"),
+                    include_bytes!("../assets/iso/tower_military_sniper_lv4_sheet.png"),
+                    include_bytes!("../assets/iso/tower_military_sniper_lv5_sheet.png"),
+                ],
+                [
+                    include_bytes!("../assets/iso/tower_military_sniper.png"),
+                    include_bytes!("../assets/iso/tower_military_sniper_lv2.png"),
+                    include_bytes!("../assets/iso/tower_military_sniper_lv3.png"),
+                    include_bytes!("../assets/iso/tower_military_sniper_lv4.png"),
+                    include_bytes!("../assets/iso/tower_military_sniper_lv5.png"),
+                ],
+            ),
+            (
+                "military_venom",
+                [
+                    include_bytes!("../assets/iso/tower_military_venom_sheet.png"),
+                    include_bytes!("../assets/iso/tower_military_venom_lv2_sheet.png"),
+                    include_bytes!("../assets/iso/tower_military_venom_lv3_sheet.png"),
+                    include_bytes!("../assets/iso/tower_military_venom_lv4_sheet.png"),
+                    include_bytes!("../assets/iso/tower_military_venom_lv5_sheet.png"),
+                ],
+                [
+                    include_bytes!("../assets/iso/tower_military_venom.png"),
+                    include_bytes!("../assets/iso/tower_military_venom_lv2.png"),
+                    include_bytes!("../assets/iso/tower_military_venom_lv3.png"),
+                    include_bytes!("../assets/iso/tower_military_venom_lv4.png"),
+                    include_bytes!("../assets/iso/tower_military_venom_lv5.png"),
+                ],
+            ),
+        ];
+
+        for (kind, sheets, icons) in packs {
+            for lv in 0..5 {
+                let s_img = image::load_from_memory_with_format(sheets[lv], image::ImageFormat::Png)
+                    .unwrap_or_else(|e| panic!("{kind} lv{} sheet invalid PNG: {e}", lv + 1));
+                assert_eq!(s_img.dimensions(), (1408, 704), "{kind} lv{} sheet dims", lv + 1);
+                let i_img = image::load_from_memory_with_format(icons[lv], image::ImageFormat::Png)
+                    .unwrap_or_else(|e| panic!("{kind} lv{} icon invalid PNG: {e}", lv + 1));
+                assert_eq!(i_img.dimensions(), (176, 176), "{kind} lv{} icon dims", lv + 1);
+            }
+            for a in 0..5 {
+                for b in (a + 1)..5 {
+                    assert_ne!(sheets[a], sheets[b], "{kind} lv{}/{} sheets must differ", a + 1, b + 1);
+                    assert_ne!(icons[a], icons[b], "{kind} lv{}/{} icons must differ", a + 1, b + 1);
+                }
+            }
+        }
+
+        for (lbl, bytes) in [
+            ("scifi_overlord", include_bytes!("../assets/iso/unit_scifi_overlord.png").as_slice()),
+            ("fantasy_overlord", include_bytes!("../assets/iso/unit_fantasy_overlord.png").as_slice()),
+            ("military_overlord", include_bytes!("../assets/iso/unit_military_overlord.png").as_slice()),
+        ] {
+            let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+                .unwrap_or_else(|e| panic!("{lbl} invalid PNG: {e}"));
+            assert_eq!(img.dimensions(), (352, 176), "{lbl} strip dims must be 352x176");
+        }
+    }
 }

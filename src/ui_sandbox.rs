@@ -304,6 +304,34 @@ pub fn show_sandbox_workbench(
                                     pending_actions.push(PlayerAction::Sandbox(SandboxCmd::ClearEntities));
                                 }
                             });
+                            ui.add_space(4.0 * ui_s);
+                            ui.label(RichText::new("Витрина башен Ур.1–5:").size(11.5 * ui_s).color(TEXT_SECONDARY));
+                            let sw3 = (bw - 8.0 * ui_s) / 3.0;
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0 * ui_s;
+                                for (th, lbl) in [
+                                    (VisualTheme::Fantasy, "1500"),
+                                    (VisualTheme::Military, "2026"),
+                                    (VisualTheme::SciFi, "2077"),
+                                ] {
+                                    let active = snap.theme == th;
+                                    if tactical_button(
+                                        ui,
+                                        lbl,
+                                        if active { ACCENT_GOLD } else { ACCENT_BLUE },
+                                        Vec2::new(sw3, 26.0 * ui_s),
+                                        true,
+                                        None,
+                                        None,
+                                    )
+                                    .clicked()
+                                    {
+                                        pending_actions.push(PlayerAction::Sandbox(
+                                            SandboxCmd::SpawnUpgradeShowcaseTheme(th),
+                                        ));
+                                    }
+                                }
+                            });
 
                             ui.add_space(8.0 * ui_s);
                             ui.label(RichText::new(format!("Кисть курсора: {}", ui_state.tool.label())).size(12.0 * ui_s).color(TEXT_PRIMARY));
@@ -372,7 +400,7 @@ pub fn show_sandbox_workbench(
                                 if tactical_button(ui, "- Ширина", ACCENT_SLATE, Vec2::new(b3, 26.0 * ui_s), sb.cols > 10, None, None).clicked() {
                                     pending_actions.push(PlayerAction::Sandbox(SandboxCmd::ResizeGrid { cols: sb.cols - 1, rows: sb.rows }));
                                 }
-                                if tactical_button(ui, "+ Ширина", ACCENT_CYAN, Vec2::new(b3, 26.0 * ui_s), sb.cols < 22, None, None).clicked() {
+                                if tactical_button(ui, "+ Ширина", ACCENT_CYAN, Vec2::new(b3, 26.0 * ui_s), sb.cols < 28, None, None).clicked() {
                                     pending_actions.push(PlayerAction::Sandbox(SandboxCmd::ResizeGrid { cols: sb.cols + 1, rows: sb.rows }));
                                 }
                             });
@@ -381,7 +409,7 @@ pub fn show_sandbox_workbench(
                                 if tactical_button(ui, "- Высота", ACCENT_SLATE, Vec2::new(b3, 26.0 * ui_s), sb.rows > 9, None, None).clicked() {
                                     pending_actions.push(PlayerAction::Sandbox(SandboxCmd::ResizeGrid { cols: sb.cols, rows: sb.rows - 1 }));
                                 }
-                                if tactical_button(ui, "+ Высота", ACCENT_CYAN, Vec2::new(b3, 26.0 * ui_s), sb.rows < 16, None, None).clicked() {
+                                if tactical_button(ui, "+ Высота", ACCENT_CYAN, Vec2::new(b3, 26.0 * ui_s), sb.rows < 24, None, None).clicked() {
                                     pending_actions.push(PlayerAction::Sandbox(SandboxCmd::ResizeGrid { cols: sb.cols, rows: sb.rows + 1 }));
                                 }
                             });

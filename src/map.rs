@@ -1,10 +1,14 @@
 use crate::model::{Farm, GameMode, MapLayout, PlayerId, SandboxObstacle, SandboxTileProp, Tower};
 
-pub const DUAL_COLS: i32 = 13;
-pub const DUAL_ROWS: i32 = 13;
+pub const DUAL_COLS: i32 = 20;
+pub const DUAL_ROWS: i32 = 20;
 
 pub const TUG_COLS: i32 = 22;
 pub const TUG_ROWS: i32 = 13;
+
+pub const TRI_COLS: i32 = 26;
+pub const TRI_ROWS: i32 = 26;
+pub const TRI_NEXUS: (f32, f32) = (13.0, 13.0);
 
 /// Free-placement radii (in tile-world units)
 pub const TOWER_RADIUS: f32 = 0.35;
@@ -17,33 +21,41 @@ pub fn dual_waypoints(layout: MapLayout, _player: PlayerId) -> Vec<(f32, f32)> {
     match layout {
         MapLayout::Snake => vec![
             (0.0, 2.0),
-            (10.0, 2.0),
-            (10.0, 5.8),
-            (3.0, 5.8),
-            (3.0, 9.8),
-            (11.0, 9.8),
-            (11.0, 11.2),
+            (16.8, 2.0),
+            (16.8, 6.2),
+            (3.2, 6.2),
+            (3.2, 10.6),
+            (16.8, 10.6),
+            (16.8, 14.8),
+            (3.4, 14.8),
+            (3.4, 18.0),
+            (17.5, 18.0),
         ],
         MapLayout::Spiral => vec![
-            (0.0, 1.5),
-            (11.5, 1.5),
-            (11.5, 11.5),
-            (1.5, 11.5),
-            (1.5, 4.2),
-            (8.8, 4.2),
-            (8.8, 8.8),
-            (5.2, 8.8),
-            (5.2, 6.5),
+            (0.0, 1.8),
+            (18.0, 1.8),
+            (18.0, 18.0),
+            (2.0, 18.0),
+            (2.0, 5.2),
+            (14.6, 5.2),
+            (14.6, 14.6),
+            (5.5, 14.6),
+            (5.5, 8.6),
+            (11.4, 8.6),
+            (11.4, 11.4),
         ],
         MapLayout::Zigzag => vec![
             (0.0, 2.5),
             (2.8, 2.5),
-            (2.8, 10.5),
-            (6.5, 10.5),
-            (6.5, 2.0),
-            (10.2, 2.0),
-            (10.2, 10.6),
-            (11.4, 10.6),
+            (2.8, 17.2),
+            (7.0, 17.2),
+            (7.0, 2.4),
+            (11.4, 2.4),
+            (11.4, 17.2),
+            (15.8, 17.2),
+            (15.8, 3.0),
+            (18.2, 3.0),
+            (18.2, 17.2),
         ],
     }
 }
@@ -113,6 +125,86 @@ pub fn coop_waypoints(player_count: usize, lane: usize) -> Vec<(f32, f32)> {
         (cw * 0.62, y_mid),
         (cw - 3.3, y_gate),
         (cx, cy),
+    ]
+}
+
+/// Citadel world coordinates on the shared 26x26 Triumvirate battlefield.
+/// P1 (bottom center), P2 (upper-left flank), P3 (upper-right flank).
+pub fn tri_citadel_pos(player: PlayerId) -> (f32, f32) {
+    match player.index() {
+        0 => (22.2, 22.2),
+        1 => (3.8, 15.8),
+        _ => (15.8, 3.8),
+    }
+}
+
+/// Returns which player owns buildable territory at `(x, y)` on the shared Triumvirate board,
+/// requiring a buffer from Voronoi frontline borders.
+pub fn tri_sector_owner(x: f32, y: f32) -> Option<PlayerId> {
+    let mut dists = [0.0_f32; 3];
+    for (idx, pid) in [PlayerId::P1, PlayerId::P2, PlayerId::P3].into_iter().enumerate() {
+        let (cx, cy) = tri_citadel_pos(pid);
+        dists[idx] = (x - cx).hypot(y - cy);
+    }
+    let mut best_i = 0_usize;
+    let mut second = f32::MAX;
+    for i in 1..3 {
+        if dists[i] < dists[best_i] {
+            best_i = i;
+        }
+    }
+    for i in 0..3 {
+        if i != best_i {
+            second = second.min(dists[i]);
+        }
+    }
+    if second - dists[best_i] >= 0.50 {
+        Some(PlayerId(best_i as u8))
+    } else {
+        None
+    }
+}
+
+/// Central wave spoke from the shared Frontline Nexus `(13.0, 13.0)` into `target`'s Citadel.
+pub fn tri_spoke_waypoints(target: PlayerId) -> Vec<(f32, f32)> {
+    let (cx, cy) = tri_citadel_pos(target);
+    match target.index() {
+        0 => vec![TRI_NEXUS, (16.8, 18.2), (19.8, 18.6), (cx, cy)],
+        1 => vec![TRI_NEXUS, (8.9, 16.4), (6.4, 14.8), (cx, cy)],
+        _ => vec![TRI_NEXUS, (16.4, 8.9), (14.8, 6.4), (cx, cy)],
+    }
+}
+
+/// Inter-player border frontline road from `sender` territory edge straight into `target` Citadel.
+pub fn tri_frontline_waypoints(sender: PlayerId, target: PlayerId) -> Vec<(f32, f32)> {
+    let (sx, sy) = tri_citadel_pos(sender);
+    let (tx, ty) = tri_citadel_pos(target);
+    let mut pts = match (sender.index(), target.index()) {
+        (0, 1) | (1, 0) => vec![(20.6, 22.5), (13.0, 22.8), (6.9, 19.6), (3.8, 15.8)],
+        (1, 2) | (2, 1) => vec![(3.8, 15.8), (4.9, 8.9), (8.9, 4.9), (15.8, 3.8)],
+        _ => vec![(22.5, 20.6), (22.8, 13.0), (19.6, 6.9), (15.8, 3.8)],
+    };
+    let d_start = (pts[0].0 - sx).hypot(pts[0].1 - sy);
+    let d_end = (pts[pts.len() - 1].0 - sx).hypot(pts[pts.len() - 1].1 - sy);
+    if d_end < d_start {
+        pts.reverse();
+    }
+    // Ensure final endpoint locks cleanly onto target citadel center
+    if let Some(last) = pts.last_mut() {
+        *last = (tx, ty);
+    }
+    pts
+}
+
+/// All 6 visual roads on the shared Triumvirate battlefield (3 Nexus spokes + 3 border frontlines).
+pub fn tri_all_roads() -> [Vec<(f32, f32)>; 6] {
+    [
+        tri_spoke_waypoints(PlayerId::P1),
+        tri_spoke_waypoints(PlayerId::P2),
+        tri_spoke_waypoints(PlayerId::P3),
+        tri_frontline_waypoints(PlayerId::P1, PlayerId::P2),
+        tri_frontline_waypoints(PlayerId::P2, PlayerId::P3),
+        tri_frontline_waypoints(PlayerId::P3, PlayerId::P1),
     ]
 }
 
@@ -186,10 +278,16 @@ pub fn dist_to_roads_with_players(
         GameMode::PvpSend
         | GameMode::RaceSurvival
         | GameMode::ChaosRandom
-        | GameMode::Triumvirate
         | GameMode::Sandbox => {
             let pts = dual_waypoints(layout, owner);
             dist_to_polyline(x, y, &pts)
+        }
+        GameMode::Triumvirate => {
+            let mut best = f32::MAX;
+            for pts in tri_all_roads() {
+                best = best.min(dist_to_polyline(x, y, &pts));
+            }
+            best
         }
         GameMode::TugOfWar => {
             let top = tug_waypoints(0, PlayerId::P2);
@@ -256,7 +354,6 @@ pub fn check_free_placement_full(
         GameMode::PvpSend
         | GameMode::RaceSurvival
         | GameMode::ChaosRandom
-        | GameMode::Triumvirate
         | GameMode::Sandbox => {
             if x < 0.42 || x > DUAL_COLS as f32 - 0.42 || y < 0.42 || y > DUAL_ROWS as f32 - 0.42 {
                 return Err("Выход за границы вашей арены");
@@ -269,6 +366,23 @@ pub fn check_free_placement_full(
             }
             if ((x - base.0).powi(2) + (y - base.1).powi(2)).sqrt() < 0.92 {
                 return Err("Слишком близко к вашей цитадели");
+            }
+        }
+        GameMode::Triumvirate => {
+            if x < 0.65 || x > TRI_COLS as f32 - 0.65 || y < 0.65 || y > TRI_ROWS as f32 - 0.65 {
+                return Err("Выход за границы арены Триумвирата");
+            }
+            if (x - TRI_NEXUS.0).hypot(y - TRI_NEXUS.1) < 1.35 {
+                return Err("Слишком близко к центральному Нексусу");
+            }
+            for pid in [PlayerId::P1, PlayerId::P2, PlayerId::P3] {
+                let (cx, cy) = tri_citadel_pos(pid);
+                if (x - cx).hypot(y - cy) < 1.20 {
+                    return Err("Слишком близко к Цитадели");
+                }
+            }
+            if tri_sector_owner(x, y) != Some(owner) {
+                return Err("Строить можно только в своём секторе фронта!");
             }
         }
         GameMode::TugOfWar => {
@@ -308,12 +422,9 @@ pub fn check_free_placement_full(
     }
 
     let min_sp_sq = TOWER_MIN_SPACING * TOWER_MIN_SPACING;
+    let is_shared = mode.is_shared_board();
     for t in towers {
-        let same_space = match mode {
-            GameMode::TugOfWar | GameMode::CoopVsAi => true,
-            _ => t.owner == owner,
-        };
-        if same_space {
+        if is_shared || t.owner == owner {
             let dx = t.x - x;
             let dy = t.y - y;
             if dx * dx + dy * dy < min_sp_sq {
@@ -322,11 +433,7 @@ pub fn check_free_placement_full(
         }
     }
     for f in farms {
-        let same_space = match mode {
-            GameMode::TugOfWar | GameMode::CoopVsAi => true,
-            _ => f.owner == owner,
-        };
-        if same_space {
+        if is_shared || f.owner == owner {
             let dx = f.x - x;
             let dy = f.y - y;
             if dx * dx + dy * dy < min_sp_sq {
@@ -364,6 +471,7 @@ pub fn bot_candidate_spots_with_players(
             let (cols, rows) = coop_dimensions(player_count);
             (0.85, cols as f32 - 1.35, rows as f32 - 0.65)
         }
+        GameMode::Triumvirate => (0.85, TRI_COLS as f32 - 0.85, TRI_ROWS as f32 - 0.85),
         _ => (0.65, DUAL_COLS as f32 - 0.65, DUAL_ROWS as f32 - 0.65),
     };
     let mut y = 0.65_f32;

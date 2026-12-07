@@ -14,6 +14,7 @@ pub struct PlayerId(pub u8);
 impl PlayerId {
     pub const P1: PlayerId = PlayerId(0);
     pub const P2: PlayerId = PlayerId(1);
+    pub const P3: PlayerId = PlayerId(2);
 
     pub fn index(self) -> usize {
         self.0 as usize
@@ -72,6 +73,13 @@ impl GameMode {
         matches!(self, GameMode::CoopVsAi)
     }
 
+    pub fn is_shared_board(self) -> bool {
+        matches!(
+            self,
+            GameMode::TugOfWar | GameMode::CoopVsAi | GameMode::Triumvirate
+        )
+    }
+
     #[allow(dead_code)]
     pub fn is_sandbox(self) -> bool {
         matches!(self, GameMode::Sandbox)
@@ -105,7 +113,7 @@ impl GameMode {
                 "Случайные башни со скидкой (шанс сразу Ур.2–3!), безумные мутации волн и PvP-атаки до 10 игроков!"
             }
             GameMode::Triumvirate => {
-                "Ровно 3 независимых игрока (1v1v1) на полностью симметричных базах и маршрутах. Побеждает последний выживший!"
+                "Общее поле боя 1v1v1: 3 Цитадели, сектора обороны и линии фронта между соперниками. Побеждает последний!"
             }
             GameMode::CoopVsAi => {
                 "Команда из 2–5 союзников обороняет общую Цитадель на динамической карте (до 5 фронтов) против 20 волн ИИ!"
@@ -991,9 +999,9 @@ impl TowerKind {
         let lvl = level.clamp(1, Self::MAX_LEVEL);
         match (self, lvl) {
             (TowerKind::Rapid, 1) => TowerStats {
-                range: 2.55,
-                fire_interval: 0.42,
-                damage: 17.0,
+                range: 2.75,
+                fire_interval: 0.38,
+                damage: 16.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1004,8 +1012,8 @@ impl TowerKind {
             },
             (TowerKind::Rapid, 2) => TowerStats {
                 range: 2.75,
-                fire_interval: 0.34,
-                damage: 30.0,
+                fire_interval: 0.36,
+                damage: 24.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1016,8 +1024,8 @@ impl TowerKind {
             },
             (TowerKind::Rapid, 3) => TowerStats {
                 range: 3.00,
-                fire_interval: 0.27,
-                damage: 54.0,
+                fire_interval: 0.30,
+                damage: 42.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1028,8 +1036,8 @@ impl TowerKind {
             },
             (TowerKind::Rapid, 4) => TowerStats {
                 range: 3.25,
-                fire_interval: 0.21,
-                damage: 98.0,
+                fire_interval: 0.24,
+                damage: 74.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1040,8 +1048,8 @@ impl TowerKind {
             },
             (TowerKind::Rapid, _) => TowerStats {
                 range: 3.55,
-                fire_interval: 0.16,
-                damage: 185.0,
+                fire_interval: 0.19,
+                damage: 132.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1053,8 +1061,8 @@ impl TowerKind {
 
             (TowerKind::Splash, 1) => TowerStats {
                 range: 2.70,
-                fire_interval: 1.25,
-                damage: 36.0,
+                fire_interval: 1.30,
+                damage: 32.0,
                 splash_radius: 1.00,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1065,8 +1073,8 @@ impl TowerKind {
             },
             (TowerKind::Splash, 2) => TowerStats {
                 range: 2.90,
-                fire_interval: 1.10,
-                damage: 65.0,
+                fire_interval: 1.15,
+                damage: 55.0,
                 splash_radius: 1.15,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1077,8 +1085,8 @@ impl TowerKind {
             },
             (TowerKind::Splash, 3) => TowerStats {
                 range: 3.15,
-                fire_interval: 0.95,
-                damage: 122.0,
+                fire_interval: 1.02,
+                damage: 98.0,
                 splash_radius: 1.35,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1089,8 +1097,8 @@ impl TowerKind {
             },
             (TowerKind::Splash, 4) => TowerStats {
                 range: 3.40,
-                fire_interval: 0.82,
-                damage: 225.0,
+                fire_interval: 0.88,
+                damage: 175.0,
                 splash_radius: 1.55,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1101,8 +1109,8 @@ impl TowerKind {
             },
             (TowerKind::Splash, _) => TowerStats {
                 range: 3.70,
-                fire_interval: 0.70,
-                damage: 420.0,
+                fire_interval: 0.76,
+                damage: 320.0,
                 splash_radius: 1.78,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1114,8 +1122,8 @@ impl TowerKind {
 
             (TowerKind::Slow, 1) => TowerStats {
                 range: 2.45,
-                fire_interval: 0.90,
-                damage: 14.0,
+                fire_interval: 0.92,
+                damage: 12.0,
                 splash_radius: 0.90,
                 slow_factor: 0.35,
                 slow_duration: 2.3,
@@ -1126,10 +1134,10 @@ impl TowerKind {
             },
             (TowerKind::Slow, 2) => TowerStats {
                 range: 2.70,
-                fire_interval: 0.80,
-                damage: 26.0,
+                fire_interval: 0.82,
+                damage: 22.0,
                 splash_radius: 1.05,
-                slow_factor: 0.46,
+                slow_factor: 0.45,
                 slow_duration: 2.7,
                 armor_pierce: true,
                 chain_targets: 0,
@@ -1138,10 +1146,10 @@ impl TowerKind {
             },
             (TowerKind::Slow, 3) => TowerStats {
                 range: 2.95,
-                fire_interval: 0.70,
-                damage: 48.0,
+                fire_interval: 0.72,
+                damage: 40.0,
                 splash_radius: 1.25,
-                slow_factor: 0.56,
+                slow_factor: 0.54,
                 slow_duration: 3.2,
                 armor_pierce: true,
                 chain_targets: 0,
@@ -1150,10 +1158,10 @@ impl TowerKind {
             },
             (TowerKind::Slow, 4) => TowerStats {
                 range: 3.20,
-                fire_interval: 0.62,
-                damage: 90.0,
+                fire_interval: 0.64,
+                damage: 72.0,
                 splash_radius: 1.45,
-                slow_factor: 0.64,
+                slow_factor: 0.62,
                 slow_duration: 3.6,
                 armor_pierce: true,
                 chain_targets: 0,
@@ -1162,10 +1170,10 @@ impl TowerKind {
             },
             (TowerKind::Slow, _) => TowerStats {
                 range: 3.50,
-                fire_interval: 0.54,
-                damage: 170.0,
+                fire_interval: 0.56,
+                damage: 135.0,
                 splash_radius: 1.65,
-                slow_factor: 0.72,
+                slow_factor: 0.68,
                 slow_duration: 4.0,
                 armor_pierce: true,
                 chain_targets: 0,
@@ -1175,8 +1183,8 @@ impl TowerKind {
 
             (TowerKind::Tesla, 1) => TowerStats {
                 range: 2.85,
-                fire_interval: 0.88,
-                damage: 34.0,
+                fire_interval: 0.90,
+                damage: 28.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1187,8 +1195,8 @@ impl TowerKind {
             },
             (TowerKind::Tesla, 2) => TowerStats {
                 range: 3.10,
-                fire_interval: 0.78,
-                damage: 60.0,
+                fire_interval: 0.80,
+                damage: 48.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1199,8 +1207,8 @@ impl TowerKind {
             },
             (TowerKind::Tesla, 3) => TowerStats {
                 range: 3.35,
-                fire_interval: 0.68,
-                damage: 108.0,
+                fire_interval: 0.70,
+                damage: 86.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1211,8 +1219,8 @@ impl TowerKind {
             },
             (TowerKind::Tesla, 4) => TowerStats {
                 range: 3.60,
-                fire_interval: 0.58,
-                damage: 195.0,
+                fire_interval: 0.62,
+                damage: 152.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1223,8 +1231,8 @@ impl TowerKind {
             },
             (TowerKind::Tesla, _) => TowerStats {
                 range: 3.90,
-                fire_interval: 0.48,
-                damage: 355.0,
+                fire_interval: 0.54,
+                damage: 270.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1236,8 +1244,8 @@ impl TowerKind {
 
             (TowerKind::Sniper, 1) => TowerStats {
                 range: 4.35,
-                fire_interval: 1.70,
-                damage: 78.0,
+                fire_interval: 1.75,
+                damage: 68.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1248,8 +1256,8 @@ impl TowerKind {
             },
             (TowerKind::Sniper, 2) => TowerStats {
                 range: 4.75,
-                fire_interval: 1.45,
-                damage: 145.0,
+                fire_interval: 1.50,
+                damage: 122.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1260,8 +1268,8 @@ impl TowerKind {
             },
             (TowerKind::Sniper, 3) => TowerStats {
                 range: 5.20,
-                fire_interval: 1.20,
-                damage: 280.0,
+                fire_interval: 1.28,
+                damage: 225.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1272,8 +1280,8 @@ impl TowerKind {
             },
             (TowerKind::Sniper, 4) => TowerStats {
                 range: 5.65,
-                fire_interval: 0.98,
-                damage: 540.0,
+                fire_interval: 1.06,
+                damage: 420.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1284,8 +1292,8 @@ impl TowerKind {
             },
             (TowerKind::Sniper, _) => TowerStats {
                 range: 6.20,
-                fire_interval: 0.78,
-                damage: 1050.0,
+                fire_interval: 0.86,
+                damage: 780.0,
                 splash_radius: 0.0,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
@@ -1297,62 +1305,62 @@ impl TowerKind {
 
             (TowerKind::Venom, 1) => TowerStats {
                 range: 3.00,
-                fire_interval: 1.05,
-                damage: 28.0,
+                fire_interval: 1.10,
+                damage: 24.0,
                 splash_radius: 1.05,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: true,
                 chain_targets: 0,
-                poison_dps: 18.0,
+                poison_dps: 16.0,
                 armor_shred: 0.25,
             },
             (TowerKind::Venom, 2) => TowerStats {
                 range: 3.20,
-                fire_interval: 0.95,
-                damage: 52.0,
+                fire_interval: 1.00,
+                damage: 42.0,
                 splash_radius: 1.15,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: true,
                 chain_targets: 0,
-                poison_dps: 34.0,
+                poison_dps: 28.0,
                 armor_shred: 0.30,
             },
             (TowerKind::Venom, 3) => TowerStats {
                 range: 3.45,
-                fire_interval: 0.85,
-                damage: 95.0,
+                fire_interval: 0.90,
+                damage: 76.0,
                 splash_radius: 1.28,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: true,
                 chain_targets: 0,
-                poison_dps: 64.0,
+                poison_dps: 52.0,
                 armor_shred: 0.36,
             },
             (TowerKind::Venom, 4) => TowerStats {
                 range: 3.65,
-                fire_interval: 0.76,
-                damage: 175.0,
+                fire_interval: 0.82,
+                damage: 136.0,
                 splash_radius: 1.40,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: true,
                 chain_targets: 0,
-                poison_dps: 118.0,
+                poison_dps: 95.0,
                 armor_shred: 0.43,
             },
             (TowerKind::Venom, _) => TowerStats {
                 range: 3.90,
-                fire_interval: 0.68,
-                damage: 310.0,
+                fire_interval: 0.74,
+                damage: 245.0,
                 splash_radius: 1.55,
                 slow_factor: 0.0,
                 slow_duration: 0.0,
                 armor_pierce: true,
                 chain_targets: 0,
-                poison_dps: 215.0,
+                poison_dps: 170.0,
                 armor_shred: 0.50,
             },
         }
@@ -1389,27 +1397,37 @@ impl TowerKind {
     }
 }
 
-/// Wave 1 is the baseline. Each following wave gains 5%, with additional
-/// multiplicative bonuses of 10% every fifth and 25% every tenth wave.
-pub fn wave_hp_multiplier(wave: u32, _intense: bool) -> f32 {
+/// Hardcore exponential wave scaling: +11.5% HP/wave + 16% /5 waves + 35% /10 waves.
+pub fn wave_hp_multiplier(wave: u32, intense: bool) -> f32 {
     let w = wave.max(1);
-    let m = 1.05_f64.powf((w - 1) as f64)
-        * 1.10_f64.powf((w / 5) as f64)
-        * 1.25_f64.powf((w / 10) as f64);
+    let m = 1.115_f64.powf((w - 1) as f64)
+        * 1.16_f64.powf((w / 5) as f64)
+        * 1.35_f64.powf((w / 10) as f64)
+        * if intense { 1.14 } else { 1.0 };
     m as f32
 }
 
+/// Colossal Overlord Mega-Boss HP: 10,000 HP on Wave 10, 50,000 HP on Wave 20, x5 every 10 waves.
+pub fn overlord_hp_for_wave(wave: u32) -> f32 {
+    if wave <= 10 {
+        let t = (wave.max(1) as f32) / 10.0;
+        (2_000.0 + 8_000.0 * t * t).round()
+    } else {
+        (10_000.0 * 5.0_f32.powf((wave as f32 - 10.0) / 10.0)).round()
+    }
+}
+
 pub fn wave_armor_bonus(wave: u32) -> f32 {
-    ((wave.saturating_sub(4) as f32) * 0.65).min(55.0)
+    ((wave.saturating_sub(2) as f32) * 1.35).min(110.0)
 }
 
 pub fn wave_speed_multiplier(wave: u32) -> f32 {
-    1.0 + ((wave.saturating_sub(1) as f32) * 0.0065).min(0.45)
+    1.0 + ((wave.saturating_sub(1) as f32) * 0.012).min(0.68)
 }
 
-/// Diminishing kill gold scaling (caps at 1.85x base bounty) so income & strategic upgrades matter.
+/// Diminishing kill gold scaling (caps at 1.75x base bounty) so economy & strategic upgrades remain tight.
 pub fn wave_reward_multiplier(wave: u32) -> f32 {
-    1.0 + ((wave.saturating_sub(1) as f32) * 0.020).min(0.85)
+    1.0 + ((wave.saturating_sub(1) as f32) * 0.018).min(0.75)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1461,10 +1479,11 @@ pub enum UnitKind {
     Healer,
     Specter,
     Boss,
+    Overlord,
 }
 
 impl UnitKind {
-    pub const ALL: [UnitKind; 8] = [
+    pub const ALL: [UnitKind; 9] = [
         UnitKind::Scout,
         UnitKind::Soldier,
         UnitKind::Swarm,
@@ -1473,6 +1492,7 @@ impl UnitKind {
         UnitKind::Healer,
         UnitKind::Specter,
         UnitKind::Boss,
+        UnitKind::Overlord,
     ];
 
     pub fn index(self) -> usize {
@@ -1485,6 +1505,7 @@ impl UnitKind {
             UnitKind::Healer => 5,
             UnitKind::Specter => 6,
             UnitKind::Boss => 7,
+            UnitKind::Overlord => 8,
         }
     }
 
@@ -1498,6 +1519,7 @@ impl UnitKind {
             UnitKind::Healer => "S",
             UnitKind::Specter => "D",
             UnitKind::Boss => "F",
+            UnitKind::Overlord => "V",
         }
     }
 
@@ -1511,6 +1533,7 @@ impl UnitKind {
             UnitKind::Healer => 115,
             UnitKind::Specter => 145,
             UnitKind::Boss => 210,
+            UnitKind::Overlord => 540,
         }
     }
 
@@ -1546,74 +1569,84 @@ impl UnitKind {
                 radius: 0.22,
             },
             UnitKind::Soldier => UnitStats {
-                max_hp: 155.0,
-                speed: 1.25,
-                armor: 2.0,
-                kill_reward: 14,
+                max_hp: 175.0,
+                speed: 1.28,
+                armor: 3.0,
+                kill_reward: 13,
                 base_damage: 1,
-                citadel_damage: 75,
-                melee_dps: 26.0,
+                citadel_damage: 85,
+                melee_dps: 28.0,
                 radius: 0.26,
             },
             UnitKind::Swarm => UnitStats {
-                max_hp: 62.0,
-                speed: 1.65,
+                max_hp: 68.0,
+                speed: 1.70,
                 armor: 0.0,
-                kill_reward: 7,
+                kill_reward: 6,
                 base_damage: 1,
-                citadel_damage: 32,
-                melee_dps: 14.0,
+                citadel_damage: 36,
+                melee_dps: 16.0,
                 radius: 0.18,
             },
             UnitKind::Runner => UnitStats {
-                max_hp: 112.0,
-                speed: 2.42,
-                armor: 1.0,
-                kill_reward: 17,
+                max_hp: 126.0,
+                speed: 2.48,
+                armor: 1.5,
+                kill_reward: 16,
                 base_damage: 1,
-                citadel_damage: 62,
-                melee_dps: 22.0,
+                citadel_damage: 70,
+                melee_dps: 24.0,
                 radius: 0.22,
             },
             UnitKind::Tank => UnitStats {
-                max_hp: 340.0,
-                speed: 0.85,
-                armor: 8.0,
-                kill_reward: 24,
+                max_hp: 400.0,
+                speed: 0.88,
+                armor: 10.0,
+                kill_reward: 22,
                 base_damage: 2,
-                citadel_damage: 135,
-                melee_dps: 38.0,
+                citadel_damage: 155,
+                melee_dps: 44.0,
                 radius: 0.33,
             },
             UnitKind::Healer => UnitStats {
-                max_hp: 215.0,
-                speed: 1.15,
-                armor: 3.0,
-                kill_reward: 28,
+                max_hp: 255.0,
+                speed: 1.18,
+                armor: 4.5,
+                kill_reward: 26,
                 base_damage: 2,
-                citadel_damage: 105,
-                melee_dps: 20.0,
+                citadel_damage: 115,
+                melee_dps: 22.0,
                 radius: 0.27,
             },
             UnitKind::Specter => UnitStats {
-                max_hp: 270.0,
-                speed: 1.45,
-                armor: 10.0,
-                kill_reward: 35,
+                max_hp: 320.0,
+                speed: 1.50,
+                armor: 12.0,
+                kill_reward: 32,
                 base_damage: 2,
-                citadel_damage: 145,
-                melee_dps: 32.0,
+                citadel_damage: 165,
+                melee_dps: 36.0,
                 radius: 0.27,
             },
             UnitKind::Boss => UnitStats {
-                max_hp: 960.0,
-                speed: 0.65,
-                armor: 14.0,
-                kill_reward: 70,
-                base_damage: 4,
-                citadel_damage: 290,
-                melee_dps: 72.0,
+                max_hp: 1180.0,
+                speed: 0.68,
+                armor: 17.0,
+                kill_reward: 65,
+                base_damage: 5,
+                citadel_damage: 340,
+                melee_dps: 85.0,
                 radius: 0.41,
+            },
+            UnitKind::Overlord => UnitStats {
+                max_hp: 10_000.0,
+                speed: 0.54,
+                armor: 26.0,
+                kill_reward: 210,
+                base_damage: 10,
+                citadel_damage: 850,
+                melee_dps: 150.0,
+                radius: 0.48,
             },
         }
     }
@@ -2284,8 +2317,8 @@ impl Default for SandboxState {
             infinite_gold: true,
             free_instant_build: true,
             wave_freeze: true,
-            cols: 13,
-            rows: 13,
+            cols: 20,
+            rows: 20,
             custom_waypoints: Vec::new(),
             extra_portals: Vec::new(),
             obstacles: Vec::new(),
@@ -2330,6 +2363,8 @@ pub enum SandboxCmd {
     ClearEntities,
     HealCitadel,
     LoadScenario(SandboxScenario),
+    SpawnUpgradeShowcase,
+    SpawnUpgradeShowcaseTheme(VisualTheme),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

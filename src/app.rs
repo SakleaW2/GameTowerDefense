@@ -9,7 +9,6 @@ use eframe::egui::{
 
 use crate::assets::GameAssets;
 use crate::bot::BotController;
-use crate::map::{DUAL_COLS, DUAL_ROWS, TUG_COLS, TUG_ROWS};
 use crate::model::{
     base_repair_cost, econ_upgrade_cost, AbilityKind, ActiveTechResearch, BiomeKind, BotDifficulty,
     ChaosEvent, Farm, GameMode, MapLayout, MatchConfig, PlayerAction, PlayerId, SandboxCmd,
@@ -146,6 +145,7 @@ pub struct BastionApp {
     selected_farm_id: Option<u32>,
     hovered_farm_id: Option<u32>,
     target_opponent: Option<PlayerId>,
+    inspect_opponent: Option<PlayerId>,
     selected_lane: u8,
     camera_zoom: f32,
     camera_pan: Vec2,
@@ -234,8 +234,9 @@ impl BastionApp {
             selected_farm_id: None,
             hovered_farm_id: None,
             target_opponent: None,
+            inspect_opponent: None,
             selected_lane: 0,
-            camera_zoom: 0.88,
+            camera_zoom: 1.02,
             camera_pan: Vec2::ZERO,
             toast_msg: None,
             shot_path: std::env::var("BASTION_SHOT_PATH").ok().filter(|s| !s.is_empty()),
@@ -517,8 +518,9 @@ impl BastionApp {
         self.selected_farm_id = None;
         self.hovered_farm_id = None;
         self.target_opponent = (count > 1).then_some(PlayerId(1));
+        self.inspect_opponent = None;
         self.selected_lane = 0;
-        self.camera_zoom = 0.88;
+        self.camera_zoom = 1.02;
         self.camera_pan = Vec2::ZERO;
         self.sandbox_ui = SandboxUiState::default();
         self.screen = AppScreen::InGame;
@@ -1614,9 +1616,9 @@ impl eframe::App for BastionApp {
                                     target: Some(PlayerId::P2),
                                 },
                             );
-                            sim.step(0.6);
-                            // Also preview detonation blast ring on arena P2 so both warning alert & blast are visible
-                            let (bx, by) = crate::map::dual_waypoints(sim.config.layout, PlayerId::P2)
+                            sim.step(1.2);
+                            // Preview mid-flight descent on P2 + detonation effect on P1 citadel center for crisp inspection
+                            let (bx, by) = crate::map::dual_waypoints(sim.config.layout, PlayerId::P1)
                                 .last()
                                 .copied()
                                 .unwrap_or((6.0, 6.0));
@@ -1625,11 +1627,11 @@ impl eframe::App for BastionApp {
                                     x: bx,
                                     y: by,
                                     radius: 5.5,
-                                    arena: PlayerId::P2,
+                                    arena: PlayerId::P1,
                                     theme: sim.config.theme,
                                 },
                                 color_idx: sim.config.theme.epoch_index() as u8,
-                                ttl: 1.5,
+                                ttl: 1.0,
                                 max_ttl: 1.5,
                             });
                             sim.players[0].gold = 1_050_000;
@@ -1714,6 +1716,95 @@ impl eframe::App for BastionApp {
                     }
                     "shop" => {
                         self.show_skin_shop = true;
+                    }
+                    "showcase2077" => {
+                        if let Some(MatchDriver::Solo { sim, .. }) = &mut self.match_driver {
+                            let _ = sim.apply_action(
+                                PlayerId::P1,
+                                PlayerAction::Sandbox(SandboxCmd::SpawnUpgradeShowcase),
+                            );
+                            if let Some(apex) = sim.towers.iter().find(|t| t.kind == TowerKind::Rapid && t.level == 5) {
+                                self.selected_tower_id = Some(apex.id);
+                            }
+                        }
+                    }
+                    "showcase1500" => {
+                        if let Some(MatchDriver::Solo { sim, .. }) = &mut self.match_driver {
+                            let _ = sim.apply_action(
+                                PlayerId::P1,
+                                PlayerAction::Sandbox(SandboxCmd::SpawnUpgradeShowcaseTheme(VisualTheme::Fantasy)),
+                            );
+                        }
+                    }
+                    "showcase2026" => {
+                        if let Some(MatchDriver::Solo { sim, .. }) = &mut self.match_driver {
+                            let _ = sim.apply_action(
+                                PlayerId::P1,
+                                PlayerAction::Sandbox(SandboxCmd::SpawnUpgradeShowcaseTheme(VisualTheme::Military)),
+                            );
+                        }
+                    }
+                    "inspect" => {
+                        if let Some(MatchDriver::Solo { sim, .. }) = &mut self.match_driver {
+                            if let Some(p2) = sim.players.get_mut(1) {
+                                p2.gold = 950;
+                            }
+                            for (bx, by, k, lv) in [
+                                (4.5, 3.8, TowerKind::Rapid, 3),
+                                (6.8, 4.2, TowerKind::Splash, 4),
+                                (9.2, 8.2, TowerKind::Sniper, 2),
+                                (11.5, 4.2, TowerKind::Slow, 2),
+                            ] {
+                                let _ = sim.apply_action(PlayerId::P2, PlayerAction::BuildTower { x: bx, y: by, kind: k });
+                                if let Some(tid) = sim.towers.last().map(|t| t.id) {
+                                    for _ in 1..lv {
+                                        let _ = sim.apply_action(PlayerId::P2, PlayerAction::UpgradeTower { tower_id: tid });
+                                    }
+                                }
+                            }
+                            self.target_opponent = Some(PlayerId::P2);
+                            self.inspect_opponent = Some(PlayerId::P2);
+                        }
+                    }
+                    "overlord" => {
+                        if let Some(MatchDriver::Solo { sim, .. }) = &mut self.match_driver {
+                            for p in &mut sim.players {
+                                p.hp = 50_000;
+                                p.max_hp = 50_000;
+                            }
+                            sim.players[0].gold = 6_500;
+                            sim.wave = 9;
+                            let _ = sim.apply_action(PlayerId::P1, PlayerAction::BuildTower { x: 4.5, y: 2.2, kind: TowerKind::Rapid });
+                            let _ = sim.apply_action(PlayerId::P1, PlayerAction::BuildTower { x: 7.2, y: 4.2, kind: TowerKind::Sniper });
+                            let _ = sim.apply_action(PlayerId::P1, PlayerAction::CallNextWave);
+                            for _ in 0..1080 {
+                                sim.step(1.0 / 60.0);
+                            }
+                        }
+                    }
+                    "triumvirate" => {
+                        if let Some(MatchDriver::Solo { sim, .. }) = &mut self.match_driver {
+                            for pid in [PlayerId::P1, PlayerId::P2, PlayerId::P3] {
+                                sim.players[pid.index()].gold = 2_400;
+                                let spots = crate::map::bot_candidate_spots_with_players(
+                                    sim.config.mode,
+                                    sim.config.layout,
+                                    sim.players.len(),
+                                    pid,
+                                );
+                                for (i, &(bx, by)) in spots.iter().step_by(spots.len().max(1) / 5).take(4).enumerate() {
+                                    let k = TowerKind::ALL[i % 3];
+                                    let _ = sim.apply_action(pid, PlayerAction::BuildTower { x: bx, y: by, kind: k });
+                                }
+                            }
+                            let _ = sim.apply_action(PlayerId::P1, PlayerAction::SendUnit { kind: UnitKind::Tank, target: Some(PlayerId::P2), lane: 0 });
+                            let _ = sim.apply_action(PlayerId::P2, PlayerAction::SendUnit { kind: UnitKind::Soldier, target: Some(PlayerId::P1), lane: 0 });
+                            let _ = sim.apply_action(PlayerId::P3, PlayerAction::SendUnit { kind: UnitKind::Runner, target: Some(PlayerId::P1), lane: 0 });
+                            for _ in 0..180 {
+                                sim.step(1.0 / 60.0);
+                            }
+                            self.target_opponent = Some(PlayerId::P2);
+                        }
                     }
                     "network" => {
                         self.show_network_modal = true;
@@ -2460,11 +2551,9 @@ impl BastionApp {
                 }
             }
 
-            // Section 2 left: Expanded Map route selector (Epoch is chosen in Main Menu)
+            // Section 2 left: Live 2.5D Isometric Map Preview (Epoch is chosen in Main Menu)
             layout.section_panel(ui, [42.0, 426.0, 766.0, 258.0], "Выберите карту", CYAN);
-            layout.image(ui, self.assets.theme_art(self.draft_theme), [62.0, 474.0, 446.0, 152.0], Some(BORDER_STRONG));
-            layout.fill(ui, [62.0, 474.0, 446.0, 152.0], Color32::from_rgba_unmultiplied(10, 20, 34, 155));
-            draw_route_preview(&layout, ui, [62.0, 474.0, 446.0, 152.0], self.draft_mode, self.draft_theme, self.draft_layout, self.draft_biome, self.draft_player_count);
+            draw_route_preview(&layout, ui, [62.0, 474.0, 446.0, 152.0], &self.assets, self.ui_time, self.draft_mode, self.draft_theme, self.draft_layout, self.draft_biome, self.draft_player_count);
             let route = map_name(self.draft_mode, self.draft_layout, self.draft_player_count);
             let route_index = MapLayout::ALL.iter().position(|item| *item == self.draft_layout).unwrap_or(0);
             let variable_route = !matches!(self.draft_mode, GameMode::TugOfWar | GameMode::CoopVsAi);
@@ -2480,8 +2569,8 @@ impl BastionApp {
             let orb_r = layout.rect([540.0, 492.0, 46.0, 46.0]);
             ui.painter().image(self.assets.epoch_orb(self.draft_theme).id(), orb_r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             ui.painter().circle_stroke(orb_r.center(), orb_r.width() * 0.49, Stroke::new(1.5 * layout.scale, CYAN));
-            layout.text(ui, [596.0, 490.0, 184.0, 22.0], "Активная эпоха", 15.5, MUTED, false);
-            layout.text(ui, [596.0, 514.0, 184.0, 26.0], self.draft_theme.epoch_label(), 18.5, CYAN, false);
+            layout.text(ui, [594.0, 490.0, 192.0, 22.0], "Активная эпоха", 15.0, MUTED, false);
+            layout.text(ui, [594.0, 514.0, 194.0, 26.0], self.draft_theme.epoch_label(), 15.2, CYAN, false);
             ui.allocate_ui_at_rect(layout.rect([540.0, 550.0, 238.0, 68.0]), |ui| {
                 ui.vertical(|ui| {
                     ui.label(RichText::new(self.draft_theme.short_desc()).size(14.5 * layout.scale).color(PALE));
@@ -2856,7 +2945,7 @@ impl BastionApp {
 
             // Bottom row: Match info + Launch + Leave
             layout.section_panel(ui, [30.0, 738.0, 722.0, 172.0], "Информация о матче", BORDER_STRONG);
-            draw_route_preview(&layout, ui, [48.0, 788.0, 248.0, 106.0], lobby.mode, lobby.theme, lobby.layout, lobby.biome, lobby.players.len().max(2));
+            draw_route_preview(&layout, ui, [48.0, 788.0, 248.0, 106.0], &self.assets, self.ui_time, lobby.mode, lobby.theme, lobby.layout, lobby.biome, lobby.players.len().max(2));
             layout.text(ui, [316.0, 790.0, 416.0, 30.0], &format!("Режим:   {}", mode_name(lobby.mode)), 19.5, PALE, false);
             layout.text(ui, [316.0, 824.0, 416.0, 30.0], &format!("{}  ·  {}", theme_name(lobby.theme), lobby.biome.display_name()), 18.0, PALE, false);
             let address_label = self.toast_msg.as_ref().map(|(message, _)| message.as_str()).unwrap_or(&address);
@@ -3020,7 +3109,7 @@ impl BastionApp {
 
             // Bottom: Match info + Ready button + Leave
             layout.section_panel(ui, [30.0, 738.0, 722.0, 172.0], "Информация о матче", BORDER_STRONG);
-            draw_route_preview(&layout, ui, [48.0, 788.0, 248.0, 106.0], lobby.mode, lobby.theme, lobby.layout, lobby.biome, lobby.players.len().max(2));
+            draw_route_preview(&layout, ui, [48.0, 788.0, 248.0, 106.0], &self.assets, self.ui_time, lobby.mode, lobby.theme, lobby.layout, lobby.biome, lobby.players.len().max(2));
             layout.text(ui, [316.0, 796.0, 416.0, 30.0], &format!("Режим:   {}", mode_name(lobby.mode)), 19.5, PALE, false);
             layout.text(ui, [316.0, 832.0, 416.0, 30.0], &format!("{}  ·  {}", theme_name(lobby.theme), lobby.biome.display_name()), 18.0, PALE, false);
             layout.text(ui, [316.0, 868.0, 416.0, 28.0], "Ожидаем запуска матча от хоста", 18.0, MUTED, false);
@@ -3215,6 +3304,7 @@ impl BastionApp {
                         (Key::S, 's', 'ы', UnitKind::Healer),
                         (Key::D, 'd', 'в', UnitKind::Specter),
                         (Key::F, 'f', 'а', UnitKind::Boss),
+                        (Key::V, 'v', 'м', UnitKind::Overlord),
                     ];
                     for (k, ch_en, ch_ru, kind) in unit_keys {
                         if hotkey(i, k, &[ch_en, ch_ru]) {
@@ -3395,10 +3485,17 @@ impl BastionApp {
                 if snap.chaos_event != ChaosEvent::None {
                     hud.panel(ui, [1276.0, 7.0, 128.0, 76.0], ACCENT_GOLD);
                     hud.text(ui, [1282.0, 12.0, 116.0, 66.0], snap.chaos_event.display_name(), 14.5, ACCENT_GOLD, true);
-                    if is_solo && hud.button(ui, [1412.0, 15.0, 56.0, 60.0], &format!("{solo_speed:.0}×"), None, false, true)
-                        .on_hover_text("Скорость игры").clicked()
-                    {
-                        toggle_speed = true;
+                    if is_solo {
+                        if hud.button(ui, [1412.0, 15.0, 56.0, 60.0], &format!("{solo_speed:.0}×"), None, false, true)
+                            .on_hover_text("Скорость игры").clicked()
+                        {
+                            toggle_speed = true;
+                        }
+                    } else {
+                        hud.panel(ui, [1412.0, 15.0, 56.0, 60.0], BORDER_SUBTLE);
+                        let lan_dot = hud.rect([1420.0, 39.0, 10.0, 10.0]).center();
+                        ui.painter().circle_filled(lan_dot, 3.8 * hud.scale, GREEN);
+                        hud.text(ui, [1428.0, 20.0, 38.0, 50.0], "LAN", 14.5, CYAN, true);
                     }
                     if hud.button(ui, [1474.0, 15.0, 58.0, 60.0], "", Some(UiIcon::Help), false, true)
                         .on_hover_text("Руководство и клавиши").clicked()
@@ -3424,7 +3521,10 @@ impl BastionApp {
                             toggle_speed = true;
                         }
                     } else {
-                        hud.text(ui, [1292.0, 16.0, 82.0, 58.0], "LAN", 17.0, CYAN, true);
+                        hud.panel(ui, [1292.0, 16.0, 82.0, 58.0], BORDER_SUBTLE);
+                        let lan_dot = hud.rect([1306.0, 39.0, 12.0, 12.0]).center();
+                        ui.painter().circle_filled(lan_dot, 4.5 * hud.scale, GREEN);
+                        hud.text(ui, [1320.0, 20.0, 48.0, 50.0], "LAN", 18.0, CYAN, true);
                     }
                     if hud.button(ui, [1384.0, 16.0, 82.0, 58.0], "", Some(UiIcon::Help), false, true)
                         .on_hover_text("Руководство и клавиши").clicked()
@@ -3733,46 +3833,78 @@ impl BastionApp {
                 let sending = snap.mode.allows_sending() || is_sb;
                 let target = self.target_opponent.and_then(|id| snap.players.get(id.index())).filter(|player| !player.eliminated);
                 let label = if is_sb {
-                    "Быстрый спавн врагов на карту [Q..F]".to_string()
+                    "Быстрый спавн врагов на карту [Q..V]".to_string()
                 } else if snap.mode == GameMode::TugOfWar {
                     let lane = if self.selected_lane == 0 { "Верхняя" } else { "Нижняя" };
                     format!("Отправка врагов · {lane} линия [Tab]")
+                } else if snap.mode == GameMode::Triumvirate {
+                    let t_name = target.map(|t| t.name.as_str()).unwrap_or("—");
+                    format!("Цель: {t_name} [Tab]")
                 } else if let Some(target) = target.filter(|_| snap.mode.allows_sending()) {
-                    format!("Отправка врагов · {} [Tab]", target.name)
+                    format!("Отправка · {} [Tab]", target.name)
                 } else {
                     "Отправка врагов".to_string()
                 };
-                hud.text(ui, [1107.0, 13.0, 440.0, 30.0], &label, 21.0, PALE, false);
-                if snap.mode == GameMode::TugOfWar && hud.button(ui, [1545.0, 15.0, 105.0, 26.0], "Линия", None, false, can_act).clicked() {
+                hud.text(ui, [1104.0, 14.0, 358.0, 26.0], &label, 17.5, PALE, false);
+                if snap.mode == GameMode::TugOfWar && hud.button(ui, [1545.0, 15.0, 108.0, 26.0], "Линия", None, false, can_act).clicked() {
                     self.selected_lane = 1 - self.selected_lane;
+                } else if snap.mode == GameMode::Triumvirate {
+                    let l_txt = if self.selected_lane == 1 { "Нексус" } else { "Фронт" };
+                    if hud.button(ui, [1468.0, 15.0, 88.0, 26.0], l_txt, None, false, can_act)
+                        .on_hover_text("Маршрут: прямая дорога фронта или центральный Нексус").clicked()
+                    {
+                        self.selected_lane = if self.selected_lane == 1 { 0 } else { 1 };
+                    }
+                    if let Some(t) = target {
+                        if hud.button(ui, [1562.0, 15.0, 92.0, 26.0], "Обзор", None, false, true)
+                            .on_hover_text("Открыть полную карту выбранного соперника").clicked()
+                        {
+                            self.inspect_opponent = Some(t.id);
+                        }
+                    }
+                } else if snap.mode.allows_sending() {
+                    if let Some(t) = target {
+                        if hud.button(ui, [1554.0, 15.0, 100.0, 26.0], "Обзор", None, false, true)
+                            .on_hover_text("Открыть полную карту базы соперника").clicked()
+                        {
+                            self.inspect_opponent = Some(t.id);
+                        }
+                    }
                 }
                 for (index, kind) in UnitKind::ALL.into_iter().enumerate() {
-                    let x = 1104.0 + index as f32 * 68.8;
+                    let x = 1102.0 + index as f32 * 62.0;
                     let cost = if is_sb { 0 } else { kind.dynamic_send_cost(wave) };
                     let enabled = sending && can_act && (is_sb || (me.gold >= cost && (target.is_some() || snap.mode == GameMode::TugOfWar)));
-                    let card = [x, 49.0, 64.0, 108.0];
+                    let card = [x, 49.0, 58.0, 108.0];
                     let response = ui.interact(hud.rect(card), ui.make_persistent_id(("send", kind)),
                         if enabled { egui::Sense::click() } else { egui::Sense::hover() });
-                    hud.panel(ui, card, if response.hovered() && enabled { CYAN } else { BORDER_STRONG });
-                    hud.text(ui, [x + 3.0, 52.0, 58.0, 19.0], kind.hotkey(), 16.0, MUTED, true);
+                    let card_border = if response.hovered() && enabled {
+                        CYAN
+                    } else if kind == UnitKind::Overlord {
+                        Color32::from_rgb(244, 63, 94)
+                    } else {
+                        BORDER_STRONG
+                    };
+                    hud.panel(ui, card, card_border);
+                    hud.text(ui, [x + 2.0, 52.0, 54.0, 19.0], kind.hotkey(), 15.5, if kind == UnitKind::Overlord { Color32::from_rgb(254, 202, 202) } else { MUTED }, true);
                     hud.sprite_uv(
                         ui,
                         self.assets.unit_sprite(snap.theme, kind),
-                        [x + 5.0, 73.0, 54.0, 49.0],
+                        [x + 4.0, 72.0, 50.0, 48.0],
                         Rect::from_min_max(Pos2::ZERO, Pos2::new(0.5, 1.0)),
                         vec2(176.0, 176.0),
                         if enabled { Color32::WHITE } else { Color32::from_gray(172) },
                     );
                     hud.text(
                         ui,
-                        [x + 3.0, 127.0, 58.0, 25.0],
+                        [x + 2.0, 127.0, 54.0, 25.0],
                         if is_sb { "ТЕСТ" } else { "" },
-                        14.0,
+                        13.5,
                         if is_sb { ACCENT_CYAN } else { ACCENT_GOLD },
                         true,
                     );
                     if !is_sb {
-                        hud.text(ui, [x + 3.0, 127.0, 58.0, 25.0], &cost.to_string(), 21.0, if enabled { ACCENT_GOLD } else { MUTED }, true);
+                        hud.text(ui, [x + 2.0, 127.0, 54.0, 25.0], &cost.to_string(), 19.5, if enabled { ACCENT_GOLD } else { MUTED }, true);
                     }
                     let tooltip = if is_sb {
                         format!("{} [{}] · Спавн на вход карты", snap.theme.unit_name(kind), kind.hotkey())
@@ -3859,54 +3991,153 @@ impl BastionApp {
                 self.hovered_tower_id = canvas_out.hovered_tower_id;
                 self.hovered_farm_id = canvas_out.hovered_farm_id;
 
-                if !self.show_research && !self.show_help && !self.show_settings {
+                if !self.show_research
+                    && !self.show_help
+                    && !self.show_settings
+                    && self.inspect_opponent.is_none()
+                {
                     if canvas_out.reset_camera {
-                        self.camera_zoom = 0.88;
+                        self.camera_zoom = 1.02;
                         self.camera_pan = Vec2::ZERO;
                     } else {
                         if canvas_out.zoom_delta.abs() > 0.1 {
                             let factor = (1.0 + canvas_out.zoom_delta * 0.0016).clamp(0.80, 1.25);
-                            self.camera_zoom = (self.camera_zoom * factor).clamp(0.62, 1.95);
+                            self.camera_zoom = (self.camera_zoom * factor).clamp(0.55, 2.80);
                         }
                         if canvas_out.pan_delta.length_sq() > 0.01 {
                             self.camera_pan += canvas_out.pan_delta;
-                            let max_pan = Vec2::new(canvas_rect.width() * 0.42, canvas_rect.height() * 0.42) * self.camera_zoom.max(1.0);
+                            let max_pan = Vec2::new(canvas_rect.width() * 0.48, canvas_rect.height() * 0.48) * self.camera_zoom.max(1.0);
                             self.camera_pan = self.camera_pan.clamp(-max_pan, max_pan);
                         }
                     }
                 }
 
-                // Miniature floating camera zoom pill on top-right edge of battlefield canvas
-                if snap.winner.is_none() && !self.show_research && !self.show_help && !self.show_settings {
+                // Miniature sleek floating camera zoom pill + Overlord Boss banner (no modal overlap)
+                let no_modals = !self.show_research
+                    && !self.show_help
+                    && !self.show_settings
+                    && self.inspect_opponent.is_none();
+                if snap.winner.is_none() && no_modals {
                     let z_s = (ctx.screen_rect().width() / 1600.0).clamp(0.85, 1.15);
-                    let zw = 166.0 * z_s;
-                    let zh = 28.0 * z_s;
+                    let zw = 184.0 * z_s;
+                    let zh = 32.0 * z_s;
                     let z_rect = Rect::from_min_size(
-                        Pos2::new(canvas_rect.right() - zw - 12.0 * z_s, canvas_rect.top() + 8.0 * z_s),
+                        Pos2::new(canvas_rect.right() - zw - 12.0 * z_s, canvas_rect.top() + 14.0 * z_s),
                         Vec2::new(zw, zh),
                     );
                     egui::Area::new(egui::Id::new("battlefield_zoom_bar"))
                         .fixed_pos(z_rect.min)
                         .order(egui::Order::Middle)
                         .show(ctx, |ui| {
-                            draw_chamfer_panel(ui.painter(), z_rect, 6.0 * z_s, Color32::from_rgba_unmultiplied(10, 22, 36, 200), BORDER_SUBTLE, false);
-                            ui.allocate_ui_at_rect(z_rect.shrink2(Vec2::new(6.0 * z_s, 2.0 * z_s)), |ui| {
-                                ui.horizontal_centered(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 3.0 * z_s;
-                                    if ui.add(egui::Button::new(RichText::new("−").size(13.0 * z_s)).min_size(Vec2::splat(22.0 * z_s))).clicked() {
-                                        self.camera_zoom = (self.camera_zoom * 0.88).clamp(0.62, 1.95);
+                            draw_chamfer_panel(
+                                ui.painter(),
+                                z_rect,
+                                7.0 * z_s,
+                                Color32::from_rgba_unmultiplied(10, 22, 36, 232),
+                                BORDER_STRONG,
+                                false,
+                            );
+                            let in_r = z_rect.shrink2(Vec2::new(6.0 * z_s, 4.0 * z_s));
+                            let b_h = in_r.height();
+                            let minus_r = Rect::from_min_size(in_r.min, Vec2::new(28.0 * z_s, b_h));
+                            let pct_r = Rect::from_min_size(Pos2::new(minus_r.right() + 4.0 * z_s, in_r.top()), Vec2::new(56.0 * z_s, b_h));
+                            let plus_r = Rect::from_min_size(Pos2::new(pct_r.right() + 4.0 * z_s, in_r.top()), Vec2::new(28.0 * z_s, b_h));
+                            let rst_r = Rect::from_min_size(Pos2::new(plus_r.right() + 6.0 * z_s, in_r.top()), Vec2::new(34.0 * z_s, b_h));
+
+                            for (id_s, r, lbl, tip) in [
+                                ("zoom_out", minus_r, "−", "Отдалить камеру"),
+                                ("zoom_in", plus_r, "+", "Приблизить камеру"),
+                                ("zoom_rst", rst_r, "1:1", "Сбросить масштаб (СКМ / Колесо мыши)"),
+                            ] {
+                                let resp = ui.interact(r, egui::Id::new(id_s), egui::Sense::click()).on_hover_text(tip);
+                                draw_chamfer_panel(
+                                    ui.painter(),
+                                    r,
+                                    4.0 * z_s,
+                                    if resp.hovered() { Color32::from_rgb(24, 52, 82) } else { Color32::from_rgb(14, 30, 48) },
+                                    if resp.hovered() { ACCENT_CYAN } else { BORDER_SUBTLE },
+                                    false,
+                                );
+                                ui.painter().text(
+                                    r.center(),
+                                    Align2::CENTER_CENTER,
+                                    lbl,
+                                    font_bold(if id_s == "zoom_rst" { 10.5 * z_s } else { 15.0 * z_s }),
+                                    if resp.hovered() { Color32::WHITE } else { ACCENT_CYAN },
+                                );
+                                if resp.clicked() {
+                                    match id_s {
+                                        "zoom_out" => self.camera_zoom = (self.camera_zoom * 0.88).clamp(0.55, 2.80),
+                                        "zoom_in" => self.camera_zoom = (self.camera_zoom * 1.14).clamp(0.55, 2.80),
+                                        _ => {
+                                            self.camera_zoom = 1.02;
+                                            self.camera_pan = Vec2::ZERO;
+                                        }
                                     }
-                                    ui.label(RichText::new(format!("{}%", (self.camera_zoom * 100.0).round() as i32)).size(11.5 * z_s).color(ACCENT_CYAN));
-                                    if ui.add(egui::Button::new(RichText::new("+").size(13.0 * z_s)).min_size(Vec2::splat(22.0 * z_s))).clicked() {
-                                        self.camera_zoom = (self.camera_zoom * 1.14).clamp(0.62, 1.95);
-                                    }
-                                    if ui.add(egui::Button::new(RichText::new("⟲").size(12.0 * z_s)).min_size(Vec2::splat(22.0 * z_s))).on_hover_text("Сбросить масштаб (Колесо мыши / СКМ для сдвига)").clicked() {
-                                        self.camera_zoom = 0.88;
-                                        self.camera_pan = Vec2::ZERO;
-                                    }
-                                });
-                            });
+                                }
+                            }
+                            ui.painter().text(
+                                pct_r.center(),
+                                Align2::CENTER_CENTER,
+                                format!("{}%", (self.camera_zoom * 100.0).round() as i32),
+                                font_bold(12.2 * z_s),
+                                Color32::WHITE,
+                            );
                         });
+
+                    // Live Overlord Mega-Boss HP HUD Banner
+                    if let Some(boss) = snap
+                        .units
+                        .iter()
+                        .filter(|u| u.kind == UnitKind::Overlord && (u.target_player == local_player || snap.mode.is_shared_board()))
+                        .max_by(|a, b| a.hp.total_cmp(&b.hp))
+                    {
+                        let bw = 420.0 * z_s;
+                        let bh = 52.0 * z_s;
+                        let br = Rect::from_min_size(
+                            Pos2::new(canvas_rect.center().x - bw * 0.5, canvas_rect.top() + 14.0 * z_s),
+                            Vec2::new(bw, bh),
+                        );
+                        egui::Area::new(egui::Id::new("overlord_boss_hud"))
+                            .fixed_pos(br.min)
+                            .order(egui::Order::Middle)
+                            .show(ctx, |ui| {
+                                let boss_red = Color32::from_rgb(244, 63, 94);
+                                draw_chamfer_panel(
+                                    ui.painter(),
+                                    br,
+                                    8.0 * z_s,
+                                    Color32::from_rgba_unmultiplied(30, 10, 18, 236),
+                                    boss_red,
+                                    true,
+                                );
+                                ui.painter().text(
+                                    Pos2::new(br.left() + 14.0 * z_s, br.top() + 16.0 * z_s),
+                                    Align2::LEFT_CENTER,
+                                    format!("БОСС: {} · ВОЛНА {}", snap.theme.unit_name(UnitKind::Overlord), snap.wave),
+                                    font_bold(12.5 * z_s),
+                                    Color32::from_rgb(254, 202, 202),
+                                );
+                                ui.painter().text(
+                                    Pos2::new(br.right() - 14.0 * z_s, br.top() + 16.0 * z_s),
+                                    Align2::RIGHT_CENTER,
+                                    format!("{:.0} / {:.0} HP", boss.hp.max(0.0).ceil(), boss.max_hp.ceil()),
+                                    font_bold(12.5 * z_s),
+                                    ACCENT_GOLD,
+                                );
+                                let frac = (boss.hp / boss.max_hp.max(1.0)).clamp(0.0, 1.0);
+                                let bar_r = Rect::from_min_size(
+                                    Pos2::new(br.left() + 14.0 * z_s, br.bottom() - 16.0 * z_s),
+                                    Vec2::new(br.width() - 28.0 * z_s, 7.5 * z_s),
+                                );
+                                ui.painter().rect_filled(bar_r, 3.0, Color32::from_rgb(44, 14, 22));
+                                ui.painter().rect_filled(
+                                    Rect::from_min_size(bar_r.min, Vec2::new(bar_r.width() * frac, bar_r.height())),
+                                    3.0,
+                                    boss_red,
+                                );
+                            });
+                    }
 
                     // Floating Epoch Superweapon Tactical Silo Card (Unlocked strictly at 1,000,000 gold)
                     if self.selected_tower_id.is_none() && self.selected_farm_id.is_none() {
@@ -4052,6 +4283,9 @@ impl BastionApp {
                     }
                 }
 
+                if let Some(insp_id) = canvas_out.inspect_opponent {
+                    self.inspect_opponent = Some(insp_id);
+                }
                 if !is_paused {
                     if let Some(opp_id) = canvas_out.clicked_opponent {
                         self.target_opponent = Some(opp_id);
@@ -4290,7 +4524,7 @@ impl BastionApp {
                                                     accent,
                                                     false,
                                                 );
-                                                let tex = self.assets.tower_icon(snap.theme, t.kind);
+                                                let tex = self.assets.tower_icon_for_level(snap.theme, t.kind, t.level);
                                                 ui.painter().image(
                                                     tex.id(),
                                                     icon_r.shrink(4.0 * ui_s),
@@ -5194,6 +5428,12 @@ impl BastionApp {
 
         if self.show_research && snap.winner.is_none() {
             self.ui_research_modal(ctx, &snap, local_player, &pal, is_paused, &mut pending_actions);
+        } else if let Some(insp_opp) = self.inspect_opponent {
+            if snap.winner.is_none() {
+                self.ui_inspect_opponent_modal(ctx, &snap, local_player, insp_opp);
+            } else {
+                self.inspect_opponent = None;
+            }
         }
 
         // Apply deferred actions & UI state transitions
@@ -5230,13 +5470,190 @@ impl BastionApp {
         }
 
         if rematch_solo {
+            self.inspect_opponent = None;
             self.start_solo_match();
         } else if host_to_lobby {
+            self.inspect_opponent = None;
             self.return_host_match_to_lobby();
         } else if exit_to_menu {
+            self.inspect_opponent = None;
             self.cleanup_network();
             self.screen = AppScreen::MainMenu;
         }
+    }
+
+    fn ui_inspect_opponent_modal(
+        &mut self,
+        ctx: &egui::Context,
+        snap: &SimSnapshot,
+        local_player: PlayerId,
+        opp_id: PlayerId,
+    ) {
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.inspect_opponent = None;
+            return;
+        }
+        let sr = ctx.screen_rect();
+        let ui_s = (sr.width() / 1600.0).clamp(0.76, 1.15);
+        let modal_w = (1120.0 * ui_s).min(sr.width() - 32.0);
+        let modal_h = (700.0 * ui_s).min(sr.height() - 32.0);
+        let modal_r = Rect::from_center_size(sr.center(), Vec2::new(modal_w, modal_h));
+
+        // Single Foreground Area guarantees backdrop never draws over or blocks modal widgets!
+        egui::Area::new(egui::Id::new("inspect_opponent_modal"))
+            .fixed_pos(sr.min)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.set_min_size(sr.size());
+                ui.painter().rect_filled(sr, 0.0, Color32::from_rgba_unmultiplied(4, 10, 18, 178));
+
+                // Click anywhere outside modal_r to close & block bleed-through clicks to canvas
+                let outer_strips = [
+                    Rect::from_min_max(sr.min, Pos2::new(sr.right(), modal_r.top())),
+                    Rect::from_min_max(Pos2::new(sr.left(), modal_r.bottom()), sr.max),
+                    Rect::from_min_max(Pos2::new(sr.left(), modal_r.top()), Pos2::new(modal_r.left(), modal_r.bottom())),
+                    Rect::from_min_max(Pos2::new(modal_r.right(), modal_r.top()), Pos2::new(sr.right(), modal_r.bottom())),
+                ];
+                for (si, r) in outer_strips.into_iter().enumerate() {
+                    if r.width() > 1.0 && r.height() > 1.0
+                        && ui.interact(r, egui::Id::new(("inspect_outer_close", si)), egui::Sense::click()).clicked()
+                    {
+                        self.inspect_opponent = None;
+                    }
+                }
+
+                draw_chamfer_panel(
+                    ui.painter(),
+                    modal_r,
+                    14.0 * ui_s,
+                    Color32::from_rgb(12, 26, 44),
+                    ACCENT_CYAN,
+                    true,
+                );
+                let inner = modal_r.shrink(16.0 * ui_s);
+                ui.allocate_ui_at_rect(inner, |ui| {
+                    ui.vertical(|ui| {
+                        // Row 1: Title + pinned action/close buttons (never clipped even in 10p matches!)
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("РАЗВЕДКА БАЗЫ СОПЕРНИКА")
+                                    .size(18.0 * ui_s)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if tactical_button(
+                                    ui,
+                                    "Закрыть [Esc]",
+                                    ACCENT_RED,
+                                    Vec2::new(132.0 * ui_s, 32.0 * ui_s),
+                                    true,
+                                    None,
+                                    None,
+                                )
+                                .clicked()
+                                {
+                                    self.inspect_opponent = None;
+                                }
+                                if snap.mode.allows_sending()
+                                    && opp_id != local_player
+                                    && snap.players.get(opp_id.index()).is_some_and(|p| !p.eliminated)
+                                {
+                                    let is_cur_target = self.target_opponent == Some(opp_id);
+                                    if tactical_button(
+                                        ui,
+                                        if is_cur_target { "Цель выбрана ✓" } else { "Выбрать целью" },
+                                        if is_cur_target { ACCENT_GOLD } else { ACCENT_GREEN },
+                                        Vec2::new(144.0 * ui_s, 32.0 * ui_s),
+                                        true,
+                                        None,
+                                        None,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.target_opponent = Some(opp_id);
+                                    }
+                                }
+                            });
+                        });
+                        ui.add_space(6.0 * ui_s);
+
+                        // Row 2: Wrapped opponent switcher pills (clean 1-2 rows for all 2..10 players)
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(6.0 * ui_s, 4.0 * ui_s);
+                            for p in &snap.players {
+                                if p.id == local_player {
+                                    continue;
+                                }
+                                let active = p.id == opp_id;
+                                let col = if active { ACCENT_GOLD } else { ACCENT_BLUE };
+                                let lbl = if p.eliminated {
+                                    format!("{} ✕", p.name)
+                                } else {
+                                    p.name.clone()
+                                };
+                                if tactical_button(
+                                    ui,
+                                    &lbl,
+                                    col,
+                                    Vec2::new(106.0 * ui_s, 26.0 * ui_s),
+                                    true,
+                                    None,
+                                    None,
+                                )
+                                .clicked()
+                                {
+                                    self.inspect_opponent = Some(p.id);
+                                }
+                            }
+                        });
+                        ui.add_space(6.0 * ui_s);
+
+                        if let Some(op) = snap.players.get(opp_id.index()) {
+                            let towers_n = snap.towers.iter().filter(|t| t.owner == opp_id).count();
+                            let farms_n = snap.farms.iter().filter(|f| f.owner == opp_id).count();
+                            let max_lv = snap
+                                .towers
+                                .iter()
+                                .filter(|t| t.owner == opp_id)
+                                .map(|t| t.level)
+                                .max()
+                                .unwrap_or(0);
+                            let pct = ((op.hp.max(0) as f32 / op.max_hp.max(1) as f32) * 100.0).round() as i32;
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{}  |  Цитадель: {}/{} ({}%)  |  Казна: {} зол. (+{}/6с)  |  Башен: {} (макс Ур.{})  |  Ферм: {}  |  Убийств: {}",
+                                        op.name,
+                                        op.hp.max(0),
+                                        op.max_hp,
+                                        pct,
+                                        op.gold,
+                                        op.income,
+                                        towers_n,
+                                        max_lv,
+                                        farms_n,
+                                        op.enemies_killed
+                                    ))
+                                    .size(13.5 * ui_s)
+                                    .color(Color32::from_rgb(214, 236, 255)),
+                                );
+                            });
+                        }
+                        ui.add_space(6.0 * ui_s);
+                        let map_h = (inner.bottom() - ui.cursor().top() - 4.0).max(260.0);
+                        ui.allocate_ui(Vec2::new(inner.width(), map_h), |ui| {
+                            crate::render::draw_opponent_inspect_view(
+                                ui,
+                                snap,
+                                opp_id,
+                                &self.assets,
+                                self.ui_time,
+                            );
+                        });
+                    });
+                });
+            });
     }
 
     fn ui_research_modal(
@@ -7000,6 +7417,9 @@ fn map_name(mode: GameMode, map: MapLayout, player_count: usize) -> String {
     if mode == GameMode::TugOfWar {
         return "Две линии".to_string();
     }
+    if mode == GameMode::Triumvirate {
+        return "Три фронта 26×26".to_string();
+    }
     if mode == GameMode::CoopVsAi {
         let (cw, ch) = crate::map::coop_dimensions(player_count);
         let lanes = crate::map::coop_lane_count(player_count);
@@ -7013,38 +7433,30 @@ fn map_name(mode: GameMode, map: MapLayout, player_count: usize) -> String {
     .to_string()
 }
 
-fn draw_route_preview(layout: &crate::menu_layout::MenuLayout, ui: &egui::Ui, bounds: [f32; 4], mode: GameMode, theme: VisualTheme, route: MapLayout, biome: BiomeKind, player_count: usize) {
+fn draw_route_preview(
+    layout: &crate::menu_layout::MenuLayout,
+    ui: &egui::Ui,
+    bounds: [f32; 4],
+    assets: &GameAssets,
+    ui_time: f32,
+    mode: GameMode,
+    theme: VisualTheme,
+    route: MapLayout,
+    biome: BiomeKind,
+    player_count: usize,
+) {
     let rect = layout.rect(bounds);
-    let palette = theme.palette();
-    let painter = ui.painter().with_clip_rect(rect);
-    let (br, bg_g, bb) = biome.ground_tint(theme);
-    let bg = Color32::from_rgba_unmultiplied((br / 6).max(8), (bg_g / 6).max(16), (bb / 6).max(22), 215);
-    painter.rect_filled(rect, 3.0, bg);
-    let (paths, width, height) = if mode == GameMode::TugOfWar {
-        (vec![crate::map::tug_waypoints(0, PlayerId::P2), crate::map::tug_waypoints(1, PlayerId::P2)], TUG_COLS as f32, TUG_ROWS as f32)
-    } else if mode == GameMode::CoopVsAi {
-        let n = player_count.clamp(2, 5);
-        let (cw, ch) = crate::map::coop_dimensions(n);
-        let lanes = crate::map::coop_lane_count(n);
-        let list = (0..lanes).map(|l| crate::map::coop_waypoints(n, l)).collect();
-        (list, cw as f32, ch as f32)
-    } else {
-        (vec![crate::map::dual_waypoints(route, PlayerId::P1)], DUAL_COLS as f32, DUAL_ROWS as f32)
-    };
-    let inner = rect.shrink(14.0 * layout.scale);
-    for path in paths {
-        let points: Vec<_> = path.iter().map(|&(x, y)| inner.min + vec2(inner.width() * x / width, inner.height() * y / height)).collect();
-        painter.add(egui::Shape::line(points.clone(), Stroke::new(13.0 * layout.scale, Color32::from_rgba_unmultiplied(18, 42, 68, 220))));
-        painter.add(egui::Shape::line(points.clone(), Stroke::new(3.6 * layout.scale, ACCENT_CYAN)));
-        if let Some(&start) = points.first() {
-            painter.circle_filled(start, 6.5 * layout.scale, Color32::from_rgb(245, 158, 11));
-        }
-        if let Some(&finish) = points.last() {
-            painter.circle_filled(finish, 7.0 * layout.scale, ACCENT_CYAN);
-            painter.circle_stroke(finish, 10.5 * layout.scale, Stroke::new(1.5 * layout.scale, ACCENT_GREEN));
-        }
-    }
-    painter.rect_stroke(rect, 3.0, Stroke::new(1.2 * layout.scale, palette.p1_accent));
+    crate::render::draw_map_preview(
+        ui.painter(),
+        rect,
+        mode,
+        theme,
+        route,
+        biome,
+        player_count,
+        assets,
+        ui_time,
+    );
 }
 
 fn draw_signal(ui: &egui::Ui, rect: Rect, scale: f32, ping: Option<u32>) {
