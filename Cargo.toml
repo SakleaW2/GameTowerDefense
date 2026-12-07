@@ -1,6 +1,6 @@
 [package]
 name = "bastion_clash_td"
-version = "2.2.4"
+version = "2.3.0"
 edition = "2021"
 description = "2-10 player Tower Defense strategy with Farms, Triumvirate, Coop vs AI, Unified Constellation & Epoch Labs, Superweapons (300K), 9 Biomes, Multi-Epoch Skins, Sandbox, and LAN play"
 

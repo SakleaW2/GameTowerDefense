@@ -2,6 +2,7 @@
 /dist/
 /BastionClash_v2.2.3_USB/
 /BastionClash_v2.2.4_USB/
+/BastionClash_v2.3.0_USB/
 **/__pycache__/
 *.pyc
 **/*.rs.bk
